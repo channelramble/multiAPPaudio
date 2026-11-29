@@ -74,6 +74,11 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         val holder: Holder? = null,
         /** When [holder] was read (elapsedRealtime, at the start of its dump): each reading counts once. */
         val focusAt: Long = 0L,
+        /**
+         * From the same dump as [holder]: whether Android Auto's latest request took focus from an
+         * app (see [androidAutoTookFocus]); null when that can't be told.
+         */
+        val carTookFocus: Boolean? = null,
     )
 
     /** Who holds audio focus, as far as the car is concerned (see [holderOf]). */
@@ -245,6 +250,14 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
             // An app's request takes focus from Android Auto: the car plays the phone again.
             Holder.APP -> carChoseSource = false
             Holder.ANDROID_AUTO -> if (before == Holder.APP && !asked && !carChoseSource && now - carSince >= CONNECT_GRACE_MS) {
+                if (i.carTookFocus == false) {
+                    // Its request took focus from nobody: the app that had the car let go first,
+                    // and Android Auto only took focus back after releasing the car. Or the loss is
+                    // still fading out, to be logged a moment later. Either way not the car's choice
+                    // yet: keep the earlier reading, so a later look still sees the change.
+                    lastHolder = Holder.APP
+                    return
+                }
                 carChoseSource = true
                 pending = null
                 retryAt = 0L
@@ -383,6 +396,28 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
             stack.any { it.gain == "GAIN" } -> Holder.APP
             stack.isNotEmpty() -> Holder.PROMPT
             else -> Holder.NOBODY
+        }
+
+        /**
+         * Whether Android Auto's latest request for good took focus from an app, from
+         * MediaFocusControl's event log ([AudioDump.focusEvents]): an app's permanent loss follows
+         * it before any later request for good (the loss of an app whose sound was faded out comes
+         * a few seconds late, after other short requests maybe, as on 11-28 at 22:41:49-51).
+         * True: the car took its audio (the driver picked another source; or Android Auto's grab
+         * as the drive ends). False: the request took nothing, so nobody held focus any more and
+         * Android Auto only took it back after releasing the car. Null: no such request in the log.
+         */
+        fun androidAutoTookFocus(events: List<AudioDump.FocusEvent>): Boolean? {
+            val last = events.indexOfLast {
+                it.kind == AudioDump.FocusEvent.Kind.REQUEST && it.forGood && it.pkg == ProblemReport.ANDROID_AUTO
+            }
+            if (last < 0) return null
+            for (e in events.subList(last + 1, events.size)) {
+                // A later request for good would be what any loss after it belongs to.
+                if (e.kind == AudioDump.FocusEvent.Kind.REQUEST && e.forGood) return false
+                if (e.kind == AudioDump.FocusEvent.Kind.LOSS && e.forGood && e.pkg != ProblemReport.ANDROID_AUTO) return true
+            }
+            return false
         }
 
         /**

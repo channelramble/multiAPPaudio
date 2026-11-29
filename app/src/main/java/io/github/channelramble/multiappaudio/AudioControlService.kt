@@ -235,10 +235,15 @@ class AudioControlService : Service() {
         }
     }
 
-    /** An app was installed, removed or updated: a uid may belong to other packages now. */
+    /**
+     * An app was installed, removed or updated: a uid may belong to other packages now, and an
+     * updated app may have a new name or icon.
+     */
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            uidPackages.clear() // safe from any thread
+            uidPackages.clear() // safe from any thread, like labels.clear()
+            labels.clear()
+            handler.post { live("packages") { notification.forgetIcons() } } // icons are the service thread's
         }
     }
 
@@ -586,6 +591,7 @@ class AudioControlService : Service() {
             projecting = car.isProjecting,
             holder = whoHoldsFocus(now),
             focusAt = lastDumpAt,
+            carTookFocus = androidAutoTookFocus(now),
         )
         handler.removeCallbacks(proxyTick)
         proxy.update(inputs, now)?.let { at -> scheduleProxy(at, now) }
@@ -618,7 +624,7 @@ class AudioControlService : Service() {
     /**
      * Why Android refused the helper's focus request, for the snapshot; the first time, also why
      * and what helps, in the log. Android's audio hardening, where it's fully on (Android 17 for
-     * apps built for it, or `cmd audio set-enable-hardening enable`), lets only an app the user is
+     * apps built for it, or `cmd audio set-hardening 1`), lets only an app the user is
      * using take focus, and a helper started in the background (after a restart or an update)
      * only counts as one once the app has been opened: starting it from the screen gives the
      * running helper that standing for as long as it runs.
@@ -696,6 +702,16 @@ class AudioControlService : Service() {
         val dump = lastDump ?: return null
         if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
         return FocusProxy.holderOf(dump.focusStack)
+    }
+
+    /**
+     * From the same dump as [whoHoldsFocus]: whether Android Auto's latest request took focus from
+     * an app (the car picking another source) or from nobody (an app had let go); null if unknown.
+     */
+    private fun androidAutoTookFocus(now: Long): Boolean? {
+        val dump = lastDump ?: return null
+        if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
+        return FocusProxy.androidAutoTookFocus(dump.focusEvents)
     }
 
     /**

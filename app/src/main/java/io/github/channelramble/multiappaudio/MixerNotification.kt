@@ -23,6 +23,9 @@ class MixerNotification(private val context: Context, private val labels: AppLab
 
     private val icons = HashMap<String, Bitmap?>()
 
+    /** Drops the icons loaded so far, so an updated app's new icon shows. Service thread only: icons are only loaded there. */
+    fun forgetIcons() = icons.clear()
+
     fun createChannel() {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(

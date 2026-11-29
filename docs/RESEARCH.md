@@ -324,7 +324,22 @@ which must not be cut off) or holds audio focus (read from the focus stack while
 dump is readable). It asks only at a fresh reason (Android Auto connects, a pass-through app
 starts, the app that had the car stops or lets go), never on a timer, and once more if Android
 Auto's own start-of-session grab lands just after it asked. After losing focus to the car it
-leaves it there, so it can't fight the driver switching to another source.
+leaves it there, so it can't fight the driver switching to another source. It tells that apart
+from an app letting go by MediaFocusControl's event log ("focus commands as seen by
+MediaFocusControl", in the same dump as the stack). When the car switches source, Android Auto's
+request ("upon loss from HU") takes focus from whoever had the car, and the loser's permanent loss
+follows it: `handleLoss` printed without a code (AUDIOFOCUS_LOSS is -1, which FocusRequestEvent
+leaves out), or `dispatch: loss after fade` up to a few seconds later when its sound was faded out
+first [observed: 11-28 22:41:49-51, YouTube Music after Android Auto's grab as it connected].
+When the app that had the car lets go first, Android Auto releases the car and, on the car's
+answer, takes focus again, and that request takes focus from nobody. Only the first is the car's
+choice: then no app stopping and no prompt ending is a reason any more, only a pass-through app
+starting anew or a new connection (Android Auto starting while car mode is on counts as one).
+Where the log can't be read (Android 17 locks the dump; the log keeps only the last 50 events),
+Android Auto taking focus after an app had it, more than 15 s into a connection, counts as the
+car's choice. Multi-app audio mode counts only where Android applies it
+(`FocusProxy.multiFocusLive`: not on Motorola, not with an external focus policy, not while a
+media app holds plain focus in the ordinary stack).
 
 **[observed]** On the razr fold, with car mode standing in for Android Auto: the helper took focus
 when YouTube played alone, gave it back when YouTube paused or car mode ended, and took it again

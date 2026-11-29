@@ -85,6 +85,22 @@ class AudioDump private constructor(private val raw: String, val source: String)
         section(raw, "Audio Focus stack entries", listOf("No external focus policy", "External focus policy", "Notify on duck"))
     )
 
+    /** One line of MediaFocusControl's event log, as far as the car helper needs it (see [focusEvents]). */
+    data class FocusEvent(val kind: Kind, val pkg: String, val forGood: Boolean) {
+        enum class Kind { REQUEST, ABANDON, LOSS }
+    }
+
+    /**
+     * MediaFocusControl's log of focus requests, abandons and losses ("focus commands as seen by
+     * MediaFocusControl"), oldest first; empty if the dump has none. [FocusEvent.forGood] marks a
+     * request for AUDIOFOCUS_GAIN (req=1) and a permanent loss. FocusRequester logs a loss with its
+     * code, except AUDIOFOCUS_LOSS (-1), which it prints without one: as "handleLoss", or as
+     * "dispatch: loss after fade" when the loser's sound was faded out first (Android 14+), which
+     * can come seconds after the request that caused it.
+     */
+    val focusEvents: List<FocusEvent> =
+        if (!focusReadable) emptyList() else focusEventsOf(section(raw, FOCUS_EVENTS, listOf("\n\n")))
+
     /** Apps holding focus side by side in multi-audio-focus mode. */
     val multiFocusList: List<FocusEntry> = focusEntries(section(raw, "Multi Audio Focus List:", listOf("\n\n")))
 
@@ -142,6 +158,26 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         /** [Player.usage] when the dump's usage field couldn't be read. */
         const val UNREADABLE_USAGE = "USAGE_-1"
+
+        private const val FOCUS_EVENTS = "focus commands as seen by MediaFocusControl"
+        private val FOCUS_REQUEST = Regex("""requestAudioFocus\(\) from uid/pid \d+/-?\d+ .*?callingPack=(\S+) req=(-?\d+)""")
+        private val FOCUS_ABANDON = Regex("""abandonAudioFocus\(\) from uid/pid \d+/-?\d+ .*?callingPack=(\S+)""")
+        private val FOCUS_OWNER = Regex("""focus owner: \S+ in uid: -?\d+ pack: (\S+)( code: -?\d+)? event: (.*)""")
+
+        /** The event log's lines, see [focusEvents]; lines it can't read are left out. */
+        internal fun focusEventsOf(text: String): List<FocusEvent> = text.lineSequence().mapNotNull { line ->
+            FOCUS_REQUEST.find(line)?.let { m ->
+                return@mapNotNull FocusEvent(FocusEvent.Kind.REQUEST, m.groupValues[1], forGood = m.groupValues[2] == "1")
+            }
+            FOCUS_ABANDON.find(line)?.let { m -> return@mapNotNull FocusEvent(FocusEvent.Kind.ABANDON, m.groupValues[1], forGood = false) }
+            FOCUS_OWNER.find(line)?.let { m ->
+                val event = m.groupValues[3]
+                if (!event.startsWith("handleLoss") && !event.startsWith("dispatch")) return@mapNotNull null
+                // No code is AUDIOFOCUS_LOSS; a "dispatch" with a code is a gain or a short loss.
+                return@mapNotNull FocusEvent(FocusEvent.Kind.LOSS, m.groupValues[1], forGood = m.groupValues[2].isEmpty())
+            }
+            null
+        }.toList()
 
         private val FOCUS_ENTRY = Regex(
             """-- pack: (\S+) -- .*?-- gain: (\S+) -- .*?-- loss: (\S+) -- .*?-- uid: (\d+) -- attr: .*?usage=(\w+)"""

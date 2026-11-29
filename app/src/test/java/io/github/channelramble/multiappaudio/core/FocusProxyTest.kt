@@ -53,10 +53,11 @@ class FocusProxyTest {
         projecting: Boolean = car,
         holder: Holder? = null,
         focusAt: Long = 0L,
+        carTookFocus: Boolean? = null,
     ): Long? = proxy.update(
         FocusProxy.Inputs(
             car, passThrough, others, anyPlaying = anyPlaying, multiFocus = multi, inCall = inCall,
-            projecting = projecting, holder = holder, focusAt = focusAt,
+            projecting = projecting, holder = holder, focusAt = focusAt, carTookFocus = carTookFocus,
         ),
         now,
     )
@@ -65,9 +66,18 @@ class FocusProxyTest {
      * The update a player scan brings, [SCAN_MS] after the last step: what plays, and who holds
      * focus as the dump started then showed it.
      */
-    private fun scan(holder: Holder, passThrough: Boolean = true, others: Boolean = false, projecting: Boolean = true): Long? {
+    private fun scan(
+        holder: Holder,
+        passThrough: Boolean = true,
+        others: Boolean = false,
+        projecting: Boolean = true,
+        carTookFocus: Boolean? = null,
+    ): Long? {
         after(SCAN_MS)
-        return update(passThrough = passThrough, others = others, projecting = projecting, holder = holder, focusAt = now - SCAN_MS / 2)
+        return update(
+            passThrough = passThrough, others = others, projecting = projecting, holder = holder,
+            focusAt = now - SCAN_MS / 2, carTookFocus = carTookFocus,
+        )
     }
 
     private fun after(ms: Long) {
@@ -454,6 +464,39 @@ class FocusProxyTest {
         after(SETTLE_MS)
         update()
         assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun anAppLettingGoStillHandsTheCarToThePassThroughApp() {
+        // YouTube and Spotify play; Spotify has the car, is paused and later lets go of focus.
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // Spotify took the car
+        scan(APP, others = true)
+        after(60_000)
+        // Android Auto released the car and took focus back: its request took focus from nobody.
+        scan(ANDROID_AUTO, carTookFocus = false)
+        after(SETTLE_MS)
+        update()
+        assertEquals("YouTube is heard again", 2, gate.requests)
+    }
+
+    @Test
+    fun pickingTheRadioIsSeenOnceTheFadedOutAppsLossIsLogged() {
+        // YouTube plays alongside YouTube Music, which has the car.
+        update(others = true)
+        after(CONNECT_GRACE_MS + 60_000)
+        scan(APP, others = true)
+        // FM: Android Auto takes focus; YouTube Music fades out, its loss not logged yet.
+        after(500)
+        scan(ANDROID_AUTO, others = true, carTookFocus = false)
+        after(2_000)
+        // The loss is logged as YouTube Music pauses: Android Auto took the car from it.
+        scan(ANDROID_AUTO, carTookFocus = true)
+        after(SETTLE_MS * 2)
+        update()
+        soundsComeAndGo()
+        assertEquals(0, gate.requests)
+        assertEquals("left the car's choice alone", proxy.describe())
     }
 
     @Test

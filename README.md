@@ -234,10 +234,12 @@ helper** channel. It still says when the phone's media volume is 0.
   log and code confirm both halves.
   * After the app stops it holds on for 12 seconds, so a pause or the next video doesn't send
     the car away and back.
-  * If the car takes its audio back (you pick the radio, a call), the app leaves it there. It
-    asks again only when a pass-through app starts anew (play after a pause of more than 3
-    seconds) or the app that had the car stops. It never asks during a call, and at most four
-    times a minute.
+  * If the car takes its audio back (you pick the radio, a call), the app leaves it there, also
+    when another app, a notification sound or a navigation prompt stops afterwards. It asks
+    again only when a pass-through app starts anew (play after a pause of more than 3 seconds)
+    or Android Auto connects again. When the app that had the car stops and lets go by itself,
+    the pass-through app gets the car back. It never asks during a call, and at most four times
+    a minute.
   * So far it has been tried in one car, a Uconnect head unit over wired Android Auto, with one
     phone, a Motorola razr fold 2026 (Android 16). Not yet with wireless Android Auto, or on a
     phone with multi-app audio mode on, such as a Pixel. If your car misbehaves, turn the switch
