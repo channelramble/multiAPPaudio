@@ -72,16 +72,20 @@ object ProblemReport {
     private const val PLAYERS_CHARS = 6_000
     private const val AA_CHARS = 12_000
 
-    private const val DIR = "reports"
+    /** The folder automatic reports go to, under the app's external files (getExternalFilesDir). */
+    const val DIR = "reports"
     private val KEEP = mapOf(TRIGGER_CAR to 4, TRIGGER_BLUETOOTH to 2)
     private const val KEEP_OTHER = 2
 
     /** A save that has been unfinished this long was cut short (the process died). */
     private const val STALE_TEMP_MS = 10 * 60_000L
 
-    // "report-car-20261129-031616.txt", "-2" for a second one in the same second; before 0.6.0
-    // there was no kind: "report-20261129-031616.txt".
-    private val REPORT_FILE = Regex("""^report-(?:([a-z]+)-)?(\d{8}-\d{6})(?:-(\d+))?\.txt$""")
+    /**
+     * How automatic reports are named: "report-car-20261129-031616.txt", "-2" for a second one in
+     * the same second; before 0.6.0 there was no kind: "report-20261129-031616.txt". The groups
+     * are the kind (empty for those), the time and the number (empty for the first).
+     */
+    val REPORT_FILE = Regex("""^report-(?:([a-z]+)-)?(\d{8}-\d{6})(?:-(\d+))?\.txt$""")
 
     /** Immutable, so safe from the report thread and the screen's at once (SimpleDateFormat isn't). */
     private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
@@ -296,6 +300,23 @@ object ProblemReport {
         if (saved == null) temp?.delete()
         runCatching { trim(dir) }
         return saved
+    }
+
+    /**
+     * Deletes the automatic reports older than [maxAgeMs]. Only the newest few of each kind are
+     * kept, but without this they'd stay on the phone for good, full system dumps and all.
+     * Blocking; returns how many went.
+     */
+    fun trimAutomatic(context: Context, maxAgeMs: Long): Int {
+        val dir = runCatching { context.getExternalFilesDir(DIR) }.getOrNull() ?: return 0
+        return trimAutomatic(dir, maxAgeMs, System.currentTimeMillis())
+    }
+
+    /** [trimAutomatic] in [dir], as of [now] (System.currentTimeMillis). */
+    fun trimAutomatic(dir: File, maxAgeMs: Long, now: Long): Int = dir.listFiles().orEmpty().count { f ->
+        // 0 when it can't be read: such a report stays, it may be new.
+        val savedAt = f.lastModified()
+        f.isFile && REPORT_FILE.matches(f.name) && savedAt > 0 && now - savedAt > maxAgeMs && f.delete()
     }
 
     /** Keeps the newest few reports of each kind and drops what a cut-short save left behind. */

@@ -14,7 +14,7 @@ class SavedReportsTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    /** Named the way ProblemReport.saveAutomatic names them (as seen on the razr). */
+    /** Named the way ProblemReport.saveAutomatic named them before 0.6.0 (as seen on the razr). */
     private val older = "report-20261128-224330.txt"
     private val newer = "report-20261129-001055.txt"
 
@@ -27,6 +27,26 @@ class SavedReportsTest {
         val dir = folder(older, newer, "notes.txt", "$newer.tmp")
         File(dir, "report-20261130-000000.txt").mkdir() // a folder, whatever its name
         assertEquals(listOf(newer, older), SavedReports.list(dir).map { it.name })
+    }
+
+    @Test
+    fun listsTheReportsOfEveryKindByTheirTime() {
+        // As ProblemReport names them since 0.6.0: the kind comes first, so their names don't
+        // sort by time, and a second report in the same second ends in "-2".
+        val dir = folder(
+            older, "report-car-20261128-235959.txt", "report-bt-20261129-001055.txt",
+            "report-car-20261129-001056.txt", "report-car-20261129-001056-2.txt",
+        )
+        assertEquals(
+            listOf(
+                "report-car-20261129-001056-2.txt", "report-car-20261129-001056.txt", "report-bt-20261129-001055.txt",
+                "report-car-20261128-235959.txt", older,
+            ),
+            SavedReports.list(dir).map { it.name },
+        )
+        assertNotNull(SavedReports.find(dir, "report-bt-20261129-001055.txt"))
+        assertNull(SavedReports.find(dir, "report-car-x.txt"))
+        assertNull(SavedReports.find(dir, "report-car-20261129-001056-2.txt/../../secret.txt"))
     }
 
     @Test

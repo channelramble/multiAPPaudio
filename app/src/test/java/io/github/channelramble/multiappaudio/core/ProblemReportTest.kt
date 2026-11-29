@@ -182,4 +182,35 @@ class ProblemReportTest {
             names(dir),
         )
     }
+
+    private val day = 24 * 3_600_000L
+
+    /** A file in [dir] called [name], last written [ageMs] before [at]. */
+    private fun written(dir: File, name: String, ageMs: Long, at: Long): File =
+        File(dir, name).apply { writeText(name) }.also { it.setLastModified(at - ageMs) }
+
+    @Test
+    fun reportsOlderThanTheLimitAreDeletedOfEveryKind() {
+        val dir = folder.newFolder("reports")
+        val at = 1_800_000_000_000L
+        written(dir, "report-car-20261101-080000.txt", 28 * day, at)
+        written(dir, "report-bt-20261110-080000-2.txt", 15 * day, at)
+        written(dir, "report-20261028-080000.txt", 32 * day, at) // from before kinds
+        written(dir, "report-car-20261120-080000.txt", 13 * day, at)
+        written(dir, "report-bt-20261128-080000.txt", day, at)
+        assertEquals(3, ProblemReport.trimAutomatic(dir, 14 * day, at))
+        assertEquals(listOf("report-bt-20261128-080000.txt", "report-car-20261120-080000.txt"), names(dir))
+    }
+
+    @Test
+    fun trimmingLeavesEverythingButReportsAlone() {
+        val dir = folder.newFolder("reports")
+        val at = 1_800_000_000_000L
+        written(dir, "notes.txt", 60 * day, at)
+        written(dir, "report-123.tmp", 60 * day, at)
+        File(dir, "report-car-20261001-080000.txt").apply { mkdir() }.setLastModified(at - 60 * day) // a folder
+        assertEquals(0, ProblemReport.trimAutomatic(dir, 14 * day, at))
+        assertEquals(listOf("notes.txt", "report-123.tmp", "report-car-20261001-080000.txt"), names(dir))
+        assertEquals("no folder, no reports", 0, ProblemReport.trimAutomatic(File(dir, "missing"), 14 * day, at))
+    }
 }

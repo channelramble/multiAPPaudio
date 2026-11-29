@@ -327,9 +327,24 @@ class AudioControlService : Service() {
         // onDestroy), not one Android finds "leaked" by a service that has gone.
         car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        trimOldReports()
         handler.postDelayed(periodic, PERIODIC_MS)
         registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), Context.RECEIVER_EXPORTED)
         instance = this // last: callers use the handler and helpers set up above
+    }
+
+    /**
+     * Deletes automatic reports older than [AUTO_REPORT_MAX_AGE_MS]: only the newest few of each
+     * kind are kept, but those would otherwise stay for good, full system dumps and all. File
+     * work, so on a thread of its own, once per start.
+     */
+    private fun trimOldReports() {
+        thread(name = "old reports") {
+            log.guard("old reports") {
+                val gone = ProblemReport.trimAutomatic(this, AUTO_REPORT_MAX_AGE_MS)
+                if (gone > 0) log.add("report", "deleted $gone automatic report(s) older than ${AUTO_REPORT_MAX_AGE_MS / DAY_MS} days")
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1045,6 +1060,11 @@ class AudioControlService : Service() {
         /** After a sign the car went quiet: long enough to show what came of it. */
         private val SYMPTOM_REPORT_DELAYS_MS = longArrayOf(5_000)
         private const val AUTO_REPORT_GAP_MS = 10_000L
+
+        private const val DAY_MS = 24 * 60 * 60_000L
+
+        /** Automatic reports older than this are deleted when the helper starts. */
+        private const val AUTO_REPORT_MAX_AGE_MS = 14 * DAY_MS
         private val BLUETOOTH_OUTPUTS = setOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
             AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST,

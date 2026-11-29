@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio
 
 import android.content.Context
+import io.github.channelramble.multiappaudio.core.ProblemReport
 import java.io.File
 
 /**
@@ -10,19 +11,25 @@ import java.io.File
  */
 object SavedReports {
     /** ProblemReport's folder under getExternalFilesDir. */
-    const val DIR = "reports"
-
-    /** How ProblemReport names them: report-yyyyMMdd-HHmmss.txt. */
-    private val NAME = Regex("""report-\d{8}-\d{6}\.txt""")
+    const val DIR = ProblemReport.DIR
 
     /** Null when shared storage isn't available. */
     fun dir(context: Context): File? = context.getExternalFilesDir(DIR)
 
-    /** The reports in [dir], newest first (the name carries the time). Other files are left out. */
-    fun list(dir: File?): List<File> =
-        dir?.listFiles()?.filter { it.isFile && isReport(it.name) }?.sortedByDescending { it.name }.orEmpty()
+    /**
+     * The reports in [dir], every kind, newest first by the time in their names (the kind comes
+     * before it, so the names alone don't sort that way). Other files are left out.
+     */
+    fun list(dir: File?): List<File> = dir?.listFiles().orEmpty()
+        .mapNotNull { f -> ProblemReport.REPORT_FILE.matchEntire(f.name)?.takeIf { f.isFile }?.let { f to it } }
+        .sortedWith(
+            compareByDescending<Pair<File, MatchResult>> { it.second.groupValues[2] }
+                .thenByDescending { it.second.groupValues[3].toIntOrNull() ?: 1 }
+        )
+        .map { it.first }
 
-    fun isReport(name: String): Boolean = NAME.matches(name)
+    /** Whether [name] is how ProblemReport names a report (ProblemReport.REPORT_FILE). */
+    fun isReport(name: String): Boolean = ProblemReport.REPORT_FILE.matches(name)
 
     /** The report called [name] in [dir]; null for any other name, so no path can lead elsewhere. */
     fun find(dir: File?, name: String?): File? {
