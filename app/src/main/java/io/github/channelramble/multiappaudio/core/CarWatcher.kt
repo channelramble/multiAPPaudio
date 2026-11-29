@@ -36,7 +36,8 @@ import kotlin.concurrent.thread
  * (18.1 only does below Android 12, which this app doesn't run on), so it is on only when the user
  * or a car dock or launcher app asks for it. That makes it the way to try the focus helper without
  * a car (`adb shell cmd uimode car yes`), and keeping it is safe for the helper: it only asks for
- * focus while no other app plays or holds it, so it interrupts nobody.
+ * focus while no other app plays or holds it, so it interrupts nobody, and Android Auto starting
+ * meanwhile is a new connection for it all the same ([onChange] reports it).
  */
 class CarWatcher(
     private val platform: Platform,

@@ -187,6 +187,11 @@ class AudioControlService : Service() {
     private val symptomsReported = HashSet<String>()
     private var lastMode = AudioManager.MODE_NORMAL
     private var lastDump: AudioDump? = null
+
+    /**
+     * When [lastDump] was started (elapsedRealtime): the car helper must tell a dump taken before
+     * its own request or loss from one taken after it (see FocusProxy.Inputs.focusAt).
+     */
     private var lastDumpAt = 0L
 
     /** Chosen pass-through apps and whether Android really refuses their focus requests; see [refusesFocus]. */
@@ -560,8 +565,13 @@ class AudioControlService : Service() {
             // pass-through app Android lets through after all), has the car already.
             othersHaveCar = playing.any { it !in refused } || holder != null,
             anyPlaying = playing.isNotEmpty(),
-            multiFocus = lastDump?.multiAudioFocusEnabled == true,
+            // The dump's own word isn't enough: Motorola reports the mode on without applying it,
+            // and there a request would pause whatever plays.
+            multiFocus = FocusProxy.multiFocusLive(lastDump, Build.MANUFACTURER),
             inCall = audioManager.mode != AudioManager.MODE_NORMAL,
+            projecting = car.isProjecting,
+            holder = whoHoldsFocus(now),
+            focusAt = lastDumpAt,
         )
         handler.removeCallbacks(proxyTick)
         proxy.update(inputs, now)?.let { at -> scheduleProxy(at, now) }
@@ -661,6 +671,17 @@ class AudioControlService : Service() {
         dump.multiFocusList.firstOrNull { it.pkg != packageName && it.pkg != ProblemReport.ANDROID_AUTO }?.let { return it.pkg }
         val top = dump.focusStack.lastOrNull() ?: return null
         return top.pkg.takeIf { it != packageName && it != ProblemReport.ANDROID_AUTO }
+    }
+
+    /**
+     * Who holds audio focus as the car sees it, Android Auto included (FocusProxy.holderOf), from
+     * the same recent dump as [focusHolder]; null when it can't be told. Android Auto taking focus
+     * from an app is how the car switching to the radio shows.
+     */
+    private fun whoHoldsFocus(now: Long): FocusProxy.Holder? {
+        val dump = lastDump ?: return null
+        if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
+        return FocusProxy.holderOf(dump.focusStack)
     }
 
     /**
@@ -792,7 +813,7 @@ class AudioControlService : Service() {
             val started = SystemClock.elapsedRealtime()
             val capture = runCatching { readPlayers() }
             val took = SystemClock.elapsedRealtime() - started
-            handler.post { log.guard("rescan") { scanDone(seq, capture, took) } }
+            handler.post { log.guard("rescan") { scanDone(seq, capture, took, started) } }
         }
     }
 
@@ -823,7 +844,8 @@ class AudioControlService : Service() {
         refreshSnapshot()
     }
 
-    private fun scanDone(seq: Int, result: Result<AudioDump.Capture>, took: Long) {
+    /** [startedAt]: when the dump was started (elapsedRealtime), which is what it shows. */
+    private fun scanDone(seq: Int, result: Result<AudioDump.Capture>, took: Long, startedAt: Long) {
         if (stopping) return
         val attachmentsBefore = volumes.attachments
         try {
@@ -832,7 +854,7 @@ class AudioControlService : Service() {
                 handler.removeCallbacks(scanWatchdog)
                 warnedSlowScan = false
                 result.exceptionOrNull()?.let { log.add("error", "rescan: ${it.javaClass.simpleName}: ${it.message}") }
-                applyScan(result.getOrElse { AudioDump.Capture(null, "${it.javaClass.simpleName}: ${it.message}", -1) })
+                applyScan(result.getOrElse { AudioDump.Capture(null, "${it.javaClass.simpleName}: ${it.message}", -1) }, startedAt)
             }
         } finally {
             // A scan that put a level on a new session is worth keeping up (see ScanScheduler).
@@ -1055,10 +1077,10 @@ class AudioControlService : Service() {
      * let go of every level and tell the car helper nothing plays. Either way the last good dump
      * stays in [lastDump], and the screens say the players can't be read.
      */
-    private fun applyScan(capture: AudioDump.Capture) {
+    private fun applyScan(capture: AudioDump.Capture, startedAt: Long) {
         val dump = capture.dump?.takeIf { it.unparsed == null }
         canReadPlayers = dump != null
-        if (dump != null) lastDumpAt = SystemClock.elapsedRealtime()
+        if (dump != null) lastDumpAt = startedAt
         lastDump = dump ?: lastDump
         if (dump == null) {
             if (!warnedNoDump) {

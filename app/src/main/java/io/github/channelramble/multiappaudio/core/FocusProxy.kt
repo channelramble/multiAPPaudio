@@ -19,21 +19,29 @@ import android.media.AudioManager
  *
  * * It asks only for a reason, never on a timer: a pass-through app starts playing (a pause or a
  *   track change shorter than [START_GAP_MS] isn't a new start), Android Auto connects while one
- *   plays, the app that had the car stops, or Android Auto's own start-of-session grab lands just
- *   after it asked (once per connection).
+ *   plays (also while car mode was on already), the app that had the car stops, or Android Auto's
+ *   own start-of-session grab lands just after it asked (once per connection).
  * * "Another app has the car" means another app is playing (media, a navigation prompt, the
  *   assistant) or holds focus. Taking focus then would pause it or cut it off, so it waits.
  * * When that app stops, it waits [SETTLE_MS] for it to come back (a track change is a stop and a
  *   start 20 ms apart), so a track change in another app never pauses it.
  * * Once it has lost focus (to another app, or to the car when the driver picks the radio) it
  *   doesn't take it back on its own: only a new reason above does.
+ * * When the car switches to another source, Android Auto takes focus from whoever had the car,
+ *   the helper or another app (its "Request Android audio focus upon loss from HU"). Seen in the
+ *   focus stack outside the connect grace ([Holder.ANDROID_AUTO] after [Holder.APP]), that is the
+ *   car's choice: then another app stopping, or a prompt or notification sound ending, is no
+ *   reason any more, only a pass-through app starting anew or a new connection. An app letting go
+ *   looks the same unless a look catches the stack empty in between (Android Auto then releases
+ *   the car, and takes focus again when the car answers), so then too a fresh start is needed.
  * * Never during a call or while ringing; what it was about to do waits for the call to end.
  * * After the pass-through app stops it keeps focus for [HOLD_AFTER_STOP_MS], so a pause or the
  *   next video doesn't send the car away and back.
  * * At most [MAX_ASKS] requests in [ASK_WINDOW_MS], whatever happens, so it can never loop.
- * * With Android's multi-app audio mode live (not on Motorola) a request pauses nobody, but
- *   Android Auto hears about an app that already had focus only when focus changes. There it asks
- *   whenever anything plays in the car, so the car always hears it.
+ * * With Android's multi-app audio mode really in effect ([multiFocusLive]; not on Motorola, which
+ *   reports it on without applying it) a request pauses nobody, but Android Auto hears about an
+ *   app that already had focus only when focus changes. There it asks whenever anything plays in
+ *   the car, so the car always hears it.
  *
  * Pure bookkeeping: the focus calls go through [Gate] so this can be tested without a device.
  */
@@ -48,7 +56,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
 
     /** Everything the helper decides on, read fresh for each [update]. */
     data class Inputs(
-        /** Android Auto is connected. */
+        /** Android Auto is connected, or car mode is on. */
         val car: Boolean,
         /** An app whose focus requests Android really refuses (pass-through) is playing. */
         val passThroughPlaying: Boolean,
@@ -56,11 +64,31 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         val othersHaveCar: Boolean,
         /** Any app is playing; only used in multi-app audio mode. */
         val anyPlaying: Boolean = passThroughPlaying || othersHaveCar,
-        /** Android's multi-app audio mode is live. */
+        /** Android's multi-app audio mode is really in effect (see [multiFocusLive]). */
         val multiFocus: Boolean = false,
         /** Ringing, in a call or in a VoIP call. */
         val inCall: Boolean = false,
+        /** Android Auto itself is connected, car mode aside: it starting is a new connection. */
+        val projecting: Boolean = car,
+        /** Who holds audio focus, from the focus stack read at [focusAt]; null when that can't be told. */
+        val holder: Holder? = null,
+        /** When [holder] was read (elapsedRealtime, at the start of its dump): each reading counts once. */
+        val focusAt: Long = 0L,
     )
+
+    /** Who holds audio focus, as far as the car is concerned (see [holderOf]). */
+    enum class Holder {
+        NOBODY,
+
+        /** An app holds it for good (this helper too): the car plays the phone, or would for a paused app. */
+        APP,
+
+        /** Only a short request: a notification sound, a navigation prompt, a call, the assistant. */
+        PROMPT,
+
+        /** Android Auto holds it, maybe under a short request: the car isn't playing the phone. */
+        ANDROID_AUTO,
+    }
 
     private enum class Reason(val text: String) {
         START("a pass-through app is playing in the car"),
@@ -80,6 +108,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
     private var wanted = false
     private var othersHadCar = false
     private var car = false
+    private var projecting = false
     private var carSince = 0L
     private var startedThisSession = false
     private var lastWantedAt = Long.MIN_VALUE / 2
@@ -91,18 +120,33 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
     private val askTimes = ArrayDeque<Long>()
     private var lastNote: String? = null
 
+    /** The car switched to another source (see the class comment); a fresh start or connection clears it. */
+    private var carChoseSource = false
+
+    /** The last [Inputs.holder] taken in (null: unknown), and when it was read. */
+    private var lastHolder: Holder? = null
+    private var focusReadAt = 0L
+
     /**
      * Call whenever an input changes, and at the time it returns; [now] is elapsedRealtime.
      * Returns when to call it again (elapsedRealtime), or null.
      */
     fun update(i: Inputs, now: Long): Long? {
-        if (i.car && !car) {
+        // Android Auto starting while car mode was on already is a connection of its own: its
+        // start-of-session grab lands seconds before it shows as connected, so a pass-through app
+        // already playing counts as a fresh start, as when car mode is off.
+        if (i.car && (!car || i.projecting && !projecting)) {
             carSince = now
             retriedThisSession = false
             startedThisSession = false
             retryAt = 0L
+            carChoseSource = false
+            lastHolder = null
+            wanted = false
         }
         car = i.car
+        projecting = i.projecting
+        readFocus(i, now)
         val want = enabled && i.car && if (i.multiFocus) i.anyPlaying else i.passThroughPlaying
         val wasWanted = wanted
         val othersHad = othersHadCar
@@ -130,7 +174,8 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
                     !i.car -> "Android Auto disconnected"
                     !enabled -> "switched off"
                     else -> "nothing it speaks for is playing"
-                }
+                },
+                now,
             )
             return null
         }
@@ -144,8 +189,15 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         if (i.multiFocus) {
             if (pending == null) pending = Reason.MULTI
         } else {
-            if (!wasWanted && (!startedThisSession || now - lastWantedAt >= START_GAP_MS)) pending = Reason.START
-            if (othersHad && !i.othersHaveCar && pending == null) pending = Reason.OTHER_STOPPED
+            if (!wasWanted && (!startedThisSession || now - lastWantedAt >= START_GAP_MS)) {
+                pending = Reason.START
+                // Pressing play anew takes the car back from its own source, as any app's play would.
+                carChoseSource = false
+            }
+            if (othersHad && !i.othersHaveCar && pending == null) {
+                if (carChoseSource) note("another app stopped, but the car chose its own source: leaving it")
+                else pending = Reason.OTHER_STOPPED
+            }
             if (retryAt != 0L && now >= retryAt) {
                 retryAt = 0L
                 if (pending == null) pending = Reason.RETRY
@@ -173,8 +225,34 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         }
         askTimes.addLast(now)
         pending = null
-        ask(reason)
+        ask(reason, now)
         return null
+    }
+
+    /**
+     * Takes in a new reading of who holds focus. Android Auto taking it from an app (the helper
+     * included: its own loss counts as an app having had it) is the car switching to another
+     * source, unless it's Android Auto's own grab as it connects.
+     */
+    private fun readFocus(i: Inputs, now: Long) {
+        val holder = i.holder ?: return
+        // A reading taken before the helper's own last request, loss or give-back is out of date.
+        if (!i.car || i.multiFocus || i.focusAt <= focusReadAt) return
+        focusReadAt = i.focusAt
+        val before = lastHolder
+        lastHolder = holder
+        when (holder) {
+            // An app's request takes focus from Android Auto: the car plays the phone again.
+            Holder.APP -> carChoseSource = false
+            Holder.ANDROID_AUTO -> if (before == Holder.APP && !asked && !carChoseSource && now - carSince >= CONNECT_GRACE_MS) {
+                carChoseSource = true
+                pending = null
+                retryAt = 0L
+                lastNote = null
+                log.add("proxy", "Android Auto took focus from the app that had the car (another source, or leaving the car): leaving it until a pass-through app starts anew")
+            }
+            else -> Unit
+        }
     }
 
     /** Logs [why] unless it was the last thing noted, so a repeated decision isn't logged each scan. */
@@ -183,7 +261,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         lastNote = why
     }
 
-    private fun ask(reason: Reason) {
+    private fun ask(reason: Reason, now: Long) {
         lastNote = null
         when (val result = gate.request()) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
@@ -195,16 +273,25 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
                 asked = true
                 log.add("proxy", "focus will come once a call or prompt ends (${reason.text})")
             }
-            else -> log.add("proxy", "focus was refused (result $result): the car won't play pass-through apps on their own")
+            else -> {
+                log.add("proxy", "focus was refused (result $result): the car won't play pass-through apps on their own")
+                return
+            }
         }
+        // The stack changed under any dump already on its way; the next reading starts afresh.
+        lastHolder = null
+        focusReadAt = now
     }
 
-    private fun giveBack(why: String) {
+    private fun giveBack(why: String, now: Long) {
         gate.abandon()
         log.add("proxy", "gave focus back ($why)")
         asked = false
         holding = false
         releaseAt = 0L
+        // Android Auto takes focus once nobody holds it: that's not the car choosing a source.
+        lastHolder = null
+        focusReadAt = now
     }
 
     /**
@@ -222,6 +309,9 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
                 holding = false
                 asked = false
                 releaseAt = 0L
+                // Whoever took it is on top of the stack now: the next reading tells who it was.
+                lastHolder = Holder.APP
+                focusReadAt = now
                 if (car && wanted && !retriedThisSession && now - carSince < CONNECT_GRACE_MS) {
                     // Android Auto requests focus itself as a session starts. If that landed just
                     // after the helper asked, the car was told to let go: ask once more.
@@ -249,6 +339,8 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         pending = null
         releaseAt = 0L
         retryAt = 0L
+        carChoseSource = false
+        lastHolder = null
     }
 
     fun describe(): String = when {
@@ -257,6 +349,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         holding -> "holding focus so the car plays the pass-through app"
         asked -> "waiting for focus"
         !wanted -> "idle"
+        carChoseSource -> "left the car's choice alone"
         othersHadCar -> "not needed: another app has the car"
         pending != null -> "about to ask (${pending?.text})"
         retryAt != 0L -> "asking again shortly"
@@ -279,5 +372,28 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
 
         const val MAX_ASKS = 4
         const val ASK_WINDOW_MS = 60_000L
+
+        /**
+         * Who holds focus in [stack] (bottom first, as AudioDump reads it). Android Auto anywhere in
+         * it comes first: a request for good removes every entry below it, so Android Auto still
+         * being there means no app has taken focus from it since, only short requests on top.
+         */
+        fun holderOf(stack: List<AudioDump.FocusEntry>): Holder = when {
+            stack.any { it.pkg == ProblemReport.ANDROID_AUTO } -> Holder.ANDROID_AUTO
+            stack.any { it.gain == "GAIN" } -> Holder.APP
+            stack.isNotEmpty() -> Holder.PROMPT
+            else -> Holder.NOBODY
+        }
+
+        /**
+         * Whether Android's multi-app audio mode is really in effect, from [dump], for
+         * [Inputs.multiFocus]. Some builds report it on without acting on it: Motorola's only does
+         * while Smart Connect shows a desktop, and any other shows itself by a media app holding
+         * plain focus in the ordinary stack, which the mode never allows. An external focus policy
+         * decides on its own. In each of these a request still pauses the app holding focus.
+         */
+        fun multiFocusLive(dump: AudioDump?, manufacturer: String): Boolean =
+            dump?.multiAudioFocusEnabled == true && !manufacturer.equals("motorola", ignoreCase = true) &&
+                dump.externalFocusPolicy != true && !dump.mediaGainInFocusStack
     }
 }
