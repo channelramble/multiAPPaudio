@@ -35,6 +35,21 @@ object Adb {
     fun allowListener(context: Context) =
         "adb shell cmd notification allow_listener ${Config.listenerComponent(context).flattenToString()}"
 
+    /** Android 13+: turns notifications back on after "Don't allow", or after they were switched off. */
+    fun grantNotifications(context: Context) =
+        "adb shell pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS"
+
+    /**
+     * Puts the app on Android's battery allowlist, as battery use "Unrestricted" does, so the
+     * helper may start by itself from the background. Android keeps it across restarts.
+     */
+    fun allowInBackground(context: Context) =
+        "adb shell dumpsys deviceidle whitelist +${context.packageName}"
+
+    /** Undoes battery use "Restricted", which denies the app this app-op. */
+    fun unrestrict(context: Context) =
+        "adb shell cmd appops set ${context.packageName} RUN_ANY_IN_BACKGROUND allow"
+
     /**
      * Undo puts the op back to Android's own default ("allow", or "foreground" for focus on
      * Android 16+). The shell's "default" would store MODE_DEFAULT instead, which audio treats as

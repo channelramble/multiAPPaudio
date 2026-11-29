@@ -1,52 +1,46 @@
 package io.github.channelramble.multiappaudio.core
 
 /**
- * Why an app shows "Can't adjust": its audio doesn't take the volume effect (see
- * AppVolumes.blockedPackages). The advice depends on the cause, and closing and reopening the app
- * only helps with one of them.
+ * What the App volume panel says about apps that show "Can't adjust", by why their level isn't
+ * reaching their audio ([AppVolumes.Block], from AppVolumes.blockReasons). Closing and reopening
+ * an app helps with only one of the causes, and nothing here can help with another, so each cause
+ * gets its own advice.
  */
-enum class Blocked {
-    /**
-     * Low-latency audio (an AAudio MMAP track, as many games use): Android allows no effect on it
-     * (AudioFlinger checkEffectCompatibility_l), so it can never be adjusted.
-     */
-    LOW_LATENCY,
-
-    /** Another sound app, such as an equalizer, took over the effect on the app's audio. */
-    TAKEN_OVER,
+object Blocked {
 
     /**
-     * Refused right after the helper restarted, while the app's audio still holds the effect the
-     * helper had before; it goes away when the app lets go of its audio.
+     * The advice for [apps] (name to cause, null where it isn't known): a sentence or two per
+     * cause, naming its apps, known causes first. Null when there are none.
      */
-    AFTER_RESTART;
+    fun advice(apps: List<Pair<String, AppVolumes.Block?>>): String? {
+        if (apps.isEmpty()) return null
+        return apps.groupBy({ it.second }, { it.first }).entries
+            .sortedBy { it.key?.ordinal ?: Int.MAX_VALUE }
+            .joinToString(" ") { (cause, names) -> sentence(cause, names) }
+    }
 
-    companion object {
-        /**
-         * What the App volume panel says about [apps] (name to cause, null where it isn't known),
-         * one sentence per cause; null when there are none.
-         */
-        fun advice(apps: List<Pair<String, Blocked?>>): String? {
-            if (apps.isEmpty()) return null
-            return apps.groupBy({ it.second }, { it.first }).entries
-                .sortedBy { it.key?.ordinal ?: Blocked.entries.size } // known causes first
-                .joinToString(" ") { (cause, names) -> sentence(cause, names) }
-        }
-
-        private fun sentence(cause: Blocked?, names: List<String>): String {
-            val who = names.dropLast(1).joinToString(", ").let { if (it.isEmpty()) names.last() else "$it and ${names.last()}" }
-            val one = names.size == 1
-            val them = if (one) "it" else "them"
-            return when (cause) {
-                LOW_LATENCY -> "$who ${if (one) "uses" else "use"} low-latency audio, which can't take a volume " +
-                    "effect. Use ${if (one) "its" else "their"} own volume setting instead."
-                TAKEN_OVER -> "Another sound app, such as an equalizer, has taken over the volume control on $who. " +
-                    "Turn that app off to adjust $them here."
-                AFTER_RESTART -> "The volume control can't reach $who yet. Closing and reopening $them fixes this."
-                null -> "The volume control can't reach $who. Closing and reopening $them usually fixes this, " +
-                    "unless ${if (one) "it uses" else "they use"} low-latency audio, as many games do, or an " +
-                    "equalizer app has taken over."
-            }
+    private fun sentence(cause: AppVolumes.Block?, names: List<String>): String {
+        val who = names.dropLast(1).joinToString(", ").let { if (it.isEmpty()) names.last() else "$it and ${names.last()}" }
+        val one = names.size == 1
+        val them = if (one) "it" else "them"
+        return when (cause) {
+            // An equalizer app's effect of the same kind won the session (AudioFlinger gives it to
+            // the newest of equal priority), and App volume took it back once already.
+            AppVolumes.Block.TAKEN_OVER -> "Another sound app, such as an equalizer, has taken over the volume " +
+                "control on $who. Turn its effect off for $who to adjust $them here."
+            // SoundPool's tracks list no session of their own (up to Android 16), so there's
+            // nothing to put an effect on.
+            AppVolumes.Block.NO_SESSION -> "$who ${if (one) "plays" else "play"} through a shared sound player " +
+                "(SoundPool), which Android doesn't let other apps adjust. Use ${if (one) "its" else "their"} own " +
+                "volume setting instead."
+            // Low-latency (MMAP or fast) audio never takes an effect; right after the helper
+            // restarts, the effect it left pinned on the session can refuse it for a while.
+            AppVolumes.Block.REFUSED -> "Android refuses the volume effect on $who: low-latency audio, as many " +
+                "games use, can't take one, and right after an update or a restart it can be refused for a while. " +
+                "Closing and reopening $who sometimes helps."
+            null -> "The volume control can't reach $who. Closing and reopening $them usually fixes this, unless " +
+                "${if (one) "it uses" else "they use"} low-latency audio, as many games do, or an equalizer app has " +
+                "taken over."
         }
     }
 }

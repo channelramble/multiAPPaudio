@@ -151,27 +151,39 @@ class MainStatusTest {
 
     @Test
     fun aWatchedCarShowsTheConnection() {
-        val connected = MainStatus.car("Android Auto connected", proxyOn = true, guardOn = true, hasAccess = true)
+        val connected = MainStatus.car("Android Auto connected", proxyOn = true, guardOn = true, pauseOnExitOn = true, hasAccess = true)
         assertEquals(Level.OK, connected.level)
         assertEquals("Android Auto connected", connected.text)
-        val carMode = MainStatus.car("car mode", proxyOn = true, guardOn = false, hasAccess = false)
+        val carMode = MainStatus.car("car mode", proxyOn = true, guardOn = false, pauseOnExitOn = false, hasAccess = false)
         assertEquals(Level.OK, carMode.level)
         assertEquals("Car mode", carMode.text)
-        val notConnected = MainStatus.car("not connected", proxyOn = true, guardOn = false, hasAccess = false)
+        val notConnected = MainStatus.car("not connected", proxyOn = true, guardOn = false, pauseOnExitOn = false, hasAccess = false)
         assertEquals(Level.OFF, notConnected.level)
         assertEquals("Not connected", notConnected.text)
-        assertEquals("Helper not running", MainStatus.car(null, proxyOn = true, guardOn = true, hasAccess = true).text)
+        assertEquals(
+            "Helper not running",
+            MainStatus.car(null, proxyOn = true, guardOn = true, pauseOnExitOn = true, hasAccess = true).text,
+        )
     }
 
     @Test
     fun anUnwatchedCarSaysWhatIsMissing() {
         // The focus helper alone keeps the car watched, so "source-switch undo is off" isn't the reason.
-        val bothOff = MainStatus.car(NOT_WATCHED, proxyOn = false, guardOn = false, hasAccess = true)
-        assertEquals(Level.OFF, bothOff.level)
-        assertTrue(bothOff.text, bothOff.text.contains("both car helpers"))
-        val noAccess = MainStatus.car(NOT_WATCHED, proxyOn = false, guardOn = true, hasAccess = false)
+        val allOff = MainStatus.car(NOT_WATCHED, proxyOn = false, guardOn = false, pauseOnExitOn = false, hasAccess = true)
+        assertEquals(Level.OFF, allOff.level)
+        assertTrue(allOff.text, allOff.text.contains("the car helpers below are off"))
+        val noAccess = MainStatus.car(NOT_WATCHED, proxyOn = false, guardOn = true, pauseOnExitOn = false, hasAccess = false)
         assertEquals(Level.WARN, noAccess.level)
         assertTrue(noAccess.text, noAccess.text.contains("media control"))
+    }
+
+    @Test
+    fun pausingOnDisconnectIsACarHelperToo() {
+        // With only the disconnect pause on, "the car helpers are off" would be wrong.
+        val pauseOnly = MainStatus.car(NOT_WATCHED, proxyOn = false, guardOn = false, pauseOnExitOn = true, hasAccess = false)
+        assertEquals(Level.WARN, pauseOnly.level)
+        assertTrue(pauseOnly.text, pauseOnly.text.contains("pausing apps need media control"))
+        assertFalse(pauseOnly.text, pauseOnly.text.contains("are off"))
     }
 
     @Test
@@ -279,5 +291,122 @@ class MainStatusTest {
     @Test
     fun aStateTheCardDoesntKnowIsShownAsItIs() {
         assertEquals("Car helper: something new", MainStatus.carHelper("something new", proxyOn = true, canSee = true)!!.text)
+    }
+
+    @Test
+    fun aRefusedRequestIsShownInsteadOfTheCarTakingItsAudioBack() {
+        // After a refusal FocusProxy reads just as when the car took its audio back.
+        gate.result = AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        update()
+        assertEquals("left the car's choice alone", proxy.describe())
+        val why = "Android refused it: the helper was started in the background. Open the app once, then pause and play"
+        val line = MainStatus.carHelper(proxy.describe(), proxyOn = true, canSee = true, refused = why)!!
+        assertEquals(MainStatus.Status(Level.WARN, "Car helper: $why"), line)
+        assertFalse(line.text.contains("took its audio back"))
+        // Switched off, there's nothing to refuse.
+        assertEquals(Level.OFF, MainStatus.carHelper(proxy.describe(), proxyOn = false, canSee = true, refused = why)!!.level)
+    }
+
+    // ------------------------------------------------------------------ Setup: starting by itself
+
+    @Test
+    fun theWorstReasonTheHelperMayNotStartComesFirst() {
+        val failure = "The helper couldn't start after a restart (11/28/26 10:15 PM, ForegroundServiceStartNotAllowedException)"
+        assertNull(MainStatus.startProblem(restricted = false, startFailure = null, missedBoot = false))
+        val restricted = MainStatus.startProblem(restricted = true, startFailure = failure, missedBoot = true)!!
+        assertEquals(MainStatus.Status(Level.WARN, "Battery use is Restricted"), restricted.status)
+        val failed = MainStatus.startProblem(restricted = false, startFailure = failure, missedBoot = true)!!
+        assertEquals(Level.WARN, failed.status.level)
+        // The saved sentence, with its time and exception, is the first thing it says.
+        assertTrue(failed.why, failed.why.startsWith("$failure. "))
+        val missed = MainStatus.startProblem(restricted = false, startFailure = null, missedBoot = true)!!
+        assertEquals(MainStatus.Status(Level.WARN, "The helper didn't get the restart broadcast"), missed.status)
+    }
+
+    @Test
+    fun aMissedRestartNeedsAKnownCountThatMovedOn() {
+        val up = MainStatus.BOOT_GRACE_MS
+        assertTrue(MainStatus.missedBoot(lastBootSeen = 41, bootCount = 42, uptimeMs = up))
+        assertFalse(MainStatus.missedBoot(lastBootSeen = 42, bootCount = 42, uptimeMs = up))
+        // Never seen one (a fresh install), or no count to compare with.
+        assertFalse(MainStatus.missedBoot(lastBootSeen = -1, bootCount = 42, uptimeMs = up))
+        assertFalse(MainStatus.missedBoot(lastBootSeen = 41, bootCount = -1, uptimeMs = up))
+        // Opened right after the phone started: the broadcast may still be on its way.
+        assertFalse(MainStatus.missedBoot(lastBootSeen = 41, bootCount = 42, uptimeMs = up - 1))
+    }
+
+    @Test
+    fun setupSaysWhenTheHelperMayNotStartOnlyWithNothingElseLeft() {
+        val start = MainStatus.Status(Level.WARN, "Battery use is Restricted")
+        assertEquals(start, MainStatus.setup(0, Notifications.SHOWN, start))
+        assertEquals("One command left to run", MainStatus.setup(1, Notifications.SHOWN, start).text)
+        assertEquals("Notifications are off", MainStatus.setup(0, Notifications.BLOCKED, start).text)
+    }
+
+    @Test
+    fun theAppVolumeChannelOnlyCountsWhileTheAppVolumeNotificationIsOn() {
+        // Switched off, the helper's plain notification goes on its own channel.
+        assertEquals(Notifications.SHOWN, MainStatus.notifications(Notifications.CHANNEL_OFF, helperRuns = true, volumeNotification = false))
+        assertEquals(
+            Notifications.CHANNEL_OFF,
+            MainStatus.notifications(Notifications.CHANNEL_OFF, helperRuns = true, volumeNotification = true),
+        )
+        // The plain one is hidden too when notifications are off altogether.
+        assertEquals(Notifications.BLOCKED, MainStatus.notifications(Notifications.BLOCKED, helperRuns = true, volumeNotification = false))
+        // Nothing to show while the helper has no reason to run.
+        assertEquals(Notifications.SHOWN, MainStatus.notifications(Notifications.BLOCKED, helperRuns = false, volumeNotification = true))
+    }
+
+    // ------------------------------------------------------------------ Motorola's Multi-volume
+
+    private val min = 60_000L
+
+    @Test
+    fun appsMultiVolumeTurnedDownShowTheirLevelAndAge() {
+        val line = MainStatus.multiVolume(
+            turnedDown = listOf(MainStatus.TurnedDown("YouTube Music", 0.1f, 2 * min), MainStatus.TurnedDown("YouTube", 0f, 10_000L)),
+            setsLevels = true,
+            earlier = emptyList(),
+        )
+        assertEquals(MainStatus.Status(Level.WARN, "Motorola's Multi-volume has turned down YouTube Music (10%, 2 min ago), YouTube (0%, just now)"), line)
+        assertEquals(
+            "Motorola's Multi-volume has turned down Spotify (50%)",
+            MainStatus.multiVolume(listOf(MainStatus.TurnedDown("Spotify", 0.5f, null)), setsLevels = false, earlier = emptyList()).text,
+        )
+    }
+
+    @Test
+    fun oldLevelsGetAQuietLineSayingHowToClearThem() {
+        val earlier = listOf(MainStatus.TurnedDown("YouTube Music", 0.1f, 5 * 60 * min), MainStatus.TurnedDown("YouTube", 0f, 3 * 60 * min))
+        val line = MainStatus.multiVolume(emptyList(), setsLevels = false, earlier = earlier)
+        assertEquals(Level.OFF, line.level)
+        assertEquals(
+            "Last seen turning down YouTube Music and YouTube 3 h ago. If you've turned Multi-volume off, restart the phone to clear this.",
+            line.text,
+        )
+        // Still at work lately: that comes first.
+        assertEquals(Level.WARN, MainStatus.multiVolume(emptyList(), setsLevels = true, earlier = earlier).level)
+        assertEquals(
+            MainStatus.Status(Level.OFF, "Keep Motorola's Multi-volume off"),
+            MainStatus.multiVolume(emptyList(), setsLevels = false, earlier = emptyList()),
+        )
+    }
+
+    @Test
+    fun agesReadRoughly() {
+        assertEquals("just now", MainStatus.ago(59_999L))
+        assertEquals("1 min ago", MainStatus.ago(min))
+        assertEquals("59 min ago", MainStatus.ago(60 * min - 1))
+        assertEquals("1 h ago", MainStatus.ago(60 * min))
+        assertEquals("47 h ago", MainStatus.ago(48 * 60 * min - 1))
+        assertEquals("2 days ago", MainStatus.ago(48 * 60 * min))
+    }
+
+    @Test
+    fun namesJoinLikeASentence() {
+        assertEquals("", MainStatus.join(emptyList()))
+        assertEquals("A", MainStatus.join(listOf("A")))
+        assertEquals("A and B", MainStatus.join(listOf("A", "B")))
+        assertEquals("A, B and C", MainStatus.join(listOf("A", "B", "C")))
     }
 }
