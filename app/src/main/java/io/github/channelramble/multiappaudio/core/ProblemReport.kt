@@ -80,6 +80,10 @@ object ProblemReport {
     /** A save that has been unfinished this long was cut short (the process died). */
     private const val STALE_TEMP_MS = 10 * 60_000L
 
+    /** How a save names the report it is still writing (File.createTempFile adds a number). */
+    private const val TEMP_PREFIX = "report-"
+    private const val TEMP_SUFFIX = ".tmp"
+
     /**
      * How automatic reports are named: "report-car-20261129-031616.txt", "-2" for a second one in
      * the same second; before 0.6.0 there was no kind: "report-20261129-031616.txt". The groups
@@ -292,7 +296,7 @@ object ProblemReport {
             .firstOrNull { !it.exists() } ?: return null
         var temp: File? = null
         val saved = runCatching {
-            val t = File.createTempFile("report-", ".tmp", dir).also { temp = it }
+            val t = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, dir).also { temp = it }
             t.writeText(text)
             check(t.renameTo(file)) { "couldn't rename ${t.name}" }
             file
@@ -312,19 +316,32 @@ object ProblemReport {
         return trimAutomatic(dir, maxAgeMs, System.currentTimeMillis())
     }
 
-    /** [trimAutomatic] in [dir], as of [now] (System.currentTimeMillis). */
-    fun trimAutomatic(dir: File, maxAgeMs: Long, now: Long): Int = dir.listFiles().orEmpty().count { f ->
-        // 0 when it can't be read: such a report stays, it may be new.
-        val savedAt = f.lastModified()
-        f.isFile && REPORT_FILE.matches(f.name) && savedAt > 0 && now - savedAt > maxAgeMs && f.delete()
+    /**
+     * [trimAutomatic] in [dir], as of [now] (System.currentTimeMillis). It also drops what a
+     * cut-short save left (not counted): with automatic reports off, no save comes to do it.
+     */
+    fun trimAutomatic(dir: File, maxAgeMs: Long, now: Long): Int {
+        dropUnfinished(dir, now - STALE_TEMP_MS)
+        return dir.listFiles().orEmpty().count { f ->
+            // 0 when it can't be read: such a report stays, it may be new.
+            val savedAt = f.lastModified()
+            f.isFile && REPORT_FILE.matches(f.name) && savedAt > 0 && now - savedAt > maxAgeMs && f.delete()
+        }
+    }
+
+    /**
+     * Deletes what saves cut short (the process died while writing) left in [dir]: their
+     * temporary files last written before [before], since a newer one may still be being
+     * written. Returns how many went.
+     */
+    fun dropUnfinished(dir: File, before: Long): Int = dir.listFiles().orEmpty().count { f ->
+        f.isFile && f.name.startsWith(TEMP_PREFIX) && f.name.endsWith(TEMP_SUFFIX) && f.lastModified() < before && f.delete()
     }
 
     /** Keeps the newest few reports of each kind and drops what a cut-short save left behind. */
     private fun trim(dir: File) {
-        val files = dir.listFiles().orEmpty()
-        val staleBefore = System.currentTimeMillis() - STALE_TEMP_MS
-        files.filter { it.name.endsWith(".tmp") && it.lastModified() < staleBefore }.forEach { it.delete() }
-        files.mapNotNull { f -> REPORT_FILE.matchEntire(f.name)?.let { f to it } }
+        dropUnfinished(dir, System.currentTimeMillis() - STALE_TEMP_MS)
+        dir.listFiles().orEmpty().mapNotNull { f -> REPORT_FILE.matchEntire(f.name)?.let { f to it } }
             .groupBy { (_, m) -> m.groupValues[1].ifEmpty { TRIGGER_OTHER } }
             .forEach { (kind, reports) ->
                 reports.sortedWith(

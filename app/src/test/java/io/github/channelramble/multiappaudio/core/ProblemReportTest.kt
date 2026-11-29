@@ -207,10 +207,22 @@ class ProblemReportTest {
         val dir = folder.newFolder("reports")
         val at = 1_800_000_000_000L
         written(dir, "notes.txt", 60 * day, at)
-        written(dir, "report-123.tmp", 60 * day, at)
+        written(dir, "other.tmp", 60 * day, at) // not a save of this app's
         File(dir, "report-car-20261001-080000.txt").apply { mkdir() }.setLastModified(at - 60 * day) // a folder
         assertEquals(0, ProblemReport.trimAutomatic(dir, 14 * day, at))
-        assertEquals(listOf("notes.txt", "report-123.tmp", "report-car-20261001-080000.txt"), names(dir))
+        assertEquals(listOf("notes.txt", "other.tmp", "report-car-20261001-080000.txt"), names(dir))
         assertEquals("no folder, no reports", 0, ProblemReport.trimAutomatic(File(dir, "missing"), 14 * day, at))
+    }
+
+    @Test
+    fun whatACutShortSaveLeftGoesWithoutWaitingForASave() {
+        // With automatic reports off no save comes to clean up, so the trim at each start does.
+        val dir = folder.newFolder("reports")
+        val at = 1_800_000_000_000L
+        written(dir, "report-123.tmp", 60 * day, at)
+        written(dir, "report-456.tmp", 11 * 60_000L, at)
+        written(dir, "report-789.tmp", 60_000L, at) // may be being written right now
+        assertEquals("not counted as reports", 0, ProblemReport.trimAutomatic(dir, 14 * day, at))
+        assertEquals(listOf("report-789.tmp"), names(dir))
     }
 }

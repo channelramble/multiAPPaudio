@@ -70,6 +70,14 @@ class SavedReportsTest {
     }
 
     @Test
+    fun deletingAllAlsoTakesWhatACutShortSaveLeft() {
+        // A save the process died in leaves nearly a whole report. It isn't listed, but it must go.
+        val dir = folder(older, "report-4821.tmp", "notes.txt")
+        assertEquals("only real reports are counted", 1, SavedReports.deleteAll(dir))
+        assertEquals(listOf("notes.txt"), dir.list()?.sorted())
+    }
+
+    @Test
     fun withoutStorageThereAreNone() {
         assertTrue(SavedReports.list(null).isEmpty())
         assertEquals(0, SavedReports.deleteAll(null))
