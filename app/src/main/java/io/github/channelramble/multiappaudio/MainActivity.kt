@@ -32,8 +32,10 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.ProblemReport
 import java.util.concurrent.Executors
 
 /**
@@ -112,16 +114,19 @@ class MainActivity : Activity() {
     private lateinit var multiTurnOn: CommandBlock
     private lateinit var resumeSwitch: Switch
     private lateinit var aaStatus: TextView
-    private lateinit var passThroughApps: TextView
+    private lateinit var passThroughStatus: TextView
     private lateinit var passThroughOn: CommandBlock
     private lateinit var passThroughOff: CommandBlock
+    private lateinit var passThroughStale: CommandBlock
     private lateinit var aaDetail: TextView
     private lateinit var guardSwitch: Switch
     private lateinit var callSwitch: Switch
     private lateinit var muteStatus: TextView
     private lateinit var muteOn: CommandBlock
     private lateinit var muteOff: CommandBlock
+    private lateinit var muteStale: CommandBlock
     private lateinit var diagStatus: TextView
+    private lateinit var reportSwitch: Switch
     private lateinit var diagText: TextView
     private lateinit var logText: TextView
 
@@ -181,7 +186,7 @@ class MainActivity : Activity() {
 
         setupCard = card("Setup") {
             setupStatus = statusLine().also { addView(it) }
-            addView(summary("Two one-time permissions, granted over ADB. They survive reboots and updates."))
+            addView(summary("One-time permissions, granted over ADB. They survive reboots and updates."))
             setupMissing = CommandBlock("Run once from a computer:").also { addView(it.view) }
             readMore {
                 setupDetail = detail("").also { addView(it) }
@@ -319,7 +324,7 @@ class MainActivity : Activity() {
                         "can't swap them out."
                 )
             )
-            passThroughApps = text("", 14f).also { addView(it) }
+            passThroughStatus = statusLine().also { addView(it) }
             addView(flatButton("Choose apps") {
                 pickApps("Pass-through apps", config.passThroughPackages) { chosen ->
                     config.passThroughPackages = chosen
@@ -327,7 +332,10 @@ class MainActivity : Activity() {
                     AudioControlService.refresh(this@MainActivity)
                 }
             })
-            passThroughOn = CommandBlock("Run once per app:").also { addView(it.view) }
+            passThroughOn = CommandBlock("Run once from a computer:").also { addView(it.view) }
+            passThroughStale = CommandBlock(
+                "No longer chosen here, but still set in Android. To give these apps audio focus back:"
+            ).also { addView(it.view) }
             guardSwitch = switch("Undo automatic source switches", config.aaGuard) { on ->
                 config.aaGuard = on
                 AudioControlService.refresh(this@MainActivity)
@@ -376,7 +384,8 @@ class MainActivity : Activity() {
                     render()
                 }
             })
-            muteOn = CommandBlock("Run once per app:").also { addView(it.view) }
+            muteOn = CommandBlock("Run once from a computer:").also { addView(it.view) }
+            muteStale = CommandBlock("No longer chosen here, but still muted in Android. To unmute:").also { addView(it.view) }
             readMore {
                 addView(detail("Uses Android's PLAY_AUDIO app-op, which persists across reboots."))
                 muteOff = CommandBlock("To undo:").also { addView(it.view) }
@@ -390,7 +399,23 @@ class MainActivity : Activity() {
                 addView(flatButton("Copy report") { copyReport() })
                 addView(flatButton("Refresh") { refreshDump() }, wrap())
             })
+            addView(flatButton("Save full report") { saveFullReport() })
+            reportSwitch = switch("Save a report when a car or Bluetooth connects", config.autoReports) { on ->
+                config.autoReports = on
+                AudioControlService.refresh(this@MainActivity)
+            }
+            addView(reportSwitch)
             readMore("Show details") {
+                addView(
+                    detail(
+                        "A full report adds Android's own audio state to the short one: every " +
+                            "output, track, volume, mute and effect. Save one while a problem is " +
+                            "happening and attach it to an issue. The automatic ones are taken about " +
+                            "20 seconds and a minute after a car or Bluetooth output connects, stay on " +
+                            "the phone in Android/data/$packageName/files/reports, and only the newest " +
+                            "six are kept."
+                    )
+                )
                 diagText = text("", 12f, mono = true).also { addView(it) }
                 addView(flatButton("Clear log") {
                     AudioControlService.log.clear()
@@ -491,10 +516,18 @@ class MainActivity : Activity() {
                     else -> car.replaceFirstChar { it.uppercase() }
                 },
             )
+            // Read each app-op back: a command can be lost (see Adb.REBOOT) or never run.
             val pass = config.passThroughPackages.sorted()
-            passThroughApps.text = "Pass-through: " + (pass.map(::label).sorted().joinToString(", ").ifEmpty { "none" })
-            passThroughOn.lines = pass.map { Adb.passThrough(it, true) }
+            val passPending = pass.filter { AppOpModes.isIgnored(this, it, AppOpModes.TAKE_AUDIO_FOCUS) == false }
+            val passStale = staleApps(config.knownPassThrough - pass.toSet(), AppOpModes.TAKE_AUDIO_FOCUS)
+            when {
+                pass.isEmpty() -> setStatus(passThroughStatus, Level.OFF, "No pass-through apps chosen")
+                passPending.isEmpty() -> setStatus(passThroughStatus, Level.OK, "Pass-through: " + names(pass))
+                else -> setStatus(passThroughStatus, Level.WARN, "Not set yet for " + names(passPending))
+            }
+            passThroughOn.lines = passPending.map { Adb.passThrough(it, true) }
             passThroughOff.lines = pass.map { Adb.passThrough(it, false) }
+            passThroughStale.lines = passStale.map { Adb.passThrough(it, false) }
             val ext = dump?.externalFocusPolicy ?: snap?.externalFocusPolicy
             aaDetail.text = "Android Auto deciding audio focus right now: " + when {
                 ext != null -> if (ext) "yes" else "no"
@@ -505,14 +538,18 @@ class MainActivity : Activity() {
             callSwitch.isChecked = config.pauseOnCall
 
             val muted = config.mutedPackages.sorted()
-            if (muted.isEmpty()) {
-                setStatus(muteStatus, Level.OFF, "No apps chosen")
-            } else {
-                setStatus(muteStatus, Level.OFF, "Commands ready for " + muted.map(::label).sorted().joinToString(", "))
+            val mutePending = muted.filter { AppOpModes.isIgnored(this, it, AppOpModes.PLAY_AUDIO) == false }
+            val muteStaleApps = staleApps(config.knownMuted - muted.toSet(), AppOpModes.PLAY_AUDIO)
+            when {
+                muted.isEmpty() -> setStatus(muteStatus, Level.OFF, "No apps chosen")
+                mutePending.isEmpty() -> setStatus(muteStatus, Level.OK, "Muted: " + names(muted))
+                else -> setStatus(muteStatus, Level.WARN, "Not muted yet: " + names(mutePending))
             }
-            muteOn.lines = muted.map { Adb.mute(it, true) }
+            muteOn.lines = mutePending.map { Adb.mute(it, true) }
             muteOff.lines = muted.map { Adb.mute(it, false) }
+            muteStale.lines = muteStaleApps.map { Adb.mute(it, false) }
 
+            reportSwitch.isChecked = config.autoReports
             setStatus(
                 diagStatus, if (service != null) Level.OK else Level.OFF,
                 buildString {
@@ -523,6 +560,7 @@ class MainActivity : Activity() {
             diagText.text = buildString {
                 append("helper: ${if (service != null) "running" else "not running"}\n")
                 append("audio sessions: ${dump?.let { "readable (${it.source})" } ?: AudioDump.lastFailure ?: "not read yet"}\n")
+                append("last scan: ${snap?.scan ?: "none yet"}\n")
                 append("media sessions: ${if (snap?.sessionsWatched == true) "watched" else "not watched"}\n")
                 append("guard fixes: ${snap?.guardFixes ?: 0}\n")
                 snap?.sessions?.forEach { append("  $it\n") }
@@ -549,30 +587,27 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------------------ actions
 
+    private fun shortReport(): String = ProblemReport.summary(
+        this, config.describe(this), AudioControlService.instance?.describe() ?: "not running",
+        AudioControlService.log.dump(), AudioDump.capture(this),
+    )
+
     private fun copyReport() {
         io.execute {
-            val d = AudioDump.capture(this)
-            val snap = AudioControlService.instance?.snapshot()
-            val report = buildString {
-                appendLine("Multi-App Audio report")
-                appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.DISPLAY}")
-                appendLine("setting multi_audio_focus_enabled=${storedMultiFocus()}")
-                appendLine("DUMP=${AudioDump.hasPermission(this@MainActivity)} notificationAccess=${Config.hasNotificationAccess(this@MainActivity)}")
-                appendLine("audio sessions: ${d?.let { "readable (${it.source})" } ?: AudioDump.lastFailure}")
-                appendLine("volumes=${config.volumes} passThrough=${config.passThroughPackages} muted=${config.mutedPackages}")
-                appendLine("guard=${config.aaGuard} pauseOnCall=${config.pauseOnCall} resumeAfterCall=${config.resumeAfterCall} volumeNotification=${config.volumeNotification}")
-                appendLine("helper: $snap")
-                appendLine()
-                appendLine("---- focus (dumpsys audio) ----")
-                appendLine(d?.focusSection() ?: "(unavailable: ${AudioDump.lastFailure})")
-                appendLine()
-                appendLine("---- players ----")
-                d?.players?.forEach { appendLine("${nameForUid(it.uid)} $it") } ?: appendLine("(unavailable: ${AudioDump.lastFailure})")
-                appendLine()
-                appendLine("---- helper log ----")
-                appendLine(AudioControlService.log.dump())
-            }
+            val report = shortReport()
             main.post { copy(report, "Report copied to the clipboard.") }
+        }
+    }
+
+    /** The short report plus the raw system dumps, as a file: too big for the clipboard. */
+    private fun saveFullReport() {
+        Toast.makeText(this, "Saving the report…", Toast.LENGTH_SHORT).show()
+        io.execute {
+            val name = ProblemReport.saveToDownloads(this, ProblemReport.full(this, "saved from the app", shortReport()))
+            main.post {
+                val message = if (name != null) "Saved to Downloads as $name" else "Couldn't save the report."
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -622,6 +657,22 @@ class MainActivity : Activity() {
     private fun storedMultiFocus(): Int = runCatching {
         Settings.System.getInt(contentResolver, AudioControlService.MULTI_FOCUS_SETTING, 0)
     }.getOrDefault(-1)
+
+    private fun names(pkgs: Collection<String>) = pkgs.map(::label).sorted().joinToString(", ")
+
+    /**
+     * Of the apps that were once chosen for [op] and no longer are, the ones Android still has set
+     * to ignore. The rest have been undone (or uninstalled) and are dropped from the record.
+     */
+    private fun staleApps(unchosen: Set<String>, op: String): List<String> {
+        if (unchosen.isEmpty()) return emptyList()
+        val (stillSet, undone) = unchosen.partition { AppOpModes.isIgnored(this, it, op) == true }
+        if (undone.isNotEmpty()) {
+            if (op == AppOpModes.TAKE_AUDIO_FOCUS) config.knownPassThrough -= undone.toSet()
+            else config.knownMuted -= undone.toSet()
+        }
+        return stillSet.sorted()
+    }
 
     private fun nameForUid(uid: Int): String = packageManager.getPackagesForUid(uid)?.firstOrNull() ?: "uid $uid"
 

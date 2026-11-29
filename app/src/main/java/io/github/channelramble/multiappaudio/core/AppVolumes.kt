@@ -1,8 +1,6 @@
 package io.github.channelramble.multiappaudio.core
 
-import android.content.pm.PackageManager
-import android.media.audiofx.DynamicsProcessing
-import android.os.SystemClock
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -12,9 +10,22 @@ import kotlin.math.roundToInt
  *
  * Android has no per-app volume API, but any app with MODIFY_AUDIO_SETTINGS (a normal permission)
  * may attach an audio effect to another app's audio session, which is how equalizer apps work.
- * We attach a [DynamicsProcessing] effect to every session owned by an app the user adjusted and
- * set its input gain: below 0 dB turns that app down, above 0 dB boosts it (with a limiter so it
- * can't clip). Session ids and owners come from `dumpsys audio` (see [AudioDump]).
+ * We attach a gain effect ([GainEffect]) to every session owned by an app the user adjusted.
+ * Session ids and owners come from a system dump (see [AudioDump]).
+ *
+ * Three things keep the level right from the first sample instead of a moment after it:
+ *
+ * * **Idle sessions get the effect too.** A player that exists but hasn't started yet is already
+ *   listed, so a scan that sees it attaches before playback begins.
+ * * **Effects stay on a session after its player goes away.** Players come and go (a new track, a
+ *   seek, a format change) while the app keeps its session id. Android parks an effect whose
+ *   session has no player and puts it back on the next player created with that id, before any
+ *   sound comes out (AudioFlinger#createTrack). Dropping the effect in between, as this class used
+ *   to, meant every new track started at full volume until the next scan. Session ids aren't
+ *   handed to another app while an effect holds them, so a kept effect can't land on the wrong app.
+ * * **Effects are checked, not trusted.** The engine can be rebuilt under us (a route change moves
+ *   the session to another output; the audio server restarts), which resets or kills the effect.
+ *   Each sync repairs what it finds: a reset gain is set again, a dead effect is replaced.
  *
  * The effects belong to this process, but Android keeps an effect pinned to another app's session
  * (at its last gain) if this process dies, until that app releases its audio. The restarted helper
@@ -22,10 +33,18 @@ import kotlin.math.roundToInt
  * sessions are retried with backoff, and ones that keep failing are reported by [blockedPackages].
  */
 class AppVolumes(
-    private val packageManager: PackageManager,
+    private val packagesForUid: (Int) -> List<String>,
     private val log: EventLog,
+    private val factory: GainEffectFactory = DynamicsGain.FACTORY,
+    /** Called (on the thread the effect was created on) when an effect's control changes hands. */
+    private val onControlChange: () -> Unit = {},
 ) {
-    private class Attached(val pkg: String, val effect: DynamicsProcessing, var gainDb: Float)
+    private class Attached(val pkg: String, val effect: GainEffect, var gainDb: Float, var seenAt: Long) {
+        /** Whether the last sync saw a player on this session. */
+        var live = true
+        var checkedAt = 0L
+        var controlLost = false
+    }
 
     private class Failure(val pkg: String) {
         var attempts = 0
@@ -38,56 +57,87 @@ class AppVolumes(
     /** package -> gain in dB; packages at 0 dB are simply left alone. */
     var targets: Map<String, Float> = emptyMap()
 
-    fun sync(players: List<AudioDump.Player>) {
-        val wanted = HashMap<Int, Pair<String, Float>>()
+    /**
+     * Brings the effects in line with [targets] for the players in [players].
+     * [now] is elapsedRealtime. [verify] checks every effect against the engine right away instead
+     * of waiting for its next periodic check; use it after anything that may have reset them.
+     */
+    fun sync(players: List<AudioDump.Player>, now: Long, verify: Boolean = false) {
+        val live = HashMap<Int, String>() // session id -> package, for adjusted apps only
         for (p in players) {
             if (p.sessionId <= 0 || p.state == "released") continue
-            val pkg = packageManager.packagesForUid(p.uid).firstOrNull { it in targets } ?: continue
-            val gain = targets.getValue(pkg)
-            if (gain != 0f) wanted[p.sessionId] = pkg to gain
+            val pkg = packagesForUid(p.uid).firstOrNull { (targets[it] ?: 0f) != 0f } ?: continue
+            live[p.sessionId] = pkg
         }
-        for (session in attached.keys - wanted.keys) release(session)
-        failures.keys.retainAll(wanted.keys)
-        val now = SystemClock.elapsedRealtime()
-        for ((session, target) in wanted) {
-            val (pkg, gain) = target
-            val existing = attached[session]
+
+        for ((session, a) in attached.entries.toList()) {
+            val gain = targets[a.pkg] ?: 0f
+            val isLive = session in live
             when {
-                existing == null -> if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, gain, now)
-                existing.gainDb != gain -> apply(existing, gain)
+                gain == 0f -> release(session, "back to 100%")
+                !isLive && now - a.seenAt >= KEEP_MS -> release(session, "unused for a while")
+                else -> {
+                    if (isLive) a.seenAt = now
+                    a.live = isLive
+                    maintain(session, a, gain, now, verify)
+                }
             }
         }
+
+        failures.keys.retainAll(live.keys)
+        for ((session, pkg) in live) {
+            if (session in attached) continue
+            if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, targets.getValue(pkg), now)
+        }
+
+        // Never hold an unbounded number of parked effects: drop the ones idle the longest.
+        val parked = attached.entries.filter { !it.value.live }.sortedBy { it.value.seenAt }
+        for (extra in parked.take((attached.size - MAX_EFFECTS).coerceAtLeast(0))) release(extra.key, "too many kept")
     }
 
-    /** Apps with a session that refused the volume effect more than once. */
-    fun blockedPackages(): Set<String> = failures.values.filter { it.attempts >= 2 }.mapTo(HashSet()) { it.pkg }
+    /** Apps whose audio can't be adjusted right now: the effect was refused twice, or another app holds it. */
+    fun blockedPackages(): Set<String> {
+        val blocked = failures.values.filter { it.attempts >= 2 }.mapTo(HashSet()) { it.pkg }
+        attached.values.filter { it.controlLost && it.live }.mapTo(blocked) { it.pkg }
+        return blocked
+    }
 
     /** When the next failed session is due for a retry (elapsedRealtime), if any. */
     fun nextRetryAt(): Long? = failures.values.minOfOrNull { it.retryAt }
 
-    fun releaseAll() = attached.keys.toList().forEach { release(it) }
+    /** True while any app is set to something other than 100%. */
+    fun hasTargets(): Boolean = targets.values.any { it != 0f }
 
-    fun summary(): List<String> =
-        attached.entries.map { (session, a) -> "${a.pkg} session $session: ${"%+.1f".format(a.gainDb)} dB" }
+    fun isAdjusted(pkg: String): Boolean = (targets[pkg] ?: 0f) != 0f
+
+    /** Sessions with an effect on them, playing or parked. */
+    fun attachedCount(): Int = attached.size
+
+    fun releaseAll() = attached.keys.toList().forEach { release(it, "helper stopping") }
+
+    fun summary(): List<String> = attached.entries.sortedBy { it.key }.map { (session, a) ->
+        val state = when {
+            a.controlLost -> ", another app has control"
+            !a.live -> ", kept for its next player"
+            else -> ""
+        }
+        "${a.pkg} session $session: ${"%+.1f".format(a.gainDb)} dB$state"
+    }
 
     private fun attach(session: Int, pkg: String, gain: Float, now: Long) {
         try {
-            val config = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                /* channelCount */ 2,
-                /* preEqInUse */ false, 0,
-                /* mbcInUse */ false, 0,
-                /* postEqInUse */ false, 0,
-                /* limiterInUse */ true,
-            ).build()
-            val effect = DynamicsProcessing(PRIORITY, session, config)
-            effect.setControlStatusListener { _, controlGranted ->
-                if (!controlGranted) log.add("volume", "$pkg: another app took control of the volume effect")
+            val effect = factory.create(session) { granted ->
+                log.add("volume", "$pkg: ${if (granted) "got back" else "another app took"} control of session $session")
+                onControlChange()
             }
-            val a = Attached(pkg, effect, gain)
-            apply(a, gain)
-            effect.enabled = true
-            attached[session] = a
+            try {
+                effect.apply(gain)
+                effect.enabled = true
+            } catch (t: Throwable) {
+                effect.release()
+                throw t
+            }
+            attached[session] = Attached(pkg, effect, gain, now).also { it.checkedAt = now }
             failures.remove(session)
             log.add("volume", "$pkg: attached to session $session at ${"%+.1f".format(gain)} dB")
         } catch (t: Throwable) {
@@ -102,35 +152,70 @@ class AppVolumes(
         }
     }
 
-    private fun apply(a: Attached, gain: Float) {
-        a.effect.setInputGainAllChannelsTo(gain)
-        a.effect.setLimiterAllChannelsTo(
-            DynamicsProcessing.Limiter(
-                /* inUse */ true, /* enabled */ gain > 0f, /* linkGroup */ 0,
-                /* attackTime ms */ 1f, /* releaseTime ms */ 60f, /* ratio */ 10f,
-                /* threshold dB */ -1f, /* postGain dB */ 0f,
-            )
-        )
-        a.gainDb = gain
+    /** Keeps one attached effect at [gain], repairing it if the engine no longer agrees. */
+    private fun maintain(session: Int, a: Attached, gain: Float, now: Long, verify: Boolean) {
+        try {
+            if (!a.effect.hasControl()) {
+                // Either another app took the engine over, or the effect is dead; only a live
+                // one can still be read.
+                if (a.effect.readGain() == null) throw IllegalStateException("the effect no longer answers")
+                a.controlLost = true
+                return
+            }
+            var apply = a.gainDb != gain
+            if (a.controlLost) {
+                a.controlLost = false
+                apply = true
+            }
+            if (!apply && (verify || now - a.checkedAt >= CHECK_MS)) {
+                a.checkedAt = now
+                val actual = a.effect.readGain()
+                val on = a.effect.enabled
+                if (!on || actual == null || abs(actual - DynamicsGain.engineDb(gain)) > GAIN_TOLERANCE_DB) {
+                    log.add("volume", "${a.pkg}: session $session was reset (enabled=$on, gain=$actual), setting it again")
+                    apply = true
+                }
+            }
+            if (apply) {
+                a.effect.apply(gain)
+                if (!a.effect.enabled) a.effect.enabled = true
+                a.gainDb = gain
+                a.checkedAt = now
+            }
+        } catch (t: Throwable) {
+            // The effect is dead (the audio server restarted, or its engine was torn down). Drop
+            // it; if the session still has a player, sync() attaches a fresh one right after.
+            attached.remove(session)
+            runCatching { a.effect.release() }
+            log.add("volume", "${a.pkg}: lost the effect on session $session (${t.javaClass.simpleName}: ${t.message})")
+        }
     }
 
-    private fun release(session: Int) {
+    private fun release(session: Int, why: String) {
         val a = attached.remove(session) ?: return
-        runCatching { a.effect.enabled = false }
-        runCatching { a.effect.release() }
-        log.add("volume", "${a.pkg}: released session $session")
+        a.effect.release()
+        log.add("volume", "${a.pkg}: released session $session ($why)")
     }
 
     companion object {
-        /** High priority so we keep control of the effect if an equalizer app attaches too. */
-        private const val PRIORITY = Int.MAX_VALUE
         private const val RETRY_MS = 2_000L
         private const val RETRY_MAX_SHIFT = 5 // backoff tops out at a minute
+
+        /** How long an effect is kept on a session that has no player. */
+        const val KEEP_MS = 6 * 60 * 60_000L
+
+        /** Most sessions to hold effects on at once, playing and parked together. */
+        const val MAX_EFFECTS = 32
+
+        /** How often an untouched effect is compared with what the engine reports. */
+        const val CHECK_MS = 10_000L
+        private const val GAIN_TOLERANCE_DB = 0.5f
+
         const val MIN_DB = -60f
         const val MAX_DB = 6f
         const val MAX_PERCENT = 200
 
-        /** Slider percent (0..200) to gain; 100% is unchanged, 0% is effectively silent. */
+        /** Slider percent (0..200) to gain; 100% is unchanged, 0% is silent. */
         fun percentToDb(percent: Int): Float =
             if (percent <= 0) MIN_DB else (20 * log10(percent / 100.0)).toFloat().coerceIn(MIN_DB, MAX_DB)
 

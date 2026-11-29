@@ -1,13 +1,11 @@
 package io.github.channelramble.multiappaudio.core
 
-import android.content.pm.PackageManager
-
 /**
  * The apps the App volume controls list: the ones playing right now. An app that stops stays
  * listed for a few seconds (as paused or stopped), so a buffering pause or a track change doesn't
  * make its row flicker. Fed from the same player list that per-app volume uses.
  */
-class ActiveApps(private val packageManager: PackageManager, private val ownPackage: String) {
+class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val ownPackage: String) {
 
     enum class State { PLAYING, PAUSED, STOPPED }
 
@@ -23,7 +21,7 @@ class ActiveApps(private val packageManager: PackageManager, private val ownPack
         val nowPaused = HashSet<String>()
         for (p in players) {
             if (p.uid < FIRST_APP_UID || p.usage !in APP_USAGES) continue
-            val pkg = packageManager.packagesForUid(p.uid).firstOrNull() ?: continue
+            val pkg = packagesForUid(p.uid).firstOrNull() ?: continue
             if (pkg == ownPackage) continue
             when (p.state) {
                 "started" -> nowPlaying += pkg

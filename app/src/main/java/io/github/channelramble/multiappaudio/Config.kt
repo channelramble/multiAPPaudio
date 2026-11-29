@@ -4,7 +4,9 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
+import io.github.channelramble.multiappaudio.core.AudioDump
 
 /** User settings, persisted in SharedPreferences. */
 class Config(private val prefs: SharedPreferences) {
@@ -54,12 +56,27 @@ class Config(private val prefs: SharedPreferences) {
     /** Apps set to "never take audio focus" (the ADB AppOps command); also protected by the guard. */
     var passThroughPackages: Set<String>
         get() = prefs.getStringSet(KEY_PASS_THROUGH, null)?.toSet() ?: DEFAULT_PASS_THROUGH
-        set(v) = prefs.edit().putStringSet(KEY_PASS_THROUGH, v.toSet()).apply()
+        set(v) = prefs.edit().putStringSet(KEY_PASS_THROUGH, v.toSet())
+            .putStringSet(KEY_PASS_THROUGH_KNOWN, knownPassThrough + v).apply()
+
+    /**
+     * Every app ever chosen as pass-through. Unticking an app here doesn't change Android's
+     * setting, so the app keeps track of it to offer the undo command while it's still set.
+     */
+    var knownPassThrough: Set<String>
+        get() = prefs.getStringSet(KEY_PASS_THROUGH_KNOWN, null)?.toSet() ?: passThroughPackages
+        set(v) = prefs.edit().putStringSet(KEY_PASS_THROUGH_KNOWN, v.toSet()).apply()
 
     /** Apps the user wants muted completely (the ADB PLAY_AUDIO command). */
     var mutedPackages: Set<String>
         get() = prefs.getStringSet(KEY_MUTED, emptySet()).orEmpty().toSet()
-        set(v) = prefs.edit().putStringSet(KEY_MUTED, v.toSet()).apply()
+        set(v) = prefs.edit().putStringSet(KEY_MUTED, v.toSet())
+            .putStringSet(KEY_MUTED_KNOWN, knownMuted + v).apply()
+
+    /** Every app ever chosen to be muted; see [knownPassThrough]. */
+    var knownMuted: Set<String>
+        get() = prefs.getStringSet(KEY_MUTED_KNOWN, null)?.toSet() ?: mutedPackages
+        set(v) = prefs.edit().putStringSet(KEY_MUTED_KNOWN, v.toSet()).apply()
 
     var aaGuard: Boolean
         get() = prefs.getBoolean(KEY_GUARD, true)
@@ -75,11 +92,30 @@ class Config(private val prefs: SharedPreferences) {
 
     val guardWindowSeconds: Int get() = 15
 
+    /**
+     * Save a problem report (see ProblemReport) shortly after a car or Bluetooth output connects.
+     * Files stay in the app's folder on the phone.
+     */
+    var autoReports: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_REPORTS, true)
+        set(v) = prefs.edit().putBoolean(KEY_AUTO_REPORTS, v).apply()
+
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
         if (volumeNotification || volumes.values.any { it != 0f }) return true
         val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall
         return sessionFeatures && hasNotificationAccess(context)
+    }
+
+    /** The settings and what Android reports for them, for problem reports. */
+    fun describe(context: Context): String = buildString {
+        appendLine("DUMP=${AudioDump.hasPermission(context)} notificationAccess=${hasNotificationAccess(context)}")
+        appendLine("volumes=$volumes passThrough=$passThroughPackages muted=$mutedPackages")
+        appendLine("app-ops: " + (knownPassThrough.map { it to AppOpModes.TAKE_AUDIO_FOCUS } +
+            knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
+            "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
+        }.ifEmpty { "none tracked" })
+        append("guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports")
     }
 
     companion object {
@@ -91,9 +127,12 @@ class Config(private val prefs: SharedPreferences) {
         val VOLUME_STEPS = listOf(1, 2, 5, 10, 20, 25)
         private const val KEY_PASS_THROUGH = "pass_through_pkgs"
         private const val KEY_MUTED = "muted_pkgs"
+        private const val KEY_PASS_THROUGH_KNOWN = "pass_through_known"
+        private const val KEY_MUTED_KNOWN = "muted_known"
         private const val KEY_GUARD = "aa_guard"
         private const val KEY_PAUSE_ON_CALL = "pause_on_call"
         private const val KEY_RESUME_AFTER_CALL = "resume_after_call"
+        private const val KEY_AUTO_REPORTS = "auto_reports"
 
         const val YOUTUBE = "com.google.android.youtube"
         val DEFAULT_PASS_THROUGH = setOf(YOUTUBE)

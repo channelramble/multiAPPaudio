@@ -251,6 +251,38 @@ the app keeps playing silently.
     the Android 17 emulator image (CE2A.260420.019) and a Pixel 10 Pro Fold (CP3A.260905.009).
   * AudioService's focus details (the multi-focus flag, an external focus policy) have no
     AudioFlinger equivalent, so on Android 17 the app can't confirm them.
+* **[source]** How long an effect lasts, and why new tracks used to start loud
+  (`frameworks/av/services/audioflinger/AudioFlinger.cpp`, Android 16 QPR2):
+  * Creating an effect takes a reference on its session for the creating process
+    (`AudioEffect::set` → `acquireAudioSessionId`). `purgeStaleEffects_l` only removes effects
+    whose session has no reference left, so an effect outlives the player it was created for.
+  * An effect on a session with no player isn't lost. `createEffect` says: "If no output thread
+    contains the requested session ID, park the effect to the orphan chains. The effect chain
+    will be moved to the correct output thread when a track with the same session ID is created."
+    `createTrack` does that move ("move effect chain to this output thread if an effect on same
+    session was waiting for a track to be created") before the track can play.
+  * Players come and go while an app keeps its session id: ExoPlayer generates one id per player
+    instance and reuses it for every AudioTrack it creates. So the app holds its effect on a
+    session for hours after the last player went away (`AppVolumes.KEEP_MS`), and the next track
+    has its level from the first sample. Versions up to 0.5.0 released the effect as soon as the
+    player left the dump, then waited for the next scan to attach a new one.
+  * A player is listed from the moment it's created (`state:idle` in `dumpsys audio`, a stopped
+    track in AudioFlinger), so a scan that runs before it starts attaches in time. Nothing tells
+    an app that a player was created, though: `PlaybackActivityMonitor#trackPlayer` dispatches
+    no callback, and the first one comes with `PLAYER_STATE_STARTED`. The public callback also
+    carries no owner or session (`AudioPlaybackConfiguration#anonymizedCopy` clears both), which
+    is why the dump is needed at all. With notification access the app scans while an adjusted
+    app's MediaSession is buffering or changing track, which is usually early enough.
+* **[source]** `DynamicsProcessing` takes over the session's volume. Its descriptor sets
+  `Flags::Volume::CTRL` (`media/libeffects/dynamicsproc/aidl/DynamicsProcessing.cpp`), so
+  AudioFlinger hands the track's whole volume (stream volume, ducking, fades) to the effect and
+  mixes the track at unity; the effect applies it as its output gain
+  (`DynamicsProcessingContext::setVolumeStereo`). Two consequences:
+  * Volume changes on an adjusted app are stepped by the effect instead of ramped by the mixer.
+  * The effect's state matters on every output. When a session moves to another output (Bluetooth,
+    Android Auto's capture mix) its chain is moved and reconfigured (`setCommon`), which doesn't
+    rebuild the engine. The app therefore re-checks every effect after the outputs change and
+    every ten seconds, and sets the gain again if the engine reports something else.
 * Limitations:
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
     boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the
@@ -271,6 +303,23 @@ the app keeps playing silently.
 | `pm grant <app> android.permission.DUMP` | Yes (until the app is uninstalled) | PackageManager permission state |
 | `cmd notification allow_listener <component>` | Yes | NotificationManagerService |
 | `device_config override media_audio …audio_focus_desktop true` (if accepted) | Yes (local overrides are sticky) | DeviceConfig / aconfig storage |
+
+**[source]** "Persists" has a delay. `AppOpsService` writes a changed mode to disk ten seconds
+later (`scheduleFastWriteLocked`: `postDelayed(mWriteRunner, 10 * 1000)`) or when the framework
+shuts down (`AppOpsService#shutdown`, called from the normal shutdown sequence); permission state
+is written with a short delay as well. `adb reboot` sets `sys.powerctl` and lets init take the
+system down, so that shutdown sequence never runs. **[observed]** On a Motorola razr fold
+(Android 16), `cmd appops set … TAKE_AUDIO_FOCUS ignore` and `pm grant … DUMP` followed within two
+seconds by `adb reboot` were both gone after the restart, while the Settings.System value survived.
+`adb shell svc power reboot` goes through PowerManager and the normal shutdown, which writes
+everything first. The instructions use it, and the app reads each setting back instead of assuming
+it's there:
+
+* **[source]** App-ops: `AppOpsManager#unsafeCheckOpRawNoThrow(op, uid, package)` needs no
+  permission for another app's op (`AppOpsService#checkOperationImpl` only checks that the caller
+  can see the package) and returns the stored mode. One gap on Android 15+: `TAKE_AUDIO_FOCUS`
+  defaults to `foreground`, and for an app with no stored op the default is evaluated first, so
+  an app that never asked for focus reads as `ignore` while it's in the background.
 
 The companion app's service restarts itself on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`. It is a
 `specialUse` foreground service, a type Android 15+ still allows to start from boot. Nothing ever

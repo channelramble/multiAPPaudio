@@ -42,11 +42,18 @@ adb shell cmd notification allow_listener io.github.channelramble.multiappaudio/
 adb shell cmd statusbar add-tile io.github.channelramble.multiappaudio/.MixerTileService
 adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore
 adb shell settings put system multi_audio_focus_enabled 1
-adb reboot
+adb shell svc power reboot
 ```
 
 After the reboot, pull down the notification shade and start something playing. That's the whole
-setup. The next section explains each line, and the app's **Setup** card shows what's granted.
+setup. The next section explains each line, and the app shows what took effect: open it once and
+check that no card is asking for a command.
+
+**Restart with `adb shell svc power reboot`, not `adb reboot`.** Android saves app-op and
+permission changes a few seconds after they're made, and `adb reboot` cuts the system off without
+its normal shutdown, so run straight after the setup it can throw them away. If you set the app up
+with an older version of these instructions and something never worked, open the app: it now shows
+any command that didn't stick, ready to copy.
 
 **Windows:** in PowerShell, type `curl.exe` instead of `curl`. Or download
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
@@ -64,7 +71,7 @@ the phone. The setup commands don't need to be run again.
 | `cmd notification allow_listener …` | Lets the app pause and resume media players, for the call and Android Auto helpers. It never reads your notifications. |
 | `cmd statusbar add-tile …` | Adds the **App volume** tile to Quick Settings. You can also add it from the app. |
 | `cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore` | The Android Auto fix for YouTube: it never takes audio focus, so it can't be paused or swapped out, and it plays alongside other apps. Skip it if you don't want that. |
-| `settings put system multi_audio_focus_enabled 1` + `reboot` | Turns on Android's own multi-app audio mode, so media apps stop pausing each other. |
+| `settings put system multi_audio_focus_enabled 1` + a restart | Turns on Android's own multi-app audio mode, so media apps stop pausing each other. |
 
 Android stores each of these and re-applies it at every boot.
 
@@ -92,7 +99,8 @@ Android stores each of these and re-applies it at every boot.
 * The Quick Settings tile opens the same sliders.
 
 Only apps playing right now are listed. An app drops off a few seconds after it stops, and its
-level comes back when it plays again.
+level comes back when it plays again. The level stays attached to the app's audio between tracks,
+so the next track starts at your level instead of at full volume.
 
 **In the Multi-App Audio app:**
 
@@ -112,6 +120,10 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 
 * **Some apps can't be adjusted.** Games with low-latency audio can't take the volume effect. If
   an app shows **Can't adjust**, close and reopen it.
+* **The first sound after opening an app.** An app that has just been opened can play a moment at
+  full volume before its level applies, because Android only reveals a new audio session once it
+  exists. With media control granted the app usually catches it while the track is still loading.
+  After that first time the level is already in place for everything the app plays.
 * **Music stays quieter after a navigation prompt.** This is an Android 16/17 bug in multi-app
   audio mode; pause and play to fix it. The app's **Multi-app audio > Read more** has Google's own
   fix, a flag you can try.
@@ -138,7 +150,7 @@ playing at that moment until that app closes its audio. Then undo the setup and 
 adb shell settings put system multi_audio_focus_enabled 0
 adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS default
 adb uninstall io.github.channelramble.multiappaudio
-adb reboot
+adb shell svc power reboot
 ```
 
 If you added pass-through or muted apps, the app's **Read more** sections list their undo commands;
@@ -161,7 +173,9 @@ workflow refuses to publish an APK signed with any other key. To check a downloa
 * **Per-app volume** works like an equalizer app: it attaches Android's `DynamicsProcessing`
   effect to each app's audio session and sets its gain. The `DUMP` grant lets it read which app
   owns each session. That's `dumpsys audio` up to Android 16, and AudioFlinger's track list on
-  Android 17, which locks the former away from apps.
+  Android 17, which locks the former away from apps. The effect goes on as soon as a session
+  exists, before it plays, and stays on between tracks. Each one is checked against the audio
+  engine regularly and repaired if a route change or an audio restart reset it.
 * **Multi-app audio, pass-through and mute** are Android's own settings and app-ops. They're set
   over ADB because Android doesn't let apps change them, and the app shows their state.
 * **The helper** is a small foreground service, and its notification is the App volume control.
@@ -169,12 +183,15 @@ workflow refuses to publish an APK signed with any other key. To check a downloa
 
 The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEARCH.md).
 
-**Building from source:** `./gradlew assembleRelease` with JDK 17 or 21 and the Android SDK.
-`app/` is a plain Android app with no dependencies:
+**Building from source:** `./gradlew assembleRelease` with JDK 17 or 21 and the Android SDK;
+`./gradlew testDebugUnitTest` runs the tests. `app/` is a plain Android app with no dependencies
+(JUnit for the tests only):
 
 * `core/AudioDump.kt` reads the audio stream list (`dumpsys audio`, or `media.audio_flinger` on
   Android 17).
-* `core/AppVolumes.kt` attaches `DynamicsProcessing` to other apps' audio sessions.
+* `core/AppVolumes.kt` decides which audio sessions get a volume effect, keeps them there and
+  repairs them; `core/GainEffect.kt` is the `DynamicsProcessing` effect itself.
+* `core/AppOpModes.kt` reads back whether the pass-through and mute commands took effect.
 * `core/ActiveApps.kt` works out which apps are playing right now.
 * `MixerNotification.kt`, `MixerActivity.kt` and `MixerTileService.kt` are the App volume
   notification, slider panel and Quick Settings tile.

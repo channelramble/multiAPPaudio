@@ -5,6 +5,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.session.PlaybackState
@@ -21,7 +23,11 @@ import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
 import io.github.channelramble.multiappaudio.core.CarWatcher
 import io.github.channelramble.multiappaudio.core.EventLog
+import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.core.SessionWatcher
+import io.github.channelramble.multiappaudio.core.packagesForUid
+import java.util.TreeSet
+import kotlin.concurrent.thread
 
 /**
  * Background service for the features that need a live process: per-app volume effects, the
@@ -42,6 +48,8 @@ class AudioControlService : Service() {
         val sessions: List<String> = emptyList(),
         val volumes: List<String> = emptyList(),
         val guardFixes: Int = 0,
+        /** Where the last player scan came from and how long it took, e.g. "audio, 38 ms". */
+        val scan: String = "none yet",
     )
 
     private lateinit var thread: HandlerThread
@@ -56,7 +64,23 @@ class AudioControlService : Service() {
     private lateinit var notification: MixerNotification
 
     private var playbackCallbackRegistered = false
+    private var deviceCallbackRegistered = false
     private var modeListenerRegistered = false
+
+    /** When player scans are due (elapsedRealtime), earliest first. Service thread only. */
+    private val dueScans = TreeSet<Long>()
+    private var lastScanAt = 0L
+
+    /** Scans left before they're slowed down; refills over time (see [armScan]). */
+    private var scanBudget = SCAN_BUDGET.toDouble()
+    private var budgetAt = 0L
+
+    /** Scans up to this time also check every effect against the engine (see AppVolumes.sync). */
+    private var verifyUntil = 0L
+
+    /** False until the device callback has delivered the outputs that were already connected. */
+    private var devicesSeen = false
+    private var lastAutoReportAt = 0L
     private var lastMode = AudioManager.MODE_NORMAL
     private val playingAtCallStart = HashSet<String>()
     private val pausedByUs = HashSet<String>()
@@ -74,10 +98,34 @@ class AudioControlService : Service() {
     var canReadPlayers = true
         private set
 
+    /**
+     * Some player started, stopped or changed. With a level to apply, look right away and again
+     * shortly after: the first look catches a player that just started, the later ones catch the
+     * next player while it's still being set up (a new track usually follows the old one stopping),
+     * which is early enough to have its level in place before it makes a sound.
+     */
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            scheduleRescan(RESCAN_DEBOUNCE_MS)
+            if (volumes.hasTargets()) requestScans(*PLAYBACK_SCANS_MS) else requestScans(*LIST_SCANS_MS)
         }
+    }
+
+    /**
+     * The output changed (Bluetooth, Android Auto, a headset). Android moves each session's effect
+     * to the new output and may rebuild its engine there, so check every level afterwards.
+     */
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            outputsChanged()
+            // Registering reports the devices already there; only a new one is worth a report.
+            val initial = !devicesSeen
+            devicesSeen = true
+            if (!initial && addedDevices.orEmpty().any { it.isSink && it.type in BLUETOOTH_OUTPUTS }) {
+                scheduleAutoReports("Bluetooth output connected")
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = outputsChanged()
     }
 
     // Registered with an executor that already runs on the service thread.
@@ -85,11 +133,11 @@ class AudioControlService : Service() {
         log.guard("audio mode") { onAudioModeChanged(mode) }
     }
 
-    private val rescan = Runnable { log.guard("rescan") { rescanNow() } }
+    private val scanTick = Runnable { log.guard("rescan") { runDueScan() } }
 
     private val applyVolumes = Runnable { log.guard("apply volumes") { applyVolumesFromConfig() } }
 
-    private val retryRescan = Runnable { scheduleRescan(0) }
+    private val retryRescan = Runnable { requestScans(0) }
 
     private val notificationUpdate = Runnable { log.guard("notification") { postNotification() } }
 
@@ -98,7 +146,7 @@ class AudioControlService : Service() {
 
     private val periodic = object : Runnable {
         override fun run() {
-            if (volumes.targets.values.any { it != 0f }) scheduleRescan(0) else publishApps()
+            if (volumes.hasTargets()) requestScans(0) else publishApps()
             handler.postDelayed(this, PERIODIC_MS)
         }
     }
@@ -111,15 +159,24 @@ class AudioControlService : Service() {
         thread = HandlerThread("audio-control").also { it.start() }
         handler = Handler(thread.looper)
         audioManager = getSystemService(AudioManager::class.java)
-        volumes = AppVolumes(packageManager, log)
-        activeApps = ActiveApps(packageManager, packageName)
+        volumes = AppVolumes({ uid -> packageManager.packagesForUid(uid) }, log) { verifySoon() }
+        activeApps = ActiveApps({ uid -> packageManager.packagesForUid(uid) }, packageName)
         sessions = SessionWatcher(this, Config.listenerComponent(this), handler, log,
             object : SessionWatcher.Listener {
                 // guard is assigned right below; callbacks only arrive later on the handler thread.
                 override fun onStateChanged(pkg: String, old: Int, new: Int) = guard.onStateChanged(pkg, old, new)
+
+                // An adjusted app is loading or changing track: its next player is about to
+                // appear, so keep looking until it does.
+                override fun onActivity(pkg: String) {
+                    if (volumes.isAdjusted(pkg)) requestScans(*SESSION_SCANS_MS)
+                }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
-        car = CarWatcher(this, handler, log) { connected -> guard.active = connected }
+        car = CarWatcher(this, handler, log) { connected ->
+            guard.active = connected
+            if (connected) scheduleAutoReports("Android Auto connected")
+        }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         handler.postDelayed(periodic, PERIODIC_MS)
         instance = this // last: callers use the handler and helpers set up above
@@ -138,6 +195,7 @@ class AudioControlService : Service() {
             sessions.stop()
             car.stop()
             if (playbackCallbackRegistered) audioManager.unregisterAudioPlaybackCallback(playbackCallback)
+            if (deviceCallbackRegistered) audioManager.unregisterAudioDeviceCallback(deviceCallback)
             if (modeListenerRegistered) audioManager.removeOnModeChangedListener(modeListener)
             log.add("service", "stopped")
             thread.quitSafely()
@@ -161,15 +219,15 @@ class AudioControlService : Service() {
         updatePlaybackCallback(cfg)
 
         val access = Config.hasNotificationAccess(this)
-        val wantSessions = access && (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall)
-        if (wantSessions) sessions.start() else sessions.stop()
-        if (wantSessions && cfg.aaGuard) car.start() else car.stop()
+        val callHelpers = access && (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall)
+        updateSessionWatcher(cfg)
+        if ((callHelpers && cfg.aaGuard) || cfg.autoReports) car.start() else car.stop()
 
-        if (wantSessions && !modeListenerRegistered) {
+        if (callHelpers && !modeListenerRegistered) {
             audioManager.addOnModeChangedListener({ r -> handler.post(r) }, modeListener)
             modeListenerRegistered = true
             lastMode = audioManager.mode
-        } else if (!wantSessions && modeListenerRegistered) {
+        } else if (!callHelpers && modeListenerRegistered) {
             audioManager.removeOnModeChangedListener(modeListener)
             modeListenerRegistered = false
         }
@@ -178,8 +236,18 @@ class AudioControlService : Service() {
         guard.windowMs = cfg.guardWindowSeconds * 1000L
         guard.protectedPackages = cfg.passThroughPackages
         guard.active = car.isConnected
-        scheduleRescan(0)
+        requestScans(0)
         publishApps()
+    }
+
+    /**
+     * Media sessions are watched for the call and Android Auto helpers, and while any app has a
+     * level set: a session that starts loading is the earliest sign that a player is coming.
+     */
+    private fun updateSessionWatcher(cfg: Config) {
+        val want = Config.hasNotificationAccess(this) &&
+            (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.volumes.values.any { it != 0f })
+        if (want) sessions.start() else sessions.stop()
     }
 
     /** Playback changes drive per-app volume and keep the App volume list current. */
@@ -192,15 +260,112 @@ class AudioControlService : Service() {
             audioManager.unregisterAudioPlaybackCallback(playbackCallback)
             playbackCallbackRegistered = false
         }
+        val wantDevices = cfg.volumes.values.any { it != 0f } || cfg.autoReports
+        if (wantDevices && !deviceCallbackRegistered) {
+            devicesSeen = false
+            audioManager.registerAudioDeviceCallback(deviceCallback, handler)
+            deviceCallbackRegistered = true
+        } else if (!wantDevices && deviceCallbackRegistered) {
+            audioManager.unregisterAudioDeviceCallback(deviceCallback)
+            deviceCallbackRegistered = false
+        }
     }
 
-    private fun scheduleRescan(delayMs: Long) {
-        handler.removeCallbacks(rescan)
-        handler.postDelayed(rescan, delayMs)
+    /**
+     * Asks for a player scan after each of [delaysMs]. Requests that land close together share one
+     * scan. Scans are spaced by at least twice what the last one took, and an app that starts and
+     * stops players all the time (a game) runs the budget down so they slow to a steady trickle:
+     * events can't keep the audio services busy dumping. Service thread only.
+     */
+    private fun requestScans(vararg delaysMs: Long) {
+        val now = SystemClock.elapsedRealtime()
+        for (delay in delaysMs) {
+            val at = now + delay
+            // A scan already due around then covers this one. The further off it is, the wider
+            // "around" gets, so a stream of events doesn't queue a follow-up scan for each.
+            val near = dueScans.floor(at + SCAN_MERGE_MS)
+            if (near == null || near < at - maxOf(SCAN_MERGE_MS, delay / 2)) dueScans.add(at)
+        }
+        while (dueScans.size > MAX_DUE_SCANS) dueScans.pollLast()
+        armScan(now)
     }
+
+    private fun armScan(now: Long) {
+        handler.removeCallbacks(scanTick)
+        val next = dueScans.firstOrNull() ?: return
+        refillScanBudget(now)
+        val gap = if (scanBudget >= 1) {
+            (2 * AudioDump.lastCaptureMs).coerceIn(MIN_SCAN_GAP_MS, MAX_SCAN_GAP_MS)
+        } else {
+            SCAN_REFILL_MS
+        }
+        handler.postDelayed(scanTick, (maxOf(next, lastScanAt + gap) - now).coerceAtLeast(0))
+    }
+
+    private fun refillScanBudget(now: Long) {
+        scanBudget = (scanBudget + (now - budgetAt).toDouble() / SCAN_REFILL_MS).coerceAtMost(SCAN_BUDGET.toDouble())
+        budgetAt = now
+    }
+
+    private fun runDueScan() {
+        val now = SystemClock.elapsedRealtime()
+        dueScans.headSet(now, true).clear()
+        lastScanAt = now
+        refillScanBudget(now)
+        scanBudget = (scanBudget - 1).coerceAtLeast(0.0)
+        try {
+            rescanNow()
+        } finally {
+            armScan(SystemClock.elapsedRealtime())
+        }
+    }
+
+    /** Check every effect on the next few scans, and scan now. Service thread only. */
+    private fun verifySoon() {
+        verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
+        requestScans(0)
+    }
+
+    private fun outputsChanged() {
+        if (!volumes.hasTargets()) return
+        verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
+        requestScans(*OUTPUT_SCANS_MS)
+    }
+
+    /**
+     * Saves the audio state a little after a car or Bluetooth output connected, once things have
+     * settled and something is probably playing. Service thread only.
+     */
+    private fun scheduleAutoReports(reason: String) {
+        if (!Config.of(this).autoReports || !AudioDump.hasPermission(this)) return
+        for (delay in AUTO_REPORT_DELAYS_MS) {
+            handler.postDelayed({ log.guard("auto report") { autoReport(reason) } }, delay)
+        }
+    }
+
+    private fun autoReport(reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAutoReportAt < AUTO_REPORT_GAP_MS || !Config.of(this).autoReports) return
+        lastAutoReportAt = now
+        val settings = Config.of(this).describe(this)
+        val helper = buildSnapshot().toString()
+        // The dumps take a moment; keep them off this thread so levels aren't held up.
+        thread(name = "report") {
+            log.guard("auto report") {
+                val summary = ProblemReport.summary(this, settings, helper, log.dump(), AudioDump.capture(this))
+                val file = ProblemReport.saveAutomatic(this, ProblemReport.full(this, reason, summary))
+                log.add("report", if (file != null) "saved ${file.name} ($reason)" else "couldn't save a report ($reason)")
+            }
+        }
+    }
+
+    /** What the helper knows right now, for a report. Never blocks: see [snapshot]. */
+    fun describe(): String = snapshot().toString()
 
     /** Refreshes the player list now, e.g. when the panel opens. Safe from any thread. */
-    fun requestRescan() = scheduleRescan(0)
+    fun requestRescan() {
+        handler.post { requestScans(0) }
+    }
 
     /**
      * Applies the saved volumes right away (slider drags, notification buttons) against the last
@@ -216,13 +381,17 @@ class AudioControlService : Service() {
         val cfg = Config.of(this)
         volumes.targets = cfg.volumes
         updatePlaybackCallback(cfg)
-        val dump = lastDump
-        if (dump != null) syncVolumes(dump) else scheduleRescan(0)
+        updateSessionWatcher(cfg)
+        // The last known players are right for a level that's being dragged; a scan follows in
+        // case the app started something since.
+        lastDump?.let { syncVolumes(it) }
+        if (lastDump == null) requestScans(0) else if (dueScans.isEmpty()) requestScans(FOLLOW_UP_SCAN_MS)
         publishApps()
     }
 
     private fun syncVolumes(dump: AudioDump) {
-        volumes.sync(dump.players)
+        val now = SystemClock.elapsedRealtime()
+        volumes.sync(dump.players, now, verify = now <= verifyUntil)
         handler.removeCallbacks(retryRescan)
         volumes.nextRetryAt()?.let { at ->
             handler.postDelayed(retryRescan, (at - SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -332,6 +501,7 @@ class AudioControlService : Service() {
         sessions = sessions.summary().toList(),
         volumes = volumes.summary(),
         guardFixes = guard.totalFixes,
+        scan = lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet",
     )
 
     private fun startInForeground() {
@@ -349,7 +519,36 @@ class AudioControlService : Service() {
         const val MULTI_FOCUS_SETTING = "multi_audio_focus_enabled"
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_DEBOUNCE_MS = 150L
-        private const val RESCAN_DEBOUNCE_MS = 300L
+
+        /** Scans after a playback change while a level is set: now, then as the next player appears. */
+        private val PLAYBACK_SCANS_MS = longArrayOf(0, 120, 400, 1_200)
+
+        /** Scans after a playback change when only the list of playing apps needs refreshing. */
+        private val LIST_SCANS_MS = longArrayOf(250)
+
+        /** Scans while an adjusted app's media session is loading or changing track. */
+        private val SESSION_SCANS_MS = longArrayOf(0, 120, 300, 550, 900, 1_400, 2_000, 3_000)
+
+        /** Scans after the outputs changed: the session moves to its new output within a moment. */
+        private val OUTPUT_SCANS_MS = longArrayOf(150, 700, 2_000)
+        private const val FOLLOW_UP_SCAN_MS = 400L
+        private const val SCAN_MERGE_MS = 40L
+        private const val MIN_SCAN_GAP_MS = 50L
+        private const val MAX_SCAN_GAP_MS = 1_000L
+        private const val MAX_DUE_SCANS = 16
+
+        /** Scans allowed in a burst, and how long each one takes to earn back. */
+        private const val SCAN_BUDGET = 16
+        private const val SCAN_REFILL_MS = 750L
+        private const val VERIFY_WINDOW_MS = 3_000L
+
+        private val AUTO_REPORT_DELAYS_MS = longArrayOf(20_000, 75_000)
+        private const val AUTO_REPORT_GAP_MS = 10_000L
+        private val BLUETOOTH_OUTPUTS = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST,
+            AudioDeviceInfo.TYPE_HEARING_AID,
+        )
         private const val PERIODIC_MS = 30_000L
         private const val RESUME_AFTER_CALL_MS = 1_500L
 

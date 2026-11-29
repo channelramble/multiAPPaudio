@@ -2,6 +2,7 @@ name: Release
 
 # Push a tag like v0.1.0 (or run manually with a tag name) to build a signed release APK and
 # publish it as a GitHub Release.
+# A tag with a suffix, like v0.6.0-rc1, publishes a pre-release for testing instead.
 #
 # Signing uses the stable release key from these repository secrets, so every release installs
 # as an update over the previous one:
@@ -79,6 +80,9 @@ jobs:
           fi
           echo "MMA_KEYSTORE=$ks" >> "$GITHUB_ENV"
 
+      - name: Run unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
       - name: Build release APK
         run: ./gradlew --no-daemon assembleRelease
 
@@ -127,6 +131,10 @@ jobs:
             gh release upload "$TAG" "$APK" "$APK.sha256" MultiAppAudio.apk --clobber
             gh release edit "$TAG" --notes-file notes.md
           else
+            # A tag with a suffix (v0.6.0-rc1) is a test build: published as a pre-release, so
+            # releases/latest/download/MultiAppAudio.apk keeps serving the last full release.
+            kind="--latest"
+            case "$TAG" in *-*) kind="--prerelease --latest=false" ;; esac
             gh release create "$TAG" "$APK" "$APK.sha256" MultiAppAudio.apk \
-              --title "Multi-App Audio $TAG" --notes-file notes.md --target "$GITHUB_SHA"
+              --title "Multi-App Audio $TAG" --notes-file notes.md --target "$GITHUB_SHA" $kind
           fi

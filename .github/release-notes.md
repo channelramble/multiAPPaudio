@@ -2,6 +2,26 @@
 several apps play at the same time and stops Android Auto from pausing YouTube. For Pixels and
 other phones running stock Android 12 or newer. No root: a one-time setup over ADB unlocks it.
 
+### New in 0.6.0
+
+- **New tracks no longer start loud.** An app's level used to be taken off when its track ended
+  and put back a moment after the next one started, so each new video or song began at full
+  volume. The level now stays attached to the app's audio between tracks, goes on before a new
+  player makes a sound whenever Android shows it in time, and is applied the instant playback
+  changes instead of 0.3 seconds later.
+- **Levels repair themselves.** Each one is checked against the audio engine and set again if a
+  switch to Bluetooth or Android Auto, or an audio restart, reset it. One broken effect no longer
+  stops the others from being applied.
+- **The app shows whether each setup command took effect.** Pass-through and mute are read back
+  from Android: the cards say what's set, and only list the commands still to run. Apps you untick
+  keep their undo command until it's been run.
+- **Setup that sticks.** The instructions now restart the phone with `adb shell svc power reboot`.
+  Plain `adb reboot`, run right after the setup commands, could throw away the DUMP grant and the
+  YouTube pass-through before Android had saved them. If per-app volume or pass-through never
+  worked for you, open the app and run what it shows.
+- **0% is silent.** It used to leave a faint trace on loud material.
+- **Low-latency game audio is listed** as "Can't adjust" on Android 17 instead of not showing up.
+
 ### New in 0.5.0
 
 - **Hold - or + in the slider panel** for 2 seconds and the level keeps moving by 1% every half
@@ -45,7 +65,7 @@ adb shell cmd notification allow_listener io.github.channelramble.multiappaudio/
 adb shell cmd statusbar add-tile io.github.channelramble.multiappaudio/.MixerTileService
 adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore
 adb shell settings put system multi_audio_focus_enabled 1
-adb reboot
+adb shell svc power reboot
 ```
 
 After the reboot, pull down the notification shade and start something playing. Already on

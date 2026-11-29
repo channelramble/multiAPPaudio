@@ -45,12 +45,14 @@ check_pkg() {
     echo "$1" | grep -Eq '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$' || die "not a package name: $1"
 }
 
+# A normal restart. Plain `adb reboot` skips Android's shutdown steps, and app-op and permission
+# changes are only written to disk a few seconds after they're made, so it can lose them.
 maybe_reboot() {
     if [ "${1:-}" = "--reboot" ]; then
-        echo "Rebooting the phone..."
-        adb reboot
+        echo "Restarting the phone..."
+        adb shell svc power reboot
     else
-        echo "Reboot the phone once to apply it (or re-run with --reboot)."
+        echo "Restart the phone once to apply it (or re-run with --reboot)."
     fi
 }
 
@@ -91,6 +93,8 @@ case "$cmd" in
         adb shell pm grant "$APP" android.permission.DUMP
         adb shell cmd notification allow_listener "$LISTENER"
         echo "Granted DUMP and notification access to $APP (both survive reboots)."
+        echo "If you restart the phone now, use the power menu or 'adb shell svc power reboot',"
+        echo "not 'adb reboot', which can lose what was just granted."
         ;;
     fix-flag)
         need_device
@@ -99,7 +103,8 @@ case "$cmd" in
             off) adb shell device_config clear_override media_audio "$FIX_FLAG" ;;
             *)   die "use: fix-flag on|off" ;;
         esac
-        echo "If there was no error above, reboot once to apply it."
+        echo "If there was no error above, restart once to apply it (power menu, or"
+        echo "'adb shell svc power reboot')."
         ;;
     status)
         need_device

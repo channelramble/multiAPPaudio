@@ -2,6 +2,7 @@ package io.github.channelramble.multiappaudio.core
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
@@ -22,10 +23,20 @@ class SessionWatcher(
 ) {
     interface Listener {
         fun onStateChanged(pkg: String, old: Int, new: Int)
+
+        /**
+         * Something moved in [pkg]'s session: any state change (buffering and connecting included),
+         * a new track's metadata, or the session appearing. A player is often about to be created
+         * or started right after, so this is an early cue to look at the audio sessions again.
+         */
+        fun onActivity(pkg: String) {}
     }
 
     private class Tracked(val controller: MediaController, val callback: MediaController.Callback) {
         var state: Int = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+
+        /** The last state exactly as reported, transient ones included. */
+        var rawState: Int = state
         var lastPlayingAt: Long = if (state == PlaybackState.STATE_PLAYING) SystemClock.uptimeMillis() else 0L
     }
 
@@ -112,6 +123,10 @@ class SessionWatcher(
                     log.guard("playback state") { update(token, state?.state ?: PlaybackState.STATE_NONE) }
                 }
 
+                override fun onMetadataChanged(metadata: MediaMetadata?) {
+                    log.guard("metadata") { listener.onActivity(controller.packageName) }
+                }
+
                 override fun onSessionDestroyed() {
                     log.guard("session destroyed") { update(token, PlaybackState.STATE_NONE) }
                 }
@@ -120,11 +135,16 @@ class SessionWatcher(
             tracked[token] = t
             controller.registerCallback(callback, handler)
             log.add("session", "+ ${controller.packageName} (${stateName(t.state)})")
+            listener.onActivity(controller.packageName)
         }
     }
 
     private fun update(token: MediaSession.Token, newState: Int) {
         val t = tracked[token] ?: return
+        if (newState != t.rawState) {
+            t.rawState = newState
+            listener.onActivity(t.controller.packageName)
+        }
         // Buffering / connecting / skipping are transient; keep the last stable state so a
         // PLAYING -> BUFFERING -> PLAYING blip is not mistaken for an interruption.
         if (newState !in REPORTED) return

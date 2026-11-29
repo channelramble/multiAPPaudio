@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Debug
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.concurrent.thread
@@ -72,7 +73,8 @@ class AudioDump private constructor(private val raw: String, val source: String)
         private val STATE = Regex(" state:(\\S+)")
         private val USAGE = Regex("usage=(\\w+)")
         private val SESSION = Regex("sessionId:(-?\\d+)")
-        private val MUTED = Regex("mutedState:([a-zA-Z ]*)")
+        // Each reason is followed by a space; the "format:" field that comes next isn't one.
+        private val MUTED = Regex("mutedState:((?:[a-zA-Z]+ )*)")
 
         /**
          * A playback track line (Track::appendDump): optional fast-track index and type letter, then
@@ -82,6 +84,15 @@ class AudioDump private constructor(private val raw: String, val source: String)
          */
         private val TRACK = Regex(
             """^\s*(?:F\d+\s+)?(?:[A-Z?]\s+)?(\d+)\s+(yes|no)\s+(\d+)/\s*(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\S{1,2})\s+0x\p{XDigit}+\s+\p{XDigit}+\s+\p{XDigit}+\s+(.*)$"""
+        )
+        /**
+         * A low-latency (AAudio MMAP) playback track (MmapTrack::appendDump):
+         * `pid/uid Session PortId Format ChannelMask SampleRate Flags Usage ContentType PortVol
+         * PortMuted`. These can't take the volume effect, but listing them lets the app say so.
+         * Capture tracks end with their source instead of a volume and mute, so they don't match.
+         */
+        private val MMAP_TRACK = Regex(
+            """^\s*(\d+)/\s*(\d+)\s+(-?\d+)\s+(-?\d+)\s+\p{XDigit}{8}\s+\p{XDigit}{8}\s+\d+\s+0x\p{XDigit}+\s+(\p{XDigit}+)\s+\p{XDigit}+\s+\S+\s+(true|false)\s*$"""
         )
         private val WHITESPACE = Regex("\\s+")
 
@@ -101,6 +112,14 @@ class AudioDump private constructor(private val raw: String, val source: String)
         )
 
         private const val PIPE_READ_TIMEOUT_MS = 5_000L
+
+        /** Parses an already captured dump; [source] is [AUDIO_SERVICE] or [AUDIO_FLINGER]. */
+        fun parse(raw: String, source: String) = AudioDump(raw, source)
+
+        /** How long the last successful [capture] took, for diagnostics. */
+        @Volatile
+        var lastCaptureMs = -1L
+            private set
 
         /** Why the last [capture] failed (null after a success), for the event log. */
         @Volatile
@@ -123,12 +142,27 @@ class AudioDump private constructor(private val raw: String, val source: String)
             val failures = ArrayList<String>()
             val services = if (audioServiceRefused) listOf(AUDIO_FLINGER) else listOf(AUDIO_SERVICE, AUDIO_FLINGER)
             for (service in services) {
+                val started = SystemClock.elapsedRealtime()
                 val text = read(context, service, failures) ?: continue
                 lastFailure = null
+                lastCaptureMs = SystemClock.elapsedRealtime() - started
                 return AudioDump(text, service)
             }
             lastFailure = failures.joinToString("; ")
             return null
+        }
+
+        /** The unparsed dump of [service], for problem reports. Blocking; null if it can't be read. */
+        fun raw(context: Context, service: String): String? {
+            if (!hasPermission(context)) {
+                lastFailure = "DUMP not granted"
+                return null
+            }
+            val failures = ArrayList<String>()
+            return read(context, service, failures) ?: run {
+                lastFailure = failures.joinToString("; ")
+                null
+            }
         }
 
         /** A file first; if the system can't write into this app's storage, a pipe. */
@@ -225,7 +259,21 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     if (rate >= 0 && usg > rate) usageOffset = usg - rate
                     continue
                 }
-                val g = TRACK.find(line)?.groupValues ?: continue
+                val g = TRACK.find(line)?.groupValues
+                if (g == null) {
+                    val m = MMAP_TRACK.find(line)?.groupValues ?: continue
+                    val mmapUsage = m[5].toIntOrNull(16) ?: -1
+                    tracks += Player(
+                        piid = m[4].toInt(),
+                        uid = m[2].toInt(),
+                        pid = m[1].toInt(),
+                        state = "started", // only active low-latency tracks are listed
+                        usage = USAGE_NAMES[mmapUsage] ?: "USAGE_$mmapUsage",
+                        sessionId = m[3].toInt(),
+                        muted = if (m[6] == "true") "portMute" else "",
+                    )
+                    continue
+                }
                 val usage = g[8].trim().split(WHITESPACE).getOrNull(usageOffset)?.toIntOrNull(16) ?: -1
                 tracks += Player(
                     piid = g[1].toInt(),

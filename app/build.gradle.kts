@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.channelramble.multiappaudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
     }
 
     signingConfigs {
@@ -44,6 +44,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        // The unit tests cover plain bookkeeping; android.util.Log and friends just return defaults.
+        unitTests.isReturnDefaultValues = true
+    }
+
     lint {
         // DUMP / QUERY_ALL_PACKAGES are deliberate (sideloaded app, DUMP granted over ADB).
         checkReleaseBuilds = false
@@ -55,4 +60,9 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+dependencies {
+    // Tests only: the app itself still ships with no dependencies.
+    testImplementation("junit:junit:4.13.2")
 }

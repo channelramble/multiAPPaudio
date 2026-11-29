@@ -5,12 +5,18 @@ import android.content.Context
 /**
  * The one-time ADB commands behind every feature. Each is "set and forget": Android persists the
  * result (Settings.System, AppOps, permission grants, notification-listener approvals) across
- * reboots and app updates, so nothing ever has to be run again.
+ * reboots and app updates, so nothing ever has to be run again. The app reads each one back and
+ * shows the command again if it didn't stick.
  */
 object Adb {
     const val MULTI_FOCUS_ON = "adb shell settings put system multi_audio_focus_enabled 1"
     const val MULTI_FOCUS_OFF = "adb shell settings put system multi_audio_focus_enabled 0"
-    const val REBOOT = "adb reboot"
+    /**
+     * A normal restart, asked for over ADB. Plain `adb reboot` cuts the system off without its
+     * shutdown steps, and Android writes app-op and permission changes to disk a few seconds after
+     * they're made, so `adb reboot` straight after the setup commands can lose them.
+     */
+    const val REBOOT = "adb shell svc power reboot"
 
     /** Google's own fix for the multi-focus restore bug; newer builds may refuse it without root. */
     const val FIX_FLAG_ON =
