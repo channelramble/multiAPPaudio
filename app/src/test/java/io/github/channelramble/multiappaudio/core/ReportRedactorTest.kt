@@ -7,7 +7,8 @@ import org.junit.Test
 
 class ReportRedactorTest {
 
-    // Lines from a razr fold 2026's dumps (Android 16), as a full report carries them.
+    // Lines from a razr fold 2026's dumps (Android 16), as a full report carries them; the
+    // addresses' first four bytes, people's names and the car's id are made up.
     private val bluetoothManager = """
         |Bluetooth Status
         |  enabled: true
