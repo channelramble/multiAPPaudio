@@ -60,7 +60,7 @@ class MixerNotification(private val context: Context, private val labels: AppLab
             shown.isEmpty() -> "Nothing playing right now"
             // The phone's own media volume, which a car without volume sync never raises for you.
             silentOutput -> SILENT_OUTPUT
-            else -> summary(shown, more) { "${labels.label(it)} ${percentText(percent(volumes, it))}" }
+            else -> summary(shown, more) { summaryText(it, labels.label(it.pkg), percent(volumes, it.pkg)) }
         }
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_mixer)
@@ -106,12 +106,7 @@ class MixerNotification(private val context: Context, private val labels: AppLab
             val percent = percent(volumes, app.pkg)
             val row = RemoteViews(context.packageName, R.layout.mixer_notification_row)
             icon(app.pkg)?.let { row.setImageViewBitmap(R.id.icon, it) }
-            row.setTextViewText(R.id.name, when {
-                app.blocked -> "$name · Can't adjust"
-                app.state == ActiveApps.State.PAUSED -> "$name · Paused"
-                app.state == ActiveApps.State.STOPPED -> "$name · Stopped"
-                else -> name
-            })
+            row.setTextViewText(R.id.name, rowName(app, name))
             row.setTextViewText(R.id.percent, percentText(percent))
             row.setProgressBar(R.id.level, maxPercent, percent, false)
             row.setOnClickPendingIntent(R.id.down, MixerReceiver.step(context, app.pkg, up = false))
@@ -141,6 +136,15 @@ class MixerNotification(private val context: Context, private val labels: AppLab
         const val CHANNEL = "app_volume"
         const val HELPER_CHANNEL = "helper_running"
         const val SILENT_OUTPUT = "Phone media volume is at 0 on this output. Turn it up on the phone"
+
+        /**
+         * An app Android silences (the Mute apps command): nothing it plays is heard at any level.
+         * Not "Muted" alone, which is what an app's own level at 0% reads as.
+         */
+        const val MUTED_BY_ANDROID = "Muted by Android"
+
+        /** An app whose level can't reach its audio (see ActiveApps.App.blockReason). */
+        const val CANT_ADJUST = "Can't adjust"
         private const val OLD_CHANNEL = "helper"
         const val MAX_ROWS = 3
         private const val ICON_DP = 28
@@ -166,9 +170,28 @@ class MixerNotification(private val context: Context, private val labels: AppLab
             return apps.filter { it.pkg in chosen }
         }
 
-        /** The collapsed text: each shown app with its level ([text]), and how many more there are. */
-        fun summary(shown: List<ActiveApps.App>, more: Int, text: (String) -> String): String =
-            shown.joinToString(" · ") { text(it.pkg) } + if (more > 0) " · +$more more" else ""
+        /** The collapsed text: each shown app as [text] gives it, and how many more there are. */
+        fun summary(shown: List<ActiveApps.App>, more: Int, text: (ActiveApps.App) -> String): String =
+            shown.joinToString(" · ") { text(it) } + if (more > 0) " · +$more more" else ""
+
+        /**
+         * One app in the collapsed text, called [name]: its level, or why that level isn't what
+         * is heard. Android muting it comes first: then nothing is heard whatever the level.
+         */
+        fun summaryText(app: ActiveApps.App, name: String, percent: Int): String = when {
+            app.muted -> "$name $MUTED_BY_ANDROID"
+            app.blocked -> "$name $CANT_ADJUST"
+            else -> "$name ${percentText(percent)}"
+        }
+
+        /** An app's name in its expanded row, with what sets it apart, in the order [summaryText] uses. */
+        fun rowName(app: ActiveApps.App, name: String): String = when {
+            app.muted -> "$name · $MUTED_BY_ANDROID"
+            app.blocked -> "$name · $CANT_ADJUST"
+            app.state == ActiveApps.State.PAUSED -> "$name · Paused"
+            app.state == ActiveApps.State.STOPPED -> "$name · Stopped"
+            else -> name
+        }
 
         /** The line under the expanded rows: the media volume warning first, it explains a silence. */
         fun hint(silentOutput: Boolean, more: Int): String {
