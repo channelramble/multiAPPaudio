@@ -187,6 +187,11 @@ class AudioControlService : Service() {
     private val symptomsReported = HashSet<String>()
     private var lastMode = AudioManager.MODE_NORMAL
     private var lastDump: AudioDump? = null
+
+    /**
+     * When [lastDump] was started (elapsedRealtime): the car helper must tell a dump taken before
+     * its own request or loss from one taken after it (see FocusProxy.Inputs.focusAt).
+     */
     private var lastDumpAt = 0L
 
     /** Chosen pass-through apps and whether Android really refuses their focus requests; see [refusesFocus]. */
@@ -224,6 +229,8 @@ class AudioControlService : Service() {
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // Every stream reports its own new output; only media's can bring a different volume.
+            if (intent.action == STREAM_DEVICES_CHANGED && intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
             handler.post { live("volume changed") { publishApps() } }
         }
     }
@@ -253,6 +260,8 @@ class AudioControlService : Service() {
      */
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = live("outputs") {
+            // The media volume is the new output's own (see silentOutput), even with no level set.
+            publishApps()
             outputsChanged()
             // Registering reports the devices already there; only a new one is worth a report.
             val initial = !devicesSeen
@@ -262,7 +271,10 @@ class AudioControlService : Service() {
             }
         }
 
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = live("outputs") { outputsChanged() }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = live("outputs") {
+            publishApps()
+            outputsChanged()
+        }
     }
 
     // Registered with an executor that already runs on the service thread.
@@ -366,7 +378,14 @@ class AudioControlService : Service() {
         trimOldReports()
         handler.postDelayed(periodic, PERIODIC_MS)
         handler.postDelayed(verifyTick, AppVolumes.CHECK_MS)
-        registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), Context.RECEIVER_EXPORTED)
+        // A new output brings the media volume Android remembers for it, and no volume change is
+        // sent for that (the device callback isn't always on): the media volume warning needs
+        // both. Only Android sends these.
+        val volume = IntentFilter().apply {
+            addAction(VOLUME_CHANGED)
+            addAction(STREAM_DEVICES_CHANGED)
+        }
+        registerReceiver(volumeReceiver, volume, Context.RECEIVER_EXPORTED)
         // Only Android sends these. Unregistered in onDestroy, like the one above.
         val packages = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -560,8 +579,13 @@ class AudioControlService : Service() {
             // pass-through app Android lets through after all), has the car already.
             othersHaveCar = playing.any { it !in refused } || holder != null,
             anyPlaying = playing.isNotEmpty(),
-            multiFocus = lastDump?.multiAudioFocusEnabled == true,
+            // The dump's own word isn't enough: Motorola reports the mode on without applying it,
+            // and there a request would pause whatever plays.
+            multiFocus = FocusProxy.multiFocusLive(lastDump, Build.MANUFACTURER),
             inCall = audioManager.mode != AudioManager.MODE_NORMAL,
+            projecting = car.isProjecting,
+            holder = whoHoldsFocus(now),
+            focusAt = lastDumpAt,
         )
         handler.removeCallbacks(proxyTick)
         proxy.update(inputs, now)?.let { at -> scheduleProxy(at, now) }
@@ -664,6 +688,17 @@ class AudioControlService : Service() {
     }
 
     /**
+     * Who holds audio focus as the car sees it, Android Auto included (FocusProxy.holderOf), from
+     * the same recent dump as [focusHolder]; null when it can't be told. Android Auto taking focus
+     * from an app is how the car switching to the radio shows.
+     */
+    private fun whoHoldsFocus(now: Long): FocusProxy.Holder? {
+        val dump = lastDump ?: return null
+        if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
+        return FocusProxy.holderOf(dump.focusStack)
+    }
+
+    /**
      * Media sessions are watched for the call and Android Auto helpers, and while any app has a
      * level set: a session that starts loading is the earliest sign that a player is coming.
      */
@@ -719,8 +754,14 @@ class AudioControlService : Service() {
             PlaybackChanges.Change.MEDIA -> requestScans(*if (levels) PLAYBACK_SCANS_MS else LIST_SCANS_MS, important = important)
             // A navigation prompt or the assistant can have a level too: one look, right away.
             PlaybackChanges.Change.OTHER -> requestScans(*if (levels) FIRST_LOOK_MS else LIST_SCANS_MS, important = important)
-            // A notification sound holds focus, and the car helper must not cut it off.
-            PlaybackChanges.Change.QUIET -> if (forCar) requestScans(*LIST_SCANS_MS, important = true)
+            // A notification sound holds focus, and the car helper must not cut it off. An alarm
+            // or ringtone can also start on a session that carries an app's level, and only a scan
+            // sees that and takes the level off (AppVolumes.sync): one look as one starts, while
+            // any level is on a session.
+            PlaybackChanges.Change.QUIET -> when {
+                forCar -> requestScans(*LIST_SCANS_MS, important = true)
+                playback.quietStarted && volumes.attachedCount() > 0 -> requestScans(*FIRST_LOOK_MS)
+            }
             // Maybe a player being set up: one look puts its level in place before it starts.
             PlaybackChanges.Change.HIDDEN -> if (levels) requestScans(*FIRST_LOOK_MS)
             PlaybackChanges.Change.NONE -> Unit
@@ -792,7 +833,7 @@ class AudioControlService : Service() {
             val started = SystemClock.elapsedRealtime()
             val capture = runCatching { readPlayers() }
             val took = SystemClock.elapsedRealtime() - started
-            handler.post { log.guard("rescan") { scanDone(seq, capture, took) } }
+            handler.post { log.guard("rescan") { scanDone(seq, capture, took, started) } }
         }
     }
 
@@ -823,7 +864,8 @@ class AudioControlService : Service() {
         refreshSnapshot()
     }
 
-    private fun scanDone(seq: Int, result: Result<AudioDump.Capture>, took: Long) {
+    /** [startedAt]: when the dump was started (elapsedRealtime), which is what it shows. */
+    private fun scanDone(seq: Int, result: Result<AudioDump.Capture>, took: Long, startedAt: Long) {
         if (stopping) return
         val attachmentsBefore = volumes.attachments
         try {
@@ -832,7 +874,7 @@ class AudioControlService : Service() {
                 handler.removeCallbacks(scanWatchdog)
                 warnedSlowScan = false
                 result.exceptionOrNull()?.let { log.add("error", "rescan: ${it.javaClass.simpleName}: ${it.message}") }
-                applyScan(result.getOrElse { AudioDump.Capture(null, "${it.javaClass.simpleName}: ${it.message}", -1) })
+                applyScan(result.getOrElse { AudioDump.Capture(null, "${it.javaClass.simpleName}: ${it.message}", -1) }, startedAt)
             }
         } finally {
             // A scan that put a level on a new session is worth keeping up (see ScanScheduler).
@@ -873,10 +915,10 @@ class AudioControlService : Service() {
      * a sign the car went quiet ([symptomReport]). Each [kind] of report is kept apart, so
      * everyday earbud connections can't push the car's out. Service thread only.
      */
-    private fun scheduleAutoReports(reason: String, kind: String, delaysMs: LongArray) {
+    private fun scheduleAutoReports(reason: String, kind: String, delaysMs: LongArray, stillDue: () -> Boolean = { true }) {
         if (!Config.of(this).autoReports || !AudioDump.hasPermission(this)) return
         for (delay in delaysMs) {
-            handler.postDelayed({ live("auto report") { autoReport(reason, kind) } }, delay)
+            handler.postDelayed({ live("auto report") { if (stillDue()) autoReport(reason, kind) } }, delay)
         }
     }
 
@@ -888,7 +930,15 @@ class AudioControlService : Service() {
      */
     private fun symptomReport(what: String) {
         if (!car.isConnected || !symptomsReported.add(what)) return
-        scheduleAutoReports("${car.description}: $what", REPORT_CAR, SYMPTOM_REPORT_DELAYS_MS)
+        val connection = carConnectedAt
+        scheduleAutoReports("${car.description}: $what", REPORT_CAR, SYMPTOM_REPORT_DELAYS_MS) {
+            // Android Auto takes focus on its way out while the car still counts as connected (a
+            // disconnect is only taken once read twice): the end of a drive isn't a car gone quiet.
+            val sameDrive = car.isConnected && carConnectedAt == connection
+            // Should it stay connected after all, a later sign of the same kind is still reported.
+            if (sameDrive && car.isDoubting) symptomsReported.remove(what)
+            sameDrive && !car.isDoubting
+        }
     }
 
     private fun autoReport(reason: String, kind: String) {
@@ -949,6 +999,11 @@ class AudioControlService : Service() {
         }
         // A level can't change the media volume or what plays, and that scan reads them again.
         publishApps(readMediaVolume = false)
+        // The levels just reset (or capped) may have been all it ran for, as reconcile() checks.
+        if (!panelOpen && !cfg.needsService(this)) {
+            log.add("service", "nothing to do, stopping")
+            stopSelf()
+        }
     }
 
     /** The apps with a level other than 100%. */
@@ -1055,10 +1110,10 @@ class AudioControlService : Service() {
      * let go of every level and tell the car helper nothing plays. Either way the last good dump
      * stays in [lastDump], and the screens say the players can't be read.
      */
-    private fun applyScan(capture: AudioDump.Capture) {
+    private fun applyScan(capture: AudioDump.Capture, startedAt: Long) {
         val dump = capture.dump?.takeIf { it.unparsed == null }
         canReadPlayers = dump != null
-        if (dump != null) lastDumpAt = SystemClock.elapsedRealtime()
+        if (dump != null) lastDumpAt = startedAt
         lastDump = dump ?: lastDump
         if (dump == null) {
             if (!warnedNoDump) {
@@ -1155,6 +1210,12 @@ class AudioControlService : Service() {
 
         /** AudioManager.VOLUME_CHANGED_ACTION: sent by the system on every stream volume change. */
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+
+        /** AudioManager.STREAM_DEVICES_CHANGED_ACTION (hidden, protected): a stream moved to other outputs. */
+        private const val STREAM_DEVICES_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
+
+        /** AudioManager.EXTRA_VOLUME_STREAM_TYPE (hidden): which stream it was. */
+        private const val EXTRA_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val NOTIFICATION_ID = 1
 
         /** Scans after a media player started or stopped while a level is set: now, then as the next player appears. */

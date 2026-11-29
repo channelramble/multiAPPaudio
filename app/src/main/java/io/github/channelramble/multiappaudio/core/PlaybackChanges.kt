@@ -46,6 +46,10 @@ class PlaybackChanges(private val quietMs: Long = QUIET_MS) {
     /** Whether anything but notification, alarm and UI sounds was playing at the last call. */
     val playing: Boolean get() = media.isNotEmpty() || other.isNotEmpty()
 
+    /** Whether the last call showed a notification, alarm or UI sound that wasn't playing before. */
+    var quietStarted = false
+        private set
+
     /** What changed since the last call; [now] is elapsedRealtime. */
     fun update(players: List<Player>, now: Long): Change {
         val m = HashSet<String>()
@@ -68,6 +72,7 @@ class PlaybackChanges(private val quietMs: Long = QUIET_MS) {
             afterQuietSpell -> Change.HIDDEN
             else -> Change.NONE
         }
+        quietStarted = q.any { it !in quiet }
         media = m
         other = o
         quiet = q

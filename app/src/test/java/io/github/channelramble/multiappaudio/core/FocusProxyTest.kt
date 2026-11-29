@@ -8,6 +8,11 @@ import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.MAX_ASKS
 import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.RETRY_DELAY_MS
 import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.SETTLE_MS
 import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.START_GAP_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Holder
+import io.github.channelramble.multiappaudio.core.FocusProxy.Holder.ANDROID_AUTO
+import io.github.channelramble.multiappaudio.core.FocusProxy.Holder.APP
+import io.github.channelramble.multiappaudio.core.FocusProxy.Holder.NOBODY
+import io.github.channelramble.multiappaudio.core.FocusProxy.Holder.PROMPT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -45,10 +50,25 @@ class FocusProxyTest {
         multi: Boolean = false,
         anyPlaying: Boolean = passThrough || others,
         inCall: Boolean = false,
+        projecting: Boolean = car,
+        holder: Holder? = null,
+        focusAt: Long = 0L,
     ): Long? = proxy.update(
-        FocusProxy.Inputs(car, passThrough, others, anyPlaying = anyPlaying, multiFocus = multi, inCall = inCall),
+        FocusProxy.Inputs(
+            car, passThrough, others, anyPlaying = anyPlaying, multiFocus = multi, inCall = inCall,
+            projecting = projecting, holder = holder, focusAt = focusAt,
+        ),
         now,
     )
+
+    /**
+     * The update a player scan brings, [SCAN_MS] after the last step: what plays, and who holds
+     * focus as the dump started then showed it.
+     */
+    private fun scan(holder: Holder, passThrough: Boolean = true, others: Boolean = false, projecting: Boolean = true): Long? {
+        after(SCAN_MS)
+        return update(passThrough = passThrough, others = others, projecting = projecting, holder = holder, focusAt = now - SCAN_MS / 2)
+    }
 
     private fun after(ms: Long) {
         now += ms
@@ -329,5 +349,210 @@ class FocusProxyTest {
         after(SETTLE_MS)
         update()
         assertEquals("holding focus so the car plays the pass-through app", proxy.describe())
+    }
+
+    /** A notification sound over Android Auto's focus, then a navigation prompt, each ending and settling. */
+    private fun soundsComeAndGo() {
+        scan(ANDROID_AUTO, others = true) // systemui's request on top, for about 3 s
+        after(3_000)
+        scan(ANDROID_AUTO)
+        after(SETTLE_MS * 2)
+        update()
+        scan(ANDROID_AUTO, others = true) // Maps speaking
+        after(5_000)
+        scan(ANDROID_AUTO)
+        after(SETTLE_MS * 2)
+        update()
+    }
+
+    @Test
+    fun pickingTheRadioWhileAnotherAppHasTheCarIsLeftAlone() {
+        // YouTube plays alongside YouTube Music, which has the car (the drive of 11-28, 22:20-22:37).
+        update(others = true)
+        after(CONNECT_GRACE_MS + 60_000)
+        scan(APP, others = true)
+        // The driver picks FM: Android Auto takes focus, and YouTube Music pauses after its fade.
+        after(2_000)
+        scan(ANDROID_AUTO)
+        after(SETTLE_MS * 2)
+        update()
+        soundsComeAndGo()
+        assertEquals(0, gate.requests)
+        assertEquals("left the car's choice alone", proxy.describe())
+    }
+
+    @Test
+    fun pickingTheRadioWhileTheHelperHasTheCarIsLeftAlone() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // the driver picks FM: Android Auto takes focus
+        scan(ANDROID_AUTO)
+        soundsComeAndGo()
+        assertEquals(1, gate.requests)
+        assertEquals("left the car's choice alone", proxy.describe())
+        // Pressing play after a real pause takes the car back, as any app's play would.
+        update(passThrough = false)
+        after(START_GAP_MS + 1_000)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun aStartWaitingOnAPausedAppIsDroppedWhenTheCarPicksTheRadio() {
+        // YouTube Music is paused but keeps focus, so it has the car; then YouTube starts.
+        update(passThrough = false, others = true)
+        after(CONNECT_GRACE_MS + 60_000)
+        scan(APP, passThrough = false, others = true)
+        after(1_000)
+        update(others = true)
+        after(30_000)
+        // FM: Android Auto's grab removes YouTube Music's entry, as the next look at the stack shows.
+        scan(ANDROID_AUTO)
+        after(SETTLE_MS * 2)
+        update()
+        assertEquals(0, gate.requests)
+    }
+
+    @Test
+    fun aStartDuringAPromptOverAndroidAutosOwnFocusStillAsks() {
+        // Mid-drive, nothing has played for a while: Android Auto holds focus itself.
+        update(passThrough = false)
+        after(CONNECT_GRACE_MS + 60_000)
+        scan(ANDROID_AUTO, passThrough = false)
+        // A navigation prompt speaks over it, and YouTube starts meanwhile.
+        scan(ANDROID_AUTO, passThrough = false, others = true)
+        after(1_000)
+        update(others = true)
+        after(2_000)
+        scan(ANDROID_AUTO) // the prompt ended: Android Auto was there all along
+        assertEquals("waits for the stop to settle", 0, gate.requests)
+        after(SETTLE_MS)
+        update()
+        assertEquals(1, gate.requests)
+    }
+
+    @Test
+    fun takesTheCarBackWhenTheOtherAppLetsGoAndNobodyHoldsFocus() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // Spotify took the car
+        scan(APP, others = true)
+        after(60_000)
+        scan(NOBODY) // Spotify stopped and let go of focus
+        after(SETTLE_MS)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun anAppTakingTheCarFromTheRadioHasItLikeAnyOther() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        scan(ANDROID_AUTO) // the radio
+        // The driver plays Spotify: its request takes focus from Android Auto, the car comes back.
+        scan(APP, others = true)
+        after(60_000)
+        scan(NOBODY) // Spotify is closed and lets go
+        after(SETTLE_MS)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun androidAutosOwnGrabRightAfterConnectingIsNotTheCarsChoice() {
+        // YouTube Music had the car as Android Auto connected; Android Auto's grab pauses it.
+        update(others = true)
+        scan(APP, others = true)
+        after(1_000)
+        scan(ANDROID_AUTO)
+        after(SETTLE_MS)
+        update()
+        assertEquals(1, gate.requests)
+    }
+
+    @Test
+    fun aDumpStartedBeforeItsLossDoesntSayWhoTookIt() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // Spotify takes the car
+        // A dump started a moment before still shows Android Auto's focus from before the helper asked.
+        update(others = true, holder = ANDROID_AUTO, focusAt = now - 10)
+        after(60_000)
+        update(others = false) // Spotify stopped and let go
+        after(SETTLE_MS)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun androidAutoStartingWhileCarModeIsOnIsANewConnection() {
+        // Car mode has been on a while; YouTube plays and the helper holds focus.
+        update(projecting = false)
+        after(CONNECT_GRACE_MS + 60_000)
+        update(projecting = false)
+        assertEquals(1, gate.requests)
+        // Android Auto starts: its own grab lands seconds before it shows as connected.
+        assertNull(focus(AudioManager.AUDIOFOCUS_LOSS))
+        scan(ANDROID_AUTO, projecting = false)
+        after(1_800)
+        update(projecting = true)
+        assertEquals("asks for the new connection", 2, gate.requests)
+        // Its second grab, just after, gets the retry like any connection's.
+        after(400)
+        assertEquals(now + RETRY_DELAY_MS, focus(AudioManager.AUDIOFOCUS_LOSS))
+        after(RETRY_DELAY_MS)
+        update(projecting = true)
+        assertEquals(3, gate.requests)
+    }
+
+    @Test
+    fun multiAppAudioCountsOnlyWhereItIsReallyInEffect() {
+        // The razr with multi_audio_focus_enabled=1: the dump says on, yet Apple Music holds
+        // plain focus in the ordinary stack.
+        val text = fixture("razr-audio-apple-music.txt")
+        val razr = AudioDump.parse(text, AudioDump.AUDIO_SERVICE)
+        assertEquals(true, razr.multiAudioFocusEnabled)
+        assertFalse(FocusProxy.multiFocusLive(razr, "motorola"))
+        assertFalse("not applied on any phone", FocusProxy.multiFocusLive(razr, "Google"))
+        // Where it is applied, media focus sits in the multi-focus list instead.
+        val applied = text.lines().filterNot { "-- pack: com.apple.android.music --" in it }.joinToString("\n")
+        assertTrue(FocusProxy.multiFocusLive(AudioDump.parse(applied, AudioDump.AUDIO_SERVICE), "Google"))
+        assertFalse(FocusProxy.multiFocusLive(AudioDump.parse(applied, AudioDump.AUDIO_SERVICE), "motorola"))
+        val policy = applied.replace("No external focus policy", "External focus policy: com.example")
+        assertFalse("a policy decides", FocusProxy.multiFocusLive(AudioDump.parse(policy, AudioDump.AUDIO_SERVICE), "Google"))
+        assertFalse(FocusProxy.multiFocusLive(null, "Google"))
+
+        // So in the car, YouTube Music playing alone (not pass-through) is left alone.
+        val multi = FocusProxy.multiFocusLive(razr, "motorola")
+        update(passThrough = false, others = true, multi = multi)
+        after(60_000)
+        update(passThrough = false, others = true, multi = multi)
+        assertEquals(0, gate.requests)
+    }
+
+    @Test
+    fun readsWhoHoldsFocusFromTheStack() {
+        fun entry(pkg: String, gain: String = "GAIN") = AudioDump.FocusEntry(pkg, gain, "none", 10_387, "USAGE_MEDIA")
+        val music = entry("com.google.android.apps.youtube.music")
+        val prompt = entry("com.google.android.apps.maps", "GAIN_TRANSIENT_MAY_DUCK")
+        val androidAuto = entry(ProblemReport.ANDROID_AUTO)
+        assertEquals(NOBODY, FocusProxy.holderOf(emptyList()))
+        assertEquals(APP, FocusProxy.holderOf(listOf(music)))
+        assertEquals("a paused app keeps it under a prompt", APP, FocusProxy.holderOf(listOf(music, prompt)))
+        assertEquals(PROMPT, FocusProxy.holderOf(listOf(prompt)))
+        assertEquals(ANDROID_AUTO, FocusProxy.holderOf(listOf(androidAuto)))
+        assertEquals("under a prompt", ANDROID_AUTO, FocusProxy.holderOf(listOf(androidAuto, prompt)))
+        // The razr's own stacks: YouTube playing into a silent car under Android Auto's grab,
+        // Apple Music playing, and car mode with nothing playing.
+        assertEquals(ANDROID_AUTO, FocusProxy.holderOf(stackOf("razr-audio-youtube.txt")))
+        assertEquals(APP, FocusProxy.holderOf(stackOf("razr-audio-apple-music.txt")))
+        assertEquals(NOBODY, FocusProxy.holderOf(stackOf("razr-audio-android-auto.txt")))
+    }
+
+    private fun fixture(name: String): String =
+        checkNotNull(javaClass.getResource("/dumps/$name")) { "missing test resource dumps/$name" }.readText()
+
+    private fun stackOf(name: String) = AudioDump.parse(fixture(name), AudioDump.AUDIO_SERVICE).focusStack
+
+    private companion object {
+        /** About how long after the last step a scan's dump comes back. */
+        const val SCAN_MS = 50L
     }
 }
