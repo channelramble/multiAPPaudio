@@ -25,7 +25,8 @@ class ReportRedactor(names: Collection<String>, keep: Collection<String> = empty
 
     fun redact(text: String): String {
         var out = ADDRESS.replace(text) { m ->
-            if (m.value.uppercase() in KEEP_ADDRESSES) m.value else "XX:XX:XX:XX:" + m.value.takeLast(5)
+            val (type, address) = m.destructured
+            if (address.uppercase() in KEEP_ADDRESSES) m.value else type + "XX:XX:XX:XX:" + address.takeLast(5)
         }
         for (name in hidden) out = name.replace(out, HIDDEN)
         for ((field, replacement) in FIELDS) out = field.replace(out, replacement)
@@ -36,7 +37,12 @@ class ReportRedactor(names: Collection<String>, keep: Collection<String> = empty
         const val HIDDEN = "(name hidden)"
         private const val MIN_NAME = 3
 
-        private val ADDRESS = Regex("(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+        /**
+         * An address, and the device type AudioService's device keys put before it
+         * ("addr:0x80:<address>"): without it, the type's "80" counts as the first byte, and three
+         * of the address's bytes are left.
+         */
+        private val ADDRESS = Regex("(?<![0-9A-Fa-f])(0[xX][0-9A-Fa-f]+:)?((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f])")
 
         /** No device and everyone: not anybody's address. */
         private val KEEP_ADDRESSES = setOf("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF")
@@ -46,6 +52,9 @@ class ReportRedactor(names: Collection<String>, keep: Collection<String> = empty
 
         /** A value that ends where the next field starts, so an empty one can't take the next device's. */
         private const val VALUE = """((?:(?!name:|addr:|type:|profiles:)[^\n])+?)"""
+
+        /** What follows a song's title, artist or album in AVRCP's records: the next field. */
+        private const val NEXT_SONG_FIELD = """(?= (?:artist|album|genre|duration)=)"""
 
         // Each from a razr fold 2026's dumps (Android 16).
         private val NAMES = listOf(
@@ -83,8 +92,9 @@ class ReportRedactor(names: Collection<String>, keep: Collection<String> = empty
             // bluetooth_manager, AVRCP's players: "MediaController (com.google.android.youtube@f204e93) <title>, <artist>, <album>"
             Regex("""(?m)(MediaController \([^)\n]*\) )(?!null$)[^\n]+""") to "$1(hidden)",
             // and their songs and queues: `{ mediaId="currsong" title="..." artist="..." album="..." genre="" duration=412107 ...`.
-            // A value ends where the next field starts: titles can have quotes in them.
-            Regex("""\b(title|artist|album)="[^\n]*?"(?= (?:artist|album|genre|duration)=)""") to "$1=\"(hidden)\"",
+            // A value ends where the next field starts: titles can have quotes in them. An empty
+            // one stays: it says the app sent none (YouTube Music's queue items have album="").
+            Regex("""\b(title|artist|album)="(?!"$NEXT_SONG_FIELD)[^\n]*?"$NEXT_SONG_FIELD""") to "$1=\"(hidden)\"",
             // bluetooth_manager, LE Audio's media control: "updateTrackTitleChar: title= '<title>'",
             // "metadata: title= '<title>', duration= 412107". Again apostrophes can be part of a title.
             Regex("""(?m)\b(title= ')[^\n]+?('(?:, duration= -?\d+)?)$""") to "$1(hidden)$2",

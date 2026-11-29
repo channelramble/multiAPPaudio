@@ -98,6 +98,19 @@ class ReportRedactorTest {
     }
 
     @Test
+    fun anAddressAfterItsDeviceTypeKeepsOnlyItsLastTwoBytes() {
+        // dumpsys audio's "APM Connected device (A2DP sink only):" names a device by its type
+        // and address (AudioDeviceInventory's device key); the type's "80" once passed for the
+        // first byte, which left three. The addresses are made up.
+        val r = ReportRedactor(emptyList())
+        assertEquals("type:0x80 (bt_a2dp) addr:0x80:XX:XX:XX:XX:5E:6F", r.redact("type:0x80 (bt_a2dp) addr:0x80:1A:2B:3C:4D:5E:6F"))
+        assertEquals("addr:0x20:XX:XX:XX:XX:5E:6F", r.redact("addr:0x20:1A:2B:3C:4D:5E:6F")) // SCO headset
+        assertEquals("addr:0x26000000:XX:XX:XX:XX:5E:6F", r.redact("addr:0x26000000:1A:2B:3C:4D:5E:6F")) // LE Audio
+        assertEquals("addr:0xXX:XX:XX:XX:5E:6F", r.redact("addr:0x1A:2B:3C:4D:5E:6F")) // no type
+        assertEquals("addr:0x80:00:00:00:00:00:00", r.redact("addr:0x80:00:00:00:00:00:00"))
+    }
+
+    @Test
     fun hidesDeviceNamesEverywhere() {
         val out = redactor.redact(listOf(bluetoothManager, audio, androidAuto).joinToString("\n"))
         for (name in listOf("Uconnect", "jPods", "ROBIN", "Sam")) assertFalse(name, out.contains(name))
@@ -179,6 +192,25 @@ class ReportRedactorTest {
         assertEquals(
             "onCurrentPlayerStateUpdated metadata: title= '(hidden)', duration= 145681",
             r.redact("onCurrentPlayerStateUpdated metadata: title= 'Rock 'n' Roll', duration= 145681"),
+        )
+    }
+
+    @Test
+    fun anEmptyTitleArtistOrAlbumStaysEmpty() {
+        // What the phone sent the car with nothing in it: a report must tell that from a hidden one.
+        val r = ReportRedactor(emptyList())
+        assertEquals(
+            """{ mediaId="NowPlayingId860" title="(hidden)" artist="(hidden)" album="" genre="" duration=0 trackPosition=2/20 image=null }""",
+            r.redact("""{ mediaId="NowPlayingId860" title="A Song" artist="A Band" album="" genre="" duration=0 trackPosition=2/20 image=null }"""),
+        )
+        assertEquals(
+            """Song: { mediaId="currsong" title="" artist="" album="" genre="" duration=0 }""",
+            r.redact("""Song: { mediaId="currsong" title="" artist="" album="" genre="" duration=0 }"""),
+        )
+        // A title that is just a quote isn't empty.
+        assertEquals(
+            "{ title=\"(hidden)\" artist=\"\" album=\"(hidden)\" genre=\"\" }",
+            r.redact("{ title=\"\"\" artist=\"\" album=\"A\" genre=\"\" }"),
         )
     }
 
