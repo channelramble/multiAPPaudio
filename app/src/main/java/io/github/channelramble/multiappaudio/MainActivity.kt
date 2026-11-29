@@ -1346,21 +1346,16 @@ class MainActivity : Activity() {
      * fully round, the others squarer where they meet.
      */
     private fun connectedGroup(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
-        val group = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = dp(6) }
-        }
         val buttons = ArrayList<Button>()
         val shapes = ArrayList<GradientDrawable>()
-        fun paint(chosen: Int) {
+        var chosen = selected
+        fun paint(rtl: Boolean) {
             val outer = dp(24).toFloat()
             val inner = dp(8).toFloat()
             buttons.forEachIndexed { i, b ->
                 val on = i == chosen
                 val start = if (i == 0 || on) outer else inner
                 val end = if (i == buttons.size - 1 || on) outer else inner
-                val rtl = group.layoutDirection == View.LAYOUT_DIRECTION_RTL
                 val (l, r) = if (rtl) end to start else start to end
                 shapes[i].cornerRadii = Expressive.corners(l, r, r, l)
                 shapes[i].setColor(if (on) palette.primary else palette.surfaceContainerHighest)
@@ -1368,6 +1363,18 @@ class MainActivity : Activity() {
                 b.isSelected = on
                 b.stateDescription = if (on) "Selected" else "Not selected"
             }
+        }
+        // Right to left puts the first option on the right, so the outer corners swap sides. The
+        // direction is only known once the group is laid out on screen: paint again then.
+        val group = object : LinearLayout(this) {
+            override fun onRtlPropertiesChanged(layoutDirection: Int) {
+                super.onRtlPropertiesChanged(layoutDirection)
+                paint(layoutDirection == LAYOUT_DIRECTION_RTL)
+            }
+        }.apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(6) }
         }
         options.forEachIndexed { i, label ->
             val shape = GradientDrawable()
@@ -1381,7 +1388,8 @@ class MainActivity : Activity() {
                 background = Expressive.ripple(shape, Palette.alpha(palette.onSurface, 0.12f))
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    paint(i)
+                    chosen = i
+                    paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     onSelect(i)
                 }
             }
@@ -1389,7 +1397,7 @@ class MainActivity : Activity() {
             shapes += shape
             group.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) marginStart = dp(2) })
         }
-        paint(selected)
+        paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
         return group
     }
 

@@ -122,8 +122,9 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
 
     private val left get() = paddingLeft + handleWidth / 2
     private val right get() = width - paddingRight - handleWidth / 2
+    private val isRtl get() = layoutDirection == LAYOUT_DIRECTION_RTL
 
-    private fun xFor(v: Int): Float = left + (right - left) * v / max.toFloat()
+    private fun xFor(v: Int): Float = SliderTrack.x(v, max, left, right, isRtl)
 
     override fun onDraw(canvas: Canvas) {
         val cy = height / 2f
@@ -131,19 +132,25 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
         val bottom = cy + trackHeight / 2
         val outer = trackHeight / 2
         val x = xFor(value)
-        val startX = paddingLeft.toFloat()
-        val endX = (width - paddingRight).toFloat()
+        // The track runs from its start edge, the right one right to left (see SliderTrack).
+        val rtl = isRtl
+        val startX = (if (rtl) width - paddingRight else paddingLeft).toFloat()
+        val endX = (if (rtl) paddingLeft else width - paddingRight).toFloat()
+        val toEnd = if (rtl) -1f else 1f
+        val clear = currentHandleWidth / 2 + gap
 
         // Active part: rounded at the start, nearly square where it meets the handle's gap.
-        val activeEnd = x - currentHandleWidth / 2 - gap
-        if (activeEnd - startX > 1f) {
-            drawSegment(canvas, startX, top, activeEnd, bottom, outer, min(innerRadius, (activeEnd - startX) / 2), activePaint)
+        val activeEnd = x - toEnd * clear
+        val activeLength = (activeEnd - startX) * toEnd
+        if (activeLength > 1f) {
+            drawSegment(canvas, startX, activeEnd, top, bottom, outer, min(innerRadius, activeLength / 2), activePaint)
         }
         // Inactive part, and the stop dot at its far end.
-        val inactiveStart = x + currentHandleWidth / 2 + gap
-        if (endX - inactiveStart > 1f) {
-            drawSegment(canvas, inactiveStart, top, endX, bottom, min(innerRadius, (endX - inactiveStart) / 2), outer, inactivePaint)
-            if (value < max) canvas.drawCircle(endX - outer, cy, dotRadius, dotOnInactive)
+        val inactiveStart = x + toEnd * clear
+        val inactiveLength = (endX - inactiveStart) * toEnd
+        if (inactiveLength > 1f) {
+            drawSegment(canvas, inactiveStart, endX, top, bottom, min(innerRadius, inactiveLength / 2), outer, inactivePaint)
+            if (value < max) canvas.drawCircle(endX - toEnd * outer, cy, dotRadius, dotOnInactive)
         }
         // The detent mark (100% when boost is on), unless the handle is on it.
         detent?.let { d ->
@@ -158,15 +165,15 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
         canvas.drawRoundRect(rect, currentHandleWidth / 2, currentHandleWidth / 2, handlePaint)
     }
 
-    private fun drawSegment(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, startR: Float, endR: Float, paint: Paint) {
-        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
-        val leftR = if (rtl) endR else startR
-        val rightR = if (rtl) startR else endR
+    /** A piece of track from [from] to [to], either way round: [fromR] corners at [from], [toR] at [to]. */
+    private fun drawSegment(canvas: Canvas, from: Float, to: Float, t: Float, b: Float, fromR: Float, toR: Float, paint: Paint) {
+        val leftR = if (from < to) fromR else toR
+        val rightR = if (from < to) toR else fromR
         radii[0] = leftR; radii[1] = leftR
         radii[2] = rightR; radii[3] = rightR
         radii[4] = rightR; radii[5] = rightR
         radii[6] = leftR; radii[7] = leftR
-        rect.set(l, t, r, b)
+        rect.set(min(from, to), t, max(from, to), b)
         path.reset()
         path.addRoundRect(rect, radii, Path.Direction.CW)
         canvas.drawPath(path, paint)
@@ -228,9 +235,7 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     }
 
     private fun setFromX(x: Float) {
-        val fraction = ((x - left) / (right - left)).coerceIn(0f, 1f)
-        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
-        var v = ((if (rtl) 1 - fraction else fraction) * max).roundToInt()
+        var v = SliderTrack.value(x, max, left, right, isRtl)
         val d = detent
         if (d != null && v != d && abs(v - d) <= DETENT_HOLD) v = d
         if (d != null && v == d && !atDetent) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -267,10 +272,9 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
         val delta = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_RIGHT -> if (rtl) -step else step
-            KeyEvent.KEYCODE_DPAD_LEFT -> if (rtl) step else -step
+            KeyEvent.KEYCODE_DPAD_RIGHT -> SliderTrack.arrowStep(rightArrow = true, step, isRtl)
+            KeyEvent.KEYCODE_DPAD_LEFT -> SliderTrack.arrowStep(rightArrow = false, step, isRtl)
             else -> return super.onKeyDown(keyCode, event)
         }
         listener?.onStartTracking()
