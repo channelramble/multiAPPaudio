@@ -29,19 +29,26 @@ interface GainEffect {
 }
 
 fun interface GainEffectFactory {
-    /** [onControlChange] fires when this effect loses or regains control of the session's engine. */
-    fun create(session: Int, onControlChange: (granted: Boolean) -> Unit): GainEffect
+    /**
+     * A new effect on [session], built at [gainDb] (as saved, like [GainEffect.apply]) rather than
+     * at 100%. [onControlChange] fires when it loses or regains control of the session's engine.
+     */
+    fun create(session: Int, gainDb: Float, onControlChange: (granted: Boolean) -> Unit): GainEffect
 }
 
 /**
  * [DynamicsProcessing] used as a plain gain: the input gain turns the session down or up, and the
  * limiter only works while boosting, so a boost can't clip.
  */
-class DynamicsGain(session: Int, onControlChange: (Boolean) -> Unit) : GainEffect {
+class DynamicsGain(session: Int, gainDb: Float, onControlChange: (Boolean) -> Unit) : GainEffect {
 
     private val effect: DynamicsProcessing
 
     init {
+        // The level is part of the configuration. On a session that still has a working engine
+        // (one a stopped helper left behind, see LeftoverEffects) the constructor rebuilds it and
+        // writes the configuration straight into it, and with the builder's defaults that engine
+        // would play at 100% until apply() runs.
         val config = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
             /* channelCount */ 2, // the effect adapts it to the session's real channel count
@@ -49,20 +56,17 @@ class DynamicsGain(session: Int, onControlChange: (Boolean) -> Unit) : GainEffec
             /* mbcInUse */ false, 0,
             /* postEqInUse */ false, 0,
             /* limiterInUse */ true,
-        ).build()
+        )
+            .setInputGainAllChannelsTo(engineDb(gainDb))
+            .setLimiterAllChannelsTo(limiter(gainDb))
+            .build()
         effect = DynamicsProcessing(PRIORITY, session, config)
         effect.setControlStatusListener { _, granted -> onControlChange(granted) }
     }
 
     override fun apply(gainDb: Float) {
         effect.setInputGainAllChannelsTo(engineDb(gainDb))
-        effect.setLimiterAllChannelsTo(
-            DynamicsProcessing.Limiter(
-                /* inUse */ true, /* enabled */ gainDb > 0f, /* linkGroup */ 0,
-                /* attackTime ms */ 1f, /* releaseTime ms */ 60f, /* ratio */ 10f,
-                /* threshold dB */ -1f, /* postGain dB */ 0f,
-            )
-        )
+        effect.setLimiterAllChannelsTo(limiter(gainDb))
     }
 
     override fun readGain(): Float? = runCatching { effect.getInputGainByChannelIndex(0) }.getOrNull()
@@ -84,7 +88,11 @@ class DynamicsGain(session: Int, onControlChange: (Boolean) -> Unit) : GainEffec
     }
 
     companion object {
-        /** High priority so we keep control of the effect if an equalizer app attaches too. */
+        /**
+         * Top priority, so an equalizer app's effect of the same kind on the session can't take
+         * over the shared engine, unless it asks for top priority too and attaches later: of equal
+         * priorities the newest wins (EffectBase::addHandle). AppVolumes then takes it back once.
+         */
         private const val PRIORITY = Int.MAX_VALUE
 
         /** What 0% is sent to the engine as: far enough down that nothing is left to hear. */
@@ -93,6 +101,13 @@ class DynamicsGain(session: Int, onControlChange: (Boolean) -> Unit) : GainEffec
         /** The gain the engine is given for a saved level. */
         fun engineDb(gainDb: Float): Float = if (gainDb <= AppVolumes.MIN_DB) SILENT_DB else gainDb
 
-        val FACTORY = GainEffectFactory { session, onControlChange -> DynamicsGain(session, onControlChange) }
+        /** The limiter only works while boosting, so a boost can't clip. */
+        private fun limiter(gainDb: Float) = DynamicsProcessing.Limiter(
+            /* inUse */ true, /* enabled */ gainDb > 0f, /* linkGroup */ 0,
+            /* attackTime ms */ 1f, /* releaseTime ms */ 60f, /* ratio */ 10f,
+            /* threshold dB */ -1f, /* postGain dB */ 0f,
+        )
+
+        val FACTORY = GainEffectFactory { session, gainDb, onControlChange -> DynamicsGain(session, gainDb, onControlChange) }
     }
 }

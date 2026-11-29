@@ -3,35 +3,54 @@ package io.github.channelramble.multiappaudio.core
 /**
  * The apps the App volume controls list: the ones playing right now. An app that stops stays
  * listed for a few seconds (as paused or stopped), so a buffering pause or a track change doesn't
- * make its row flicker. Fed from the same player list that per-app volume uses.
+ * make its row flicker. Fed from the same player list that per-app volume uses, with the same idea
+ * of what an app's own audio is ([AppAudio]).
  */
 class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val ownPackage: String) {
 
     enum class State { PLAYING, PAUSED, STOPPED }
 
-    /** [blocked]: its audio currently refuses the volume effect (see AppVolumes). */
-    data class App(val pkg: String, val state: State, val blocked: Boolean = false)
+    /**
+     * [blocked]: its level isn't reaching its audio right now, for the reason in [blockReason]
+     * (see [AppVolumes.blockReasons]).
+     * [muted]: Android silences it (the Mute apps command, or Do Not Disturb), so nothing it plays
+     * is heard whatever its level. Known where the dump reports it: `dumpsys audio`, Android 14-16.
+     */
+    data class App(
+        val pkg: String,
+        val state: State,
+        val blocked: Boolean = false,
+        val muted: Boolean = false,
+        val blockReason: AppVolumes.Block? = null,
+    )
 
     private var playing: Set<String> = emptySet()
     private var paused: Set<String> = emptySet()
+    private var muted: Set<String> = emptySet()
     private val stoppedAt = HashMap<String, Long>() // package -> elapsedRealtime it stopped playing
 
     fun update(players: List<AudioDump.Player>, now: Long) {
         val nowPlaying = HashSet<String>()
         val nowPaused = HashSet<String>()
+        val silenced = HashSet<String>() // apps with a listed player that Android mutes...
+        val heard = HashSet<String>() // ...and with one it doesn't
+        val owners = HashMap<Int, String?>() // uid -> package, looked up once per update
         for (p in players) {
-            if (p.uid < FIRST_APP_UID || p.usage !in APP_USAGES) continue
-            val pkg = packagesForUid(p.uid).firstOrNull() ?: continue
-            if (pkg == ownPackage) continue
+            if (!AppAudio.isAppUid(p.uid) || !AppAudio.isAppUsage(p.usage)) continue
+            val pkg = if (p.uid in owners) owners[p.uid] else packagesForUid(p.uid).firstOrNull().also { owners[p.uid] = it }
+            if (pkg == null || pkg == ownPackage) continue
             when (p.state) {
                 "started" -> nowPlaying += pkg
                 "paused" -> nowPaused += pkg
+                else -> continue
             }
+            if (AppAudio.isMutedByAppOps(p.muted)) silenced += pkg else heard += pkg
         }
         for (pkg in playing - nowPlaying) stoppedAt[pkg] = now
         stoppedAt.keys.removeAll(nowPlaying)
         playing = nowPlaying
         paused = nowPaused
+        muted = silenced - heard
     }
 
     /** Playing apps plus ones that stopped moments ago, alphabetical so rows don't jump around. */
@@ -43,7 +62,7 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
                 in paused -> State.PAUSED
                 else -> State.STOPPED
             }
-            App(pkg, state)
+            App(pkg, state, muted = pkg in muted)
         }.sortedBy { label(it.pkg).lowercase() }
     }
 
@@ -54,13 +73,6 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
     fun nextExpiry(): Long? = stoppedAt.values.minOrNull()?.plus(LINGER_MS)
 
     companion object {
-        private const val FIRST_APP_UID = 10_000
         private const val LINGER_MS = 5_000L
-
-        /** App audio worth a volume control; UI sounds, notifications, alarms and calls are left out. */
-        private val APP_USAGES = setOf(
-            "USAGE_MEDIA", "USAGE_GAME", "USAGE_UNKNOWN",
-            "USAGE_ASSISTANCE_NAVIGATION_GUIDANCE", "USAGE_ASSISTANT",
-        )
     }
 }

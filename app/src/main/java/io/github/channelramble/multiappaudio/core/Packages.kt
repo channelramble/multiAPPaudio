@@ -17,6 +17,41 @@ fun PackageManager.packagesForUid(uid: Int): List<String> {
     return runCatching { getPackagesForUid(sameAppHere) }.getOrNull()?.toList().orEmpty()
 }
 
+/**
+ * [lookup] (normally [packagesForUid]) with a short memory, to share between everything that maps
+ * players to apps. Every scan, and every step of a slider drag, asks again about the same few uids,
+ * and each answer is one or two calls into PackageManager. An answer is kept for [ttlMs] (a uid that
+ * resolves to nothing only briefly); call [clear] when a package is added, removed or replaced.
+ * [clock] is elapsedRealtime. Safe from any thread.
+ */
+class UidPackages(
+    private val lookup: (Int) -> List<String>,
+    private val clock: () -> Long,
+    private val ttlMs: Long = TTL_MS,
+) {
+    private class Answer(val packages: List<String>, val at: Long)
+
+    private val answers = HashMap<Int, Answer>()
+
+    @Synchronized
+    fun get(uid: Int): List<String> {
+        val now = clock()
+        val known = answers[uid]
+        if (known != null && now - known.at < (if (known.packages.isEmpty()) EMPTY_TTL_MS else ttlMs)) return known.packages
+        if (answers.size >= MAX_ENTRIES) answers.clear()
+        return lookup(uid).also { answers[uid] = Answer(it, now) }
+    }
+
+    @Synchronized
+    fun clear() = answers.clear()
+
+    companion object {
+        const val TTL_MS = 5 * 60_000L
+        const val EMPTY_TTL_MS = 10_000L
+        private const val MAX_ENTRIES = 512
+    }
+}
+
 /** App names, cached: the quick controls refresh often and PackageManager lookups aren't free. */
 class AppLabels(private val packageManager: PackageManager) {
     private val cache = HashMap<String, String>()
