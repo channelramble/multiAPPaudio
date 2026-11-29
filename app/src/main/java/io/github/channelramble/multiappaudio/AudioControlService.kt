@@ -706,12 +706,13 @@ class AudioControlService : Service() {
 
     /**
      * From the same dump as [whoHoldsFocus]: whether Android Auto's latest request took focus from
-     * an app (the car picking another source) or from nobody (an app had let go); null if unknown.
+     * an app (the car picking another source) or from nobody (an app had let go); null if unknown,
+     * as before Android 16, whose log has no losses (FocusProxy.carTookFocus).
      */
     private fun androidAutoTookFocus(now: Long): Boolean? {
         val dump = lastDump ?: return null
         if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
-        return FocusProxy.androidAutoTookFocus(dump.focusEvents)
+        return FocusProxy.carTookFocus(dump.focusEvents, Build.VERSION.SDK_INT)
     }
 
     /**

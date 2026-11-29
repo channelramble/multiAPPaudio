@@ -72,11 +72,12 @@ class FocusProxyTest {
         others: Boolean = false,
         projecting: Boolean = true,
         carTookFocus: Boolean? = null,
+        inCall: Boolean = false,
     ): Long? {
         after(SCAN_MS)
         return update(
             passThrough = passThrough, others = others, projecting = projecting, holder = holder,
-            focusAt = now - SCAN_MS / 2, carTookFocus = carTookFocus,
+            focusAt = now - SCAN_MS / 2, carTookFocus = carTookFocus, inCall = inCall,
         )
     }
 
@@ -361,16 +362,19 @@ class FocusProxyTest {
         assertEquals("holding focus so the car plays the pass-through app", proxy.describe())
     }
 
-    /** A notification sound over Android Auto's focus, then a navigation prompt, each ending and settling. */
-    private fun soundsComeAndGo() {
-        scan(ANDROID_AUTO, others = true) // systemui's request on top, for about 3 s
+    /**
+     * A notification sound over Android Auto's focus, then a navigation prompt, each ending and
+     * settling; each look reads [carTookFocus] from the log.
+     */
+    private fun soundsComeAndGo(carTookFocus: Boolean? = null) {
+        scan(ANDROID_AUTO, others = true, carTookFocus = carTookFocus) // systemui's request on top, for about 3 s
         after(3_000)
-        scan(ANDROID_AUTO)
+        scan(ANDROID_AUTO, carTookFocus = carTookFocus)
         after(SETTLE_MS * 2)
         update()
-        scan(ANDROID_AUTO, others = true) // Maps speaking
+        scan(ANDROID_AUTO, others = true, carTookFocus = carTookFocus) // Maps speaking
         after(5_000)
-        scan(ANDROID_AUTO)
+        scan(ANDROID_AUTO, carTookFocus = carTookFocus)
         after(SETTLE_MS * 2)
         update()
     }
@@ -497,6 +501,104 @@ class FocusProxyTest {
         soundsComeAndGo()
         assertEquals(0, gate.requests)
         assertEquals("left the car's choice alone", proxy.describe())
+    }
+
+    /**
+     * The focus stack and event log of a dump as Android 15 prints them: its FocusRequester logs
+     * no losses, and its abandons name no package, so the log has Android Auto's requests alone.
+     */
+    private fun android15Dump(top: String, vararg log: String) = AudioDump.parse(
+        "Audio Focus stack entries (last is top of stack):\n" +
+            "  source:android.os.BinderProxy -- pack: $top -- client: android.media.AudioManager -- gain: GAIN -- " +
+            "flags: DELAY_OK -- loss: none -- notified: false -- limbofalse -- uid: 10221 -- attr: AudioAttributes: " +
+            "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH flags=0x800 tags= bundle=null -- sdk:37\n\n\n" +
+            "No external focus policy\n\n" +
+            "Events log: focus commands as seen by MediaFocusControl\n" + log.joinToString("\n") + "\n\nother section\n",
+        AudioDump.AUDIO_SERVICE,
+    )
+
+    @Test
+    fun pickingTheRadioSticksOnAndroid15WhoseLogHasNoLosses() {
+        // YouTube plays alone in the car and the driver picks FM: Android Auto's request ("upon
+        // loss from HU") takes the helper's focus. Then a notification sound comes and goes.
+        val dump = android15Dump(
+            ProblemReport.ANDROID_AUTO,
+            "11-29 10:00:00:000 requestAudioFocus() from uid/pid 10500/2000 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@1c2d3e4 callingPack=io.github.channelramble.multiappaudio req=1 flags=0x2 sdk=36",
+            "11-29 10:05:00:000 requestAudioFocus() from uid/pid 10221/13760 AA=USAGE_MEDIA/CONTENT_TYPE_SPEECH clientId=android.media.AudioManager@e1795ca callingPack=com.google.android.projection.gearhead req=1 flags=0x1 sdk=37",
+            "11-29 10:05:30:000 requestAudioFocus() from uid/pid 10449/4930 AA=USAGE_NOTIFICATION/CONTENT_TYPE_SONIFICATION clientId=android.media.AudioManager@d4e6150 callingPack=com.android.systemui req=3 flags=0x0 sdk=35",
+            "11-29 10:05:33:000 abandonAudioFocus() from uid/pid 10449/4930 clientId=android.media.AudioManager@d4e6150",
+        )
+        assertEquals("read as on Android 16, it says an app let go", false, FocusProxy.carTookFocus(dump.focusEvents, sdk = 36))
+        assertNull("so before Android 16 it can't tell", FocusProxy.carTookFocus(dump.focusEvents, sdk = 35))
+        assertNull(FocusProxy.carTookFocus(dump.focusEvents, sdk = 31))
+
+        // Every later look gives the same answer: a sound's request and abandon don't change it.
+        val tookFocus = FocusProxy.carTookFocus(dump.focusEvents, sdk = 35)
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        scan(FocusProxy.holderOf(dump.focusStack), carTookFocus = tookFocus)
+        soundsComeAndGo(carTookFocus = tookFocus)
+        assertEquals("the stack alone says the car chose the radio", 1, gate.requests)
+        assertEquals("left the car's choice alone", proxy.describe())
+    }
+
+    @Test
+    fun theHelpersOwnPlayAfterACallLeavesTheRadioAlone() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // the driver picks FM
+        scan(ANDROID_AUTO, carTookFocus = true)
+        // YouTube plays on unheard (nothing pauses a pass-through app) until a call: then the
+        // helper pauses it, and plays it again as the call ends (PassThroughPauses).
+        after(5 * 60_000L)
+        update(others = true, inCall = true)
+        after(300)
+        scan(ANDROID_AUTO, passThrough = false, others = true, inCall = true)
+        after(15_000)
+        scan(ANDROID_AUTO, passThrough = false, others = true, inCall = true)
+        update(passThrough = false) // the call ended
+        after(PassThroughPauses.RESUME_DELAY_MS + 500) // the play shows a moment after it's sent
+        update()
+        after(SETTLE_MS * 2)
+        scan(ANDROID_AUTO)
+        assertEquals("the car stays on the radio", 1, gate.requests)
+        assertEquals("left the car's choice alone", proxy.describe())
+        // Pressing play after a real pause still takes the car back.
+        after(60_000)
+        update(passThrough = false)
+        after(START_GAP_MS + 1_000)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun theDriversOwnPlayRightAfterACallStillTakesTheCarFromTheRadio() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // FM
+        scan(ANDROID_AUTO, carTookFocus = true)
+        update(passThrough = false) // paused by the driver, before any call
+        after(60_000)
+        update(passThrough = false, others = true, inCall = true)
+        after(15_000)
+        update(passThrough = false) // the call ended
+        after(2_000)
+        update() // the driver presses play
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun thePlayAfterACallStillTakesTheCarWhenThePassThroughAppHadIt() {
+        holdingWellAfterConnecting()
+        update(others = true, inCall = true)
+        after(300)
+        update(passThrough = false, others = true, inCall = true) // paused for the call
+        after(HOLD_AFTER_STOP_MS + 1_000)
+        update(passThrough = false, others = true, inCall = true)
+        assertEquals("given back during the call", 1, gate.abandons)
+        update(passThrough = false) // the call ended
+        after(PassThroughPauses.RESUME_DELAY_MS + 500)
+        update() // played again
+        assertEquals("the car plays YouTube again", 2, gate.requests)
+        assertTrue(proxy.holding)
     }
 
     @Test
