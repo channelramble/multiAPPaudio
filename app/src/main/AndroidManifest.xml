@@ -34,8 +34,12 @@
         <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
+    <!-- Backups and moving to a new phone keep the settings but leave out the automatic problem
+         reports, which hold full system dumps and stay on this phone. -->
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -95,6 +99,12 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+            <!-- No notification types at all: Android 12+ then sends the listener none of the
+                 phone's notifications. Media session access depends on the approval alone
+                 (MediaSessionService asks only whether the listener is allowed). -->
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="0" />
         </service>
 
         <receiver

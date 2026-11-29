@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same for backup paths that still read the older rules (see data_extraction_rules.xml):
+     everything except the automatic problem reports. -->
+<full-backup-content>
+    <exclude domain="external" path="reports/" />
+</full-backup-content>
