@@ -228,9 +228,9 @@ class MainActivity : Activity() {
                 multiVolumeStatus = statusLine().also { addView(it) }
                 addView(
                     summary(
-                        "Multi-volume is Motorola's own per-app volume. The two can't see each other, " +
-                            "so with both on an app's volume is the two multiplied. Turn it off and " +
-                            "set app volumes here."
+                        "Multi-volume is Motorola's own per-app volume, and the two clash: with both " +
+                            "on, apps can go silent, over Bluetooth and in the car too. Turn it off " +
+                            "and set app volumes here."
                     )
                 )
                 addView(flatButton("Open Multi-volume settings") { MultiVolume.openSettings(this@MainActivity) })

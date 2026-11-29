@@ -341,10 +341,10 @@ the app keeps playing silently.
     on the session), so with both set an app's volume is the product and neither UI shows the
     other's part. Hence the advice to turn Multi-volume off. Leaving app volumes to Multi-volume
     instead was tried and dropped: only what it does can be read, not its switch or its levels.
-  * **[open]** On the razr fold 2026, every app was silent over Bluetooth and Android Auto during
-    one afternoon while the speaker worked. No app volume was set in this app then, and the logs
-    from that time had been overwritten before they were read. Multi-volume's per-output levels
-    are one candidate; nothing confirms it.
+  * **[reported]** On the razr fold 2026, with Multi-volume on, apps were silent over Bluetooth,
+    over Android Auto and with the phone's own volume. **[open]** How: no app volume was set in
+    this app at the time, and the logs from then had been overwritten before they were read. Its
+    per-output levels (`device_type`) and its Auto mute are the candidates.
 * Limitations:
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
     boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the

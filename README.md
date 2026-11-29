@@ -57,9 +57,9 @@ any command that didn't stick, ready to copy.
 
 **Motorola phones:** turn off Motorola's own **Multi-volume** first (in Settings, search for
 "Multi-volume"). It also sets a volume per app, and this app can't control it or read its
-settings, so the two clash: with both on, an app's volume is the two multiplied and neither
-screen shows the other's part. Leave out the `multi_audio_focus_enabled` line too; it does nothing
-on a Motorola ([why](#things-to-know)).
+settings, so the two clash: with both on, apps can go silent, over Bluetooth and in the car as
+well as on the phone. Leave out the `multi_audio_focus_enabled` line too; it does nothing on a
+Motorola ([why](#things-to-know)).
 
 **Windows:** in PowerShell, type `curl.exe` instead of `curl`. Or download
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
@@ -127,10 +127,11 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 * **Motorola phones: turn off Multi-volume.** Motorola ships its own per-app volume, called
   Multi-volume (in Settings, search for it). It works inside the audio system, underneath this
   app, and Motorola keeps it closed: another app can't change it or read its settings. With both
-  on, an app's volume is the two multiplied and neither screen shows the other's part. Turn
-  Multi-volume off and set app volumes here. The app can see when Multi-volume has been setting
-  levels and for which apps, and warns you with a shortcut to its settings, but it can't see the
-  switch itself.
+  on, apps can go silent (it happened over Bluetooth, over Android Auto and with the phone's
+  own volume), an app's level is the two multiplied, and neither screen shows the other's part.
+  Turn Multi-volume off and set app volumes here. The app can see when Multi-volume has been
+  setting levels and for which apps, and warns you with a shortcut to its settings, but it can't
+  see the switch itself or turn it off for you.
 * **Motorola phones don't use multi-app audio mode.** Motorola's software only applies it while
   Smart Connect shows a desktop on another screen, so on the phone itself the setting does
   nothing; the app says so and hides the command. Per-app volume works, and pass-through apps
