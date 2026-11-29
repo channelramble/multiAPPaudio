@@ -247,6 +247,66 @@ class AppVolumesTest {
     }
 
     @Test
+    fun betweenScansAResetEngineIsSetAgainWithoutAPlayerList() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101)), now = 0)
+        val effect = effectOn(101)
+        effect.engineGain = 0f // rebuilt under a playing app, with no event to say so
+        effect.enabled = false
+        assertFalse(volumes.verifyAll(now = AppVolumes.CHECK_MS - 1))
+        assertEquals("not due yet", 0f, effect.engineGain)
+        assertFalse("nothing lost", volumes.verifyAll(now = AppVolumes.CHECK_MS))
+        assertEquals(-8f, effect.engineGain)
+        assertTrue(effect.enabled)
+        assertEquals(1, created.size)
+    }
+
+    @Test
+    fun betweenScansALostEffectAsksForAScan() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        val players = listOf(player(YOUTUBE_UID, 101))
+        volumes.sync(players, now = 0)
+        effectOn(101).dead = true // the audio server restarted
+        assertTrue(volumes.verifyAll(now = 1_000))
+        assertEquals(0, volumes.attachedCount())
+        // The scan that asks for puts a new one on.
+        volumes.sync(players, now = 1_100)
+        assertEquals(-8f, effectOn(101).engineGain)
+        assertEquals(2, created.size)
+    }
+
+    @Test
+    fun betweenScansOnlyEffectsInUseAtTheirLevelAreChecked() {
+        volumes.targets = mapOf(YOUTUBE to -8f, SPOTIFY to -3f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101), player(SPOTIFY_UID, 201)), now = 0)
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 1_000) // YouTube's is kept for its next player
+        effectOn(101).engineGain = 0f
+        effectOn(201).engineGain = 0f
+        volumes.targets = mapOf(YOUTUBE to -8f, SPOTIFY to 0f) // Spotify back to 100%, not synced yet
+        assertFalse(volumes.verifyAll(now = AppVolumes.CHECK_MS * 2))
+        assertEquals("a kept effect waits for its player", 0f, effectOn(101).engineGain)
+        assertEquals("not set again at the old level", 0f, effectOn(201).engineGain)
+        assertFalse("its release is the next sync's", effectOn(201).released)
+        assertEquals(2, volumes.attachedCount())
+    }
+
+    @Test
+    fun betweenScansControlIsTakenBackOnceToo() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        val players = listOf(player(YOUTUBE_UID, 101))
+        volumes.sync(players, now = 0)
+        effectOn(101).control = false // an equalizer app of equal priority attached after us
+        assertFalse(volumes.verifyAll(now = 1_000))
+        assertEquals(2, created.size)
+        assertEquals(-8f, effectOn(101).engineGain)
+        effectOn(101).control = false // and again: reported, not fought over
+        assertFalse(volumes.verifyAll(now = 2_000))
+        volumes.sync(players, now = 3_000)
+        assertEquals(2, created.size)
+        assertEquals(mapOf(YOUTUBE to AppVolumes.Block.TAKEN_OVER), volumes.blockReasons())
+    }
+
+    @Test
     fun replacesADeadEffectInTheSameSync() {
         volumes.targets = mapOf(YOUTUBE to -8f)
         volumes.sync(listOf(player(YOUTUBE_UID, 101)), now = 0)

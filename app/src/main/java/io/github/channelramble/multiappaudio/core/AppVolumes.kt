@@ -33,7 +33,8 @@ import kotlin.math.roundToInt
  *   be kept meant hours of music decoded on the CPU.
  * * **Effects are checked, not trusted.** The engine can be rebuilt under us (a route change moves
  *   the session to another output; the audio server restarts), which resets or kills the effect.
- *   Each sync repairs what it finds: a reset gain is set again, a dead effect is replaced.
+ *   Each sync repairs what it finds: a reset gain is set again, a dead effect is replaced. Between
+ *   syncs, [verifyAll] runs the same checks without a player list.
  *
  * The effects belong to this process, but if it dies without releasing them (Force stop, a crash,
  * an update) Android keeps each one pinned to the other app's session, still at its last gain, until
@@ -168,6 +169,25 @@ class AppVolumes(
         refusedGone.values.forEach { times -> times.removeAll { now - it >= REFUSAL_WINDOW_MS } }
         refusedGone.values.removeAll { it.isEmpty() }
         quiet.flush(now)
+    }
+
+    /**
+     * Between scans: checks each effect on a session that had a player at the last [sync], as a
+     * sync does once [CHECK_MS] has passed since its last check, without a new player list. A
+     * scan may be far off during steady playback, and a reset engine plays its app at 100% until
+     * the next check. What only a player list can tell (a level back at 100%, a call on the
+     * session, an effect unused for a while) is left to [sync]. [now] is elapsedRealtime. Returns
+     * true when an effect was lost, so a scan should put a new one on.
+     */
+    fun verifyAll(now: Long): Boolean {
+        var lost = false
+        for ((session, a) in attached.entries.toList()) {
+            val gain = targets[a.pkg] ?: 0f
+            if (gain == 0f || !a.live) continue
+            maintain(session, a, gain, now, verify = false)
+            if (session !in attached) lost = true
+        }
+        return lost
     }
 
     /**

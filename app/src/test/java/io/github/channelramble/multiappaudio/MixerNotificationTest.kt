@@ -4,6 +4,7 @@ import io.github.channelramble.multiappaudio.core.ActiveApps.App
 import io.github.channelramble.multiappaudio.core.ActiveApps.State.PAUSED
 import io.github.channelramble.multiappaudio.core.ActiveApps.State.PLAYING
 import io.github.channelramble.multiappaudio.core.ActiveApps.State.STOPPED
+import io.github.channelramble.multiappaudio.core.AppVolumes
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -35,8 +36,38 @@ class MixerNotificationTest {
     @Test
     fun theSummarySaysHowManyMoreThereAre() {
         val shown = listOf(App("maps", PLAYING), App("youtube", PLAYING))
-        assertEquals("maps 100% · youtube 40% · +2 more", MixerNotification.summary(shown, 2) { "$it ${if (it == "maps") 100 else 40}%" })
-        assertEquals("maps 100% · youtube 40%", MixerNotification.summary(shown, 0) { "$it ${if (it == "maps") 100 else 40}%" })
+        val text = { app: App -> MixerNotification.summaryText(app, app.pkg, if (app.pkg == "maps") 100 else 40) }
+        assertEquals("maps 100% · youtube 40% · +2 more", MixerNotification.summary(shown, 2, text))
+        assertEquals("maps 100% · youtube 40%", MixerNotification.summary(shown, 0, text))
+    }
+
+    @Test
+    fun anAppAndroidMutesSaysSoWhateverItsLevelOrState() {
+        // The Mute apps command: its level would read 40% and nothing of it would be heard.
+        assertEquals("YouTube · Muted by Android", MixerNotification.rowName(App("yt", PLAYING, muted = true), "YouTube"))
+        assertEquals("YouTube · Muted by Android", MixerNotification.rowName(App("yt", PAUSED, muted = true), "YouTube"))
+        assertEquals(
+            "YouTube · Muted by Android",
+            MixerNotification.rowName(App("yt", PLAYING, blocked = true, muted = true), "YouTube"),
+        )
+        assertEquals("YouTube Muted by Android", MixerNotification.summaryText(App("yt", PLAYING, muted = true), "YouTube", 40))
+    }
+
+    @Test
+    fun anAppTheLevelCantReachSaysSo() {
+        val blocked = App("game", PLAYING, blocked = true, blockReason = AppVolumes.Block.REFUSED)
+        assertEquals("Asphalt · Can't adjust", MixerNotification.rowName(blocked, "Asphalt"))
+        assertEquals("Asphalt · Can't adjust", MixerNotification.rowName(blocked.copy(state = STOPPED), "Asphalt"))
+        assertEquals("Asphalt Can't adjust", MixerNotification.summaryText(blocked, "Asphalt", 40))
+    }
+
+    @Test
+    fun otherwiseARowSaysWhetherItPlaysAndTheSummaryGivesTheLevel() {
+        assertEquals("YouTube", MixerNotification.rowName(App("yt", PLAYING), "YouTube"))
+        assertEquals("YouTube · Paused", MixerNotification.rowName(App("yt", PAUSED), "YouTube"))
+        assertEquals("YouTube · Stopped", MixerNotification.rowName(App("yt", STOPPED), "YouTube"))
+        assertEquals("YouTube 40%", MixerNotification.summaryText(App("yt", PLAYING), "YouTube", 40))
+        assertEquals("its own level at 0%", "YouTube Muted", MixerNotification.summaryText(App("yt", PAUSED), "YouTube", 0))
     }
 
     @Test
