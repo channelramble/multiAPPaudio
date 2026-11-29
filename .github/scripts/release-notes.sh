@@ -18,7 +18,9 @@ if [ "$test_build" = true ]; then
 else
   source_notes="$(sed '/<!-- Test builds only/,/<!-- End of the test-build part. -->/d' .github/release-notes.md)"
 fi
-notes="$(sed "s|{{TAG}}|$tag|g" <<< "$source_notes")"
+# Bash's own replacement: CI's ShellCheck fails sed on a here-string (SC2001). The replacement is
+# unquoted because macOS's bash 3.2 would keep the quotes; a tag has no & for bash 5.2 to expand.
+notes="${source_notes//"{{TAG}}"/$tag}"
 if grep -q '{{' <<< "$notes"; then
   echo "::error::A placeholder is left in .github/release-notes.md: $(grep -m1 '{{' <<< "$notes")" >&2
   exit 1

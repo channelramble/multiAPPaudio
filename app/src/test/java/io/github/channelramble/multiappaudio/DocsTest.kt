@@ -12,9 +12,10 @@ import java.io.File
 import java.time.LocalDateTime
 
 /**
- * The README and the release notes state facts about the app: its commands, how long an effect is
- * kept, how many reports are kept. Each test ties one of them to the code, so changing either side
- * alone fails here instead of leaving the docs wrong.
+ * The README, the release notes and the other docs state facts about the app: its commands, how
+ * long an effect is kept, how many reports are kept. Each test ties one of them to the code (or to
+ * what Android and GitHub accept), so changing either side alone fails here instead of leaving the
+ * docs wrong.
  */
 class DocsTest {
 
@@ -28,9 +29,15 @@ class DocsTest {
     private val readme = File(root, "README.md").readText()
     private val notes = File(root, ".github/release-notes.md").readText()
 
-    /** The `adb shell` lines of the first ```sh block: the install and setup block in both files. */
-    private fun setupLines(doc: String): List<String> =
-        doc.substringAfter("```sh\n").substringBefore("```").lines().map { it.trim() }.filter { it.startsWith("adb shell ") }
+    /** The first ```sh block: the install and setup block in both files. */
+    private fun setupBlock(doc: String): List<String> =
+        doc.substringAfter("```sh\n").substringBefore("```").lines().map { it.trim() }
+
+    /** Its `adb shell` lines. */
+    private fun setupLines(doc: String): List<String> = setupBlock(doc).filter { it.startsWith("adb shell ") }
+
+    /** A file's text with every run of whitespace as one space, so rewrapping it can't fail a check. */
+    private fun flat(path: String) = File(root, path).readText().replace(Regex("""\s+"""), " ")
 
     private fun word(n: Int) = listOf("no", "one", "two", "three", "four", "five", "six", "seven", "eight")[n]
 
@@ -41,6 +48,57 @@ class DocsTest {
         for (line in listOf(Adb.passThrough(Config.YOUTUBE, true), Adb.MULTI_FOCUS_ON, Adb.REBOOT)) {
             assertTrue(line, line in setup)
         }
+    }
+
+    /** Android 12 has no POST_NOTIFICATIONS, so the block warns that its grant fails there. */
+    @Test
+    fun android12NoteIsRightAboveTheNotificationGrant() {
+        for (doc in listOf(readme, notes)) {
+            val block = setupBlock(doc)
+            val note = block.indexOf("# On Android 12 the next line prints an error: ignore it")
+            assertTrue("no Android 12 note", note >= 0)
+            assertTrue(block[note + 1], block[note + 1].endsWith(" android.permission.POST_NOTIFICATIONS"))
+        }
+    }
+
+    /**
+     * zsh, macOS's shell, doesn't take # as a comment in pasted commands unless interactivecomments
+     * is set: it runs "#" as a command, which fails harmlessly, but a quote in a note would swallow
+     * the commands after it, and a bracket, $ or glob can break the paste too.
+     */
+    @Test
+    fun setupNotesAreSafeToPaste() {
+        for (doc in listOf(readme, notes)) {
+            for (line in setupBlock(doc).filter { it.startsWith("#") }) {
+                assertFalse(line, line.any { it in "'\"`\$()[]{}<>|&;*?!\\" })
+            }
+        }
+    }
+
+    /**
+     * The check before raising targetSdk. Android 16's help calls it set-enable-hardening, but
+     * only set-hardening is a command: any other word prints nothing and exits 0, so the check
+     * would pass without testing anything.
+     */
+    @Test
+    fun hardeningCheckIsACommandAndroidHas() {
+        for (path in listOf("docs/RESEARCH.md", "app/build.gradle.kts")) {
+            val text = flat(path)
+            assertTrue(path, "cmd audio set-hardening 1" in text)
+            assertFalse(path, "cmd audio set-enable-hardening" in text)
+        }
+    }
+
+    /**
+     * A full release can follow a pre-release of the same tag (signed with a one-off key, or made
+     * on GitHub's page). gh release edit sends only the flags it's given, and GitHub won't make a
+     * pre-release the latest, so a full release has to clear the flag itself.
+     */
+    @Test
+    fun aFullReleaseClearsThePreReleaseFlag() {
+        val workflow = File(root, ".github/workflows/release.yml").readText()
+        val full = workflow.lines().map { it.trim() }.single { it.startsWith("kind=(--latest") }
+        assertTrue(full, "--prerelease=false" in full)
     }
 
     @Test

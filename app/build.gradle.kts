@@ -6,7 +6,8 @@ plugins {
 }
 
 // Release signing comes from the environment (set by .github/workflows/release.yml). Without it,
-// local release builds are simply left unsigned.
+// local release builds are simply left unsigned. A relative MMA_KEYSTORE is taken from the
+// repository root, where ./gradlew is run, not from app/.
 val releaseKeystore: String? = System.getenv("MMA_KEYSTORE")
 
 // The version being worked on. A release takes its version from its tag instead
@@ -46,8 +47,9 @@ android {
         // Not 37 yet. From 37, Android 17's audio hardening refuses the car helper's focus
         // requests while the helper runs from a background start (after a restart or an update),
         // until the app is opened (HardeningEnforcer in android17-release: isPreCinnamonBun; see
-        // docs/RESEARCH.md 4.1). Try `adb shell cmd audio set-enable-hardening enable` before
-        // raising it.
+        // docs/RESEARCH.md 4.1). Before raising it, try the helper under
+        // `adb shell cmd audio set-hardening 1`, which must print a "calling AudioManager" line
+        // (Android 16's help says set-enable-hardening, which does nothing).
         targetSdk = 36
         versionName = tagVersion ?: ("$baseVersion-dev" + (System.getenv("GITHUB_SHA")?.take(7)?.let { "+$it" } ?: ""))
         versionCode = versionCodeOf(tagVersion ?: "$baseVersion-dev")
@@ -56,7 +58,7 @@ android {
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
-                storeFile = file(releaseKeystore)
+                storeFile = rootProject.file(releaseKeystore)
                 storePassword = System.getenv("MMA_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("MMA_KEY_ALIAS")
                 keyPassword = System.getenv("MMA_KEY_PASSWORD")
@@ -112,10 +114,16 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-// DocsTest checks the README and the release notes against the code: a change to them alone must
-// re-run it, not count as up to date.
+// DocsTest checks the README, the release notes and the files below against the code: a change to
+// them alone must re-run it, not count as up to date.
 tasks.withType<Test>().configureEach {
-    inputs.files(rootProject.file("README.md"), rootProject.file(".github/release-notes.md"))
+    inputs.files(
+        rootProject.file("README.md"),
+        rootProject.file(".github/release-notes.md"),
+        rootProject.file("docs/RESEARCH.md"),
+        rootProject.file(".github/workflows/release.yml"),
+        rootProject.file("app/build.gradle.kts"),
+    )
         .withPropertyName("docs")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }

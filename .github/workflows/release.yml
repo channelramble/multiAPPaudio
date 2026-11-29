@@ -22,7 +22,8 @@ name: Release
 # certificate must match .github/signing-cert.sha256, so a wrong or rotated key fails the job
 # instead of shipping an APK that can't update existing installs.
 # If the secrets are missing the job fails, unless a manual run explicitly allows a one-off key;
-# such a build is always published as a pre-release, never as the latest release.
+# such a build is always published as a pre-release, never as the latest release. Releasing the
+# same full tag again once the secrets are back replaces it and makes it the latest release.
 #
 # TODO(network): pin actions/checkout, actions/setup-java and gradle/actions/setup-gradle to full
 # commit SHAs, with the version in a comment (uses: actions/checkout@<40-char sha> # v4.x.y), and
@@ -151,7 +152,10 @@ jobs:
         run: |
           # A test build, or one signed with a throwaway key, is a pre-release, so
           # releases/latest/download/MultiAppAudio.apk keeps serving the last full release.
-          kind=(--latest)
+          # A full release clears the flag itself: the tag may already be out as a pre-release
+          # (a one-off build, or one made by hand on GitHub), gh release edit only sends the flags
+          # it's given, and GitHub won't make a pre-release the latest.
+          kind=(--latest --prerelease=false)
           if [ "$PRERELEASE" = true ] || [ "$SIGNING" = one-off ]; then kind=(--prerelease --latest=false); fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             # "Check the tag" made sure the tag points at the commit this run built.

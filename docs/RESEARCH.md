@@ -349,10 +349,10 @@ opening the app once gives the running helper the capability until it stops. Wit
 request is one that "full" hardening refuses:
 
 * Android 16 (android16-release) refuses it only with full hardening on, which there is a
-  debugging switch (`mShouldEnableAllHardening`, turned on by `adb shell cmd audio
-  set-enable-hardening enable`). Otherwise the request goes through, and AudioService logs
-  `AudioHardening focus request for req 1 would be ignored for io.github.channelramble.multiappaudio
-  ... level: full` (seen twice in the razr's `dumpsys audio`, 2026-11-29).
+  debugging switch (`mShouldEnableAllHardening`, turned on by `cmd audio set-hardening 1`, below).
+  Otherwise the request goes through, and AudioService logs `AudioHardening focus request for req
+  1 would be ignored for io.github.channelramble.multiappaudio ... level: full` (seen twice in the
+  razr's `dumpsys audio`, 2026-11-29).
 * Android 17 (android17-release) refuses it for an app that targets API 37 or newer
   (`isPreCinnamonBun`), isn't privileged and doesn't hold `BLUETOOTH_CONNECT`, while its
   `hardening_strict` flag is on. This app targets 36, so there too it is only logged.
@@ -362,8 +362,21 @@ car again. The helper then checks `OP_CONTROL_AUDIO` for itself, says once in it
 (open the app, then pause and play), shows the refusal in what the screen reads
 (`Snapshot.proxyRefused`) and saves a car report. The focus helper doesn't retry on its own; it
 asks again at its next fresh reason. Keep `targetSdk` at 36 until the helper can also ask from a
-context that has the capability (an activity, or a tap on its notification), and try
-`cmd audio set-enable-hardening enable` before raising it.
+context that has the capability (an activity, or a tap on its notification). Before raising it,
+try the car helper under full hardening: restart the phone or install the build over the last
+one, don't open the app, run `adb shell cmd audio set-hardening 1`, then play a pass-through app
+in the car.
+
+* That command turns full hardening on, on Android 16 and 17. It must answer
+  `calling AudioManager.setEnableHardening(true)` (16) or
+  `calling AudioManager.setHardeningOverride(HARDENING_ENABLE)` (17); on 16 the log line above
+  then says `ignored` instead of `would be ignored`.
+* `set-hardening 0` undoes it on 16, as does a restart. On 17 use `clear-hardening`:
+  `set-hardening 0` there turns hardening off altogether.
+* **[source]** Not `set-enable-hardening`, though Android 16's own help (`cmd audio` with nothing
+  after it) calls it that: `AudioManagerShellCommand#onCommand` only knows `set-hardening` (and
+  `clear-hardening` from 17). Any other subcommand falls through its switch and returns 0 without
+  printing anything, so a check with it passes without testing anything.
 
 **Reports.** The app's problem reports include the telling lines of Android Auto's log, and full
 reports its whole service dump. Dumping another app's service needs `PACKAGE_USAGE_STATS` besides
@@ -598,7 +611,7 @@ it's there:
 
 * **[source]** App-ops: `AppOpsManager#unsafeCheckOpRawNoThrow(op, uid, package)` needs no
   permission for another app's op (`AppOpsService#checkOperationImpl` only checks that the caller
-  can see the package) and returns the stored mode. One gap on Android 15+: `TAKE_AUDIO_FOCUS`
+  can see the package) and returns the stored mode. One gap on Android 16+: `TAKE_AUDIO_FOCUS`
   defaults to `foreground`, and for an app with no stored op the default is evaluated first, so
   an app that never asked for focus reads as `ignore` while it's in the background.
 
