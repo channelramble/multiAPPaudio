@@ -22,8 +22,10 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   run the line the card then shows.
 - **Reports.** **Diagnostics > Saved reports** opens, shares or deletes the automatic ones, and the
   car's are kept apart from Bluetooth ones. Reports take out addresses, device names, song and
-  video titles and dialed numbers, and Copy report fits in a GitHub issue. A full report now has
-  the Bluetooth app's own state too: each device, and the volume Android remembers for it.
+  video titles and dialed numbers, and Copy report fits in a GitHub issue. The ones rc8 and
+  earlier saved have nothing taken out, so they aren't listed; the helper deletes them after two
+  weeks. A full report now has the Bluetooth app's own state too: each device, and the volume
+  Android remembers for it.
 - **Less work in the background.** The helper reads the audio state far less often, and an idle
   app's volume effect goes after 3 minutes instead of 6 hours.
 - **Keep the App volume notification** switched off now shows a plain "Helper running for …"
