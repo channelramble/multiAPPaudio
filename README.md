@@ -84,7 +84,7 @@ the phone. The setup commands don't need to be run again.
 | `pm grant … android.permission.PACKAGE_USAGE_STATS` | Optional. Lets problem reports include Android Auto's own log of what it asked the car for. Android requires it, besides DUMP, to read another app's service state. |
 | `cmd notification allow_listener …` | Lets the app pause and resume media players, for the call and Android Auto helpers. It never reads your notifications. |
 | `cmd statusbar add-tile …` | Adds the **App volume** tile to Quick Settings. You can also add it from the app. |
-| `cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore` | The Android Auto fix for YouTube: it never takes audio focus, so it can't be paused or swapped out, and it plays alongside other apps. Skip it if you don't want that. |
+| `cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore` | The Android Auto fix for YouTube: it never takes audio focus, so it can't be paused or swapped out, and it plays alongside other apps. To skip it, leave the line out and untick YouTube under **Android Auto > Choose apps** in the app, which otherwise keeps asking for it. |
 | `settings put system multi_audio_focus_enabled 1` + a restart | Turns on Android's own multi-app audio mode, so media apps stop pausing each other. |
 
 Android stores each of these and re-applies it at every boot.
@@ -108,8 +108,8 @@ Android stores each of these and re-applies it at every boot.
   `YouTube 40% · Spotify 100%`.
 * Expand it for **-** and **+** on each app.
 * Tap it for sliders, with **-** and **+** beside each for fine steps; hold one for 2 seconds and it
-  keeps going by 1% every half second. Tap an app's speaker icon to mute it, or its percentage to
-  reset it to 100%.
+  keeps going by 1% every half second. Tap an app's speaker icon to mute it, and again to bring it
+  back to where it was. Tap its percentage to reset it to 100%.
 * The Quick Settings tile opens the same sliders.
 
 Only apps playing right now are listed. An app drops off a few seconds after it stops, and its
@@ -118,18 +118,25 @@ so the next track starts at your level instead of at full volume.
 
 **In the Multi-App Audio app:**
 
-* **App volume:** **Allow boost above 100%** (up to 200%), **Each - / + tap changes volume by**
-  (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the App volume notification**, and **Reset all
-  to 100%**.
+* **App volume:** where the volume panel opens (top or bottom), **Allow boost above 100%** (up to
+  200%), **Each - / + tap changes volume by** (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the
+  App volume notification**, and **Reset all to 100%**.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
 * **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
-  pass-through apps in the car on their own**, **Undo automatic source switches** and **Pause
-  pass-through apps during calls**.
+  pass-through apps in the car on their own**, **Undo automatic source switches**, **Pause
+  pass-through apps during calls** and **Pause pass-through apps when Android Auto disconnects**.
 * **Mute apps:** **Choose apps** to silence completely.
-* **Setup** and **Diagnostics:** what's granted, and **Copy report** if something doesn't work.
+* **Setup** and **Diagnostics:** what's granted, **Copy report** if something doesn't work, and the
+  reports the app saves by itself (**Saved reports**).
 
 Adding pass-through or muted apps is the one thing Android only allows over ADB. The app gives you
 a ready-to-copy command for each app you pick; run it once, like the setup.
+
+With **Keep the App volume notification** off, the notification shade has no app list and no - / +
+buttons; the tile and the app still open the sliders. The helper then runs only while app levels
+or the Android Auto and call helpers need it (with the default settings, the Android Auto helper
+always does), and its notification is a plain **Helper running for …** on its own **Background
+helper** channel. It still says when the phone's media volume is 0.
 
 ## Things to know
 
@@ -145,29 +152,77 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   Smart Connect shows a desktop on another screen, so on the phone itself the setting does
   nothing; the app says so and hides the command. Per-app volume works, and pass-through apps
   still play alongside everything else, which gets you the same result one app at a time.
-* **Some apps can't be adjusted.** Games with low-latency audio can't take the volume effect. If
-  an app shows **Can't adjust**, close and reopen it.
+* **An app's level is only for its media.** It changes the app's media, game, navigation and
+  assistant sound. Its calls, ringtones, alarms, notifications and accessibility sounds are left
+  alone, so turning a messaging app down can't silence its ringtone.
+* **Some apps can't be adjusted.** If an app shows **Can't adjust**, the panel says why when it can
+  tell. Low-latency audio, which many games use, can never take the volume effect, and up to
+  Android 16 neither can short sounds played through Android's SoundPool, which games use too.
+  Use the app's own volume setting for those. Otherwise closing and reopening the app usually
+  fixes it.
+* **Equalizer apps.** Some equalizer apps use the same effect as App volume, and only one of them
+  can control it for a given app's audio. App volume takes it back once, and while it has it, the
+  equalizer doesn't change that app's sound. If the equalizer takes it again, the app shows
+  **Can't adjust**: turn the equalizer off for that app, or leave that app at 100% here.
 * **The first sound after opening an app.** An app that has just been opened can play a moment at
   full volume before its level applies, because Android only reveals a new audio session once it
   exists. With media control granted the app usually catches it while the track is still loading.
   After that first time the level is already in place for everything the app plays.
+* **Force stop and Clear storage don't undo app volumes.** If the helper is stopped without a
+  chance to clean up (Force stop, Stop in Quick Settings' active apps, Clear storage, a crash),
+  Android keeps each adjusted app at its last level until that app closes its audio. Open
+  Multi-App Audio to bring the helper back: it takes the levels over again and puts apps you no
+  longer adjust back to 100%. Before uninstalling, tap **Reset all to 100%**.
+* **Battery and sound effects while an app is adjusted.** Up to Android 16 QPR1, while an app
+  you've turned up or down has a player, and for 3 minutes after, no app's music can use
+  compressed offload, the phone's low-power way of playing music, so long listening with the
+  screen off uses a little more battery. From Android 16 QPR2 on, only the adjusted app's own music
+  is affected. And like any equalizer app, the effect can make Android pause a sound effect set
+  for the whole phone on that output while it's on (on the razr fold 2026, Dolby wasn't paused).
 * **Music stays quieter after a navigation prompt.** This is an Android 16/17 bug in multi-app
-  audio mode; pause and play to fix it. The app's **Multi-app audio > Read more** has Google's own
-  fix, a flag you can try.
-* **A pass-through app won't start.** Some players refuse to start without audio focus. The app's
-  **Android Auto > Read more** has the command to undo it for that app.
+  audio mode; pause and play to fix it. Google's own fix is behind a flag you can try, also in the
+  app's **Multi-app audio > Read more**. Newer builds may refuse it without root, which is harmless:
+
+  ```sh
+  adb shell device_config override media_audio android.media.audio.audio_focus_desktop true
+  adb shell svc power reboot
+  ```
+
+  If audio focus behaves worse with it, undo it:
+
+  ```sh
+  adb shell device_config clear_override media_audio android.media.audio.audio_focus_desktop
+  adb shell svc power reboot
+  ```
+* **A pass-through app won't start.** Some players refuse to start without audio focus. Untick the
+  app under **Android Auto > Choose apps**, then run its undo line once from a computer. The line
+  is in **Android Auto > Read more**, and on the card under **No longer chosen here** once the app
+  is unticked.
 * **In the car, if something's wrong, copy a report.** With usage access granted (the optional
   setup line), **Diagnostics > Copy report** includes Android Auto's own log of what it asked the
-  car for and what the car answered. The app also saves a full report by itself shortly after
-  Android Auto or a Bluetooth output connects, and keeps the newest four from the car and two from
-  Bluetooth, in `Android/data/io.github.channelramble.multiappaudio/files/reports` on the phone.
-* **Unplugging ends Android Auto.** The sound then moves to the phone's Bluetooth output: the
-  car's Bluetooth, or earbuds if they are connected too, at that device's own volume.
+  car for and what the car answered.
+* **Automatic reports.** **Save a report when a car or Bluetooth connects** (in Diagnostics, on by
+  default) saves a full report by itself: 20 seconds and 75 seconds after Android Auto connects, a
+  few seconds after a sign that the car went quiet (the phone's media volume at 0, or the car
+  helper losing or being refused audio focus), and 20 seconds after a Bluetooth output connects,
+  unless Android Auto is connected. It keeps the newest four from the car and two from Bluetooth, in
+  `Android/data/io.github.channelramble.multiappaudio/files/reports` on the phone. Backups and
+  moving to a new phone leave them out. **Diagnostics > Saved reports** opens, shares or deletes
+  them, and turning the switch off offers to delete them too. To copy them to a computer:
+
+  ```sh
+  adb pull /sdcard/Android/data/io.github.channelramble.multiappaudio/files/reports
+  ```
+* **Unplugging ends Android Auto.** As the phone leaves the car, Android Auto takes audio focus,
+  which pauses the other apps. A pass-through app doesn't hear of it, so this app pauses it a few
+  seconds later (**Pause pass-through apps when Android Auto disconnects**, on by default; it
+  needs media control). Anything still playing moves to the phone's Bluetooth output: the car's
+  Bluetooth, or earbuds if they are connected too, at that device's own volume.
 * **Silence over a car's Bluetooth.** Android remembers a media volume for each Bluetooth device.
   A car that doesn't sync volume with the phone never changes it from its own knob, so if it is
-  ever saved as 0, every connection plays silence. The App volume notification says when the
-  phone's media volume is at 0 while apps are playing. Turn it up on the phone while connected to
-  the car and it's remembered.
+  ever saved as 0, every connection plays silence. The app's notification says when the phone's
+  media volume is at 0 while apps are playing. Turn it up on the phone while connected to the car
+  and it's remembered.
 * **A pass-through app playing alone in the car.** Android Auto only asks the car for its audio
   when an app on the phone takes audio focus, and a pass-through app never does. On its own it
   would play into a car that isn't listening: the video runs, nothing is heard, and the car shows
@@ -240,8 +295,9 @@ workflow refuses to publish an APK signed with any other key. To check a downloa
   engine regularly and repaired if a route change or an audio restart reset it.
 * **Multi-app audio, pass-through and mute** are Android's own settings and app-ops. They're set
   over ADB because Android doesn't let apps change them, and the app shows their state.
-* **The helper** is a small foreground service, and its notification is the App volume control.
-  It restarts after reboots and updates.
+* **The helper** is a small foreground service, and its notification is the App volume control
+  (or a plain one, with **Keep the App volume notification** off). It restarts after reboots and
+  updates.
 
 The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEARCH.md).
 
@@ -264,6 +320,8 @@ setup commands again afterwards.
   Android 17).
 * `core/AppVolumes.kt` decides which audio sessions get a volume effect, keeps them there and
   repairs them; `core/GainEffect.kt` is the `DynamicsProcessing` effect itself.
+  `core/AppAudio.kt` says which audio is an app's own (what the controls list and a level
+  reaches), and `core/LeftoverEffects.kt` finds effects a stopped helper left behind.
 * `core/AppOpModes.kt` reads back whether the pass-through and mute commands took effect.
 * `core/MultiVolume.kt` spots Motorola's Multi-volume at work from the audio server's log.
 * `core/ActiveApps.kt` works out which apps are playing right now.
@@ -271,7 +329,9 @@ setup commands again afterwards.
   notification, slider panel and Quick Settings tile.
 * `core/CarWatcher.kt`, `core/SessionWatcher.kt` and `core/AutoSwitchGuard.kt` are the Android
   Auto and call helpers; `core/FocusProxy.kt` asks the car for audio on a pass-through app's
-  behalf.
+  behalf, and `core/PassThroughPauses.kt` pauses pass-through apps for calls and when Android
+  Auto disconnects.
 * `core/ProblemReport.kt` writes the problem reports, and `core/ReportRedactor.kt` takes Bluetooth
-  addresses and device names out of them.
+  addresses and device names out of them. `SavedReports.kt` and `ReportsProvider.kt` list, open
+  and share the automatic ones.
 * `AudioControlService.kt` is the foreground service that hosts all of the above.

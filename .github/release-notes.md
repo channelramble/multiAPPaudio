@@ -2,6 +2,46 @@
 several apps play at the same time and stops Android Auto from pausing YouTube. For Pixels and
 other phones running stock Android 12 or newer. No root: a one-time setup over ADB unlocks it.
 
+<!-- Test builds only: take this part out, down to its end mark, before tagging v0.6.0. -->
+### Since the 0.6.0-rc8 test build
+
+- **Pass-through apps pause when Android Auto disconnects**, as every other app does when the
+  phone leaves the car. New switch, on by default: **Android Auto > Pause pass-through apps when
+  Android Auto disconnects**.
+- **The car helper is more careful** than in rc8, the build tried in the car. It waits until
+  another app has really stopped, holds the car for 12 seconds after YouTube stops, never asks
+  during a call, and asks at most four times a minute. It also notices a video that was already
+  playing by the time it saw YouTube's media session.
+- **An app's level is only for its media.** Its calls, ringtones, alarms and notifications are
+  left alone.
+- **A new look**, and the App volume panel drops down from the top. Unmute brings an app back to
+  its level from before.
+- **Undo lines that work.** The old ones could leave an app unable to take audio focus or play.
+  If an app has acted up since you ran its undo line, tick it in Choose apps, untick it again, and
+  run the line the card then shows.
+- **Reports.** **Diagnostics > Saved reports** opens, shares or deletes the automatic ones, and the
+  car's are kept apart from Bluetooth ones. Reports take out addresses and device names, and Copy
+  report fits in a GitHub issue.
+- **Less work in the background.** The helper reads the audio state far less often, and an idle
+  app's volume effect goes after 3 minutes instead of 6 hours.
+- **Keep the App volume notification** switched off now shows a plain "Helper running for …"
+  notification instead of the controls.
+
+### What to try in this build
+
+- **In the car**, as with rc8: YouTube on its own should be heard. Switch the car to the radio: it
+  should stay there. Pause YouTube for more than 3 seconds, then play: the car should come back to
+  the phone.
+- **Unplug** while YouTube plays: it should pause within a few seconds.
+- **A call** while YouTube plays in the car: it should pause, and pick up again after the call.
+- **Turn a messaging app down to 0%** (play a voice message in it, so it shows in the panel) and
+  have someone call you on it: the ringtone should play at its normal volume.
+- **In the panel**, mute an app, close the panel, open it again and unmute: the level should come
+  back.
+- **After a drive**, open **Diagnostics > Saved reports**. If something went wrong, share a report
+  in an issue, after reading it: issues are public.
+<!-- End of the test-build part. -->
+
 ### New in 0.6.0
 
 - **New tracks no longer start loud.** An app's level used to be taken off when its track ended
@@ -9,6 +49,8 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   volume. The level now stays attached to the app's audio between tracks, goes on before a new
   player makes a sound whenever Android shows it in time, and is applied the instant playback
   changes instead of 0.3 seconds later.
+- **An app's level is only for its media.** Its calls, ringtones, alarms, notifications and
+  accessibility sounds are left alone, so turning a messaging app down can't silence its ringtone.
 - **Pass-through apps are heard in the car.** Android Auto only asks the car for its audio when an
   app takes audio focus, which a pass-through app never does, so YouTube on its own played into a
   silent car (with the car's volume display stuck). Android Auto's own log confirmed it. While
@@ -17,20 +59,35 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   there. This is new, and so far it has been tried in one car (a Uconnect head unit, wired
   Android Auto) with one phone (a Motorola razr fold 2026). It's on by default; **Android Auto >
   Play pass-through apps in the car on their own** turns it off.
+- **Pass-through apps pause when Android Auto disconnects**, as every other app does when the
+  phone leaves the car. **Android Auto > Pause pass-through apps when Android Auto disconnects**,
+  on by default.
 - **Reports show what Android Auto did.** Copy report includes Android Auto's own log of what it
   asked the car for and what the car answered (with the new optional usage-access permission).
   Reports now take out Bluetooth addresses and device names, start by saying what's left in them,
   and Copy report fits in a GitHub issue.
+- **Automatic reports you can open and share.** **Diagnostics > Saved reports** lists the reports
+  the app saved by itself, to open, share or delete. The car's are kept apart from Bluetooth ones,
+  and backups leave them out.
 - **Levels repair themselves.** Each one is checked against the audio engine and set again if a
   switch to Bluetooth or Android Auto, or an audio restart, reset it. One broken effect no longer
   stops the others from being applied.
 - **The app shows whether each setup command took effect.** Pass-through and mute are read back
   from Android: the cards say what's set, and only list the commands still to run. Apps you untick
   keep their undo command until it's been run.
+- **Undo lines that work.** They used to set Android's "default", which left the app unable to
+  take audio focus or play. They now put back Android's own default. If an app has acted up since
+  you ran its undo line, tick it in Choose apps, untick it again, and run the line the card then
+  shows.
 - **Setup that sticks.** The instructions now restart the phone with `adb shell svc power reboot`.
   Plain `adb reboot`, run right after the setup commands, could throw away the DUMP grant and the
   YouTube pass-through before Android had saved them. If per-app volume or pass-through never
   worked for you, open the app and run what it shows.
+- **A new look.** The App volume panel drops down from the top (or rises from the bottom), frosted
+  over what's behind it where the phone allows. Unmute brings an app back to its level from
+  before, even after the panel has closed.
+- **Keep the App volume notification** switched off now hides the controls, with a plain "Helper
+  running for …" notification instead.
 - **Honest about Motorola.** Motorola phones only apply multi-app audio mode while Smart Connect
   shows a desktop on another screen. The app now says so instead of showing "On", and points to
   pass-through apps, which do play alongside everything else there. On any other phone that
@@ -101,6 +158,6 @@ What each line does, first-time ADB setup, and uninstalling are in the
 0.6.0 was tested on a Motorola razr fold 2026 (Android 16), including in a car over wired Android
 Auto; earlier versions also on a Pixel 10 Pro Fold (Android 17) and the Android 14 and 17
 emulators. If something doesn't behave, use **Diagnostics > Copy report** in the app and open an
-issue with it. A report shows which apps played and when, and call and car connection times;
-Bluetooth addresses and device names are taken out, but read it before you post it, because
-issues are public.
+issue with it. A report shows which apps played and when, call and car connection times and your
+audio devices by type; Bluetooth addresses (all but the last two bytes), device names and the
+titles of what was playing are taken out. Read it before you post it: issues are public.
