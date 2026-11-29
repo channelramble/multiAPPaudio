@@ -136,6 +136,7 @@ class MainActivity : Activity() {
     private lateinit var muteStale: CommandBlock
     private lateinit var diagStatus: TextView
     private lateinit var reportSwitch: Switch
+    private lateinit var usageAccess: CommandBlock
     private lateinit var diagText: TextView
     private lateinit var logText: TextView
 
@@ -438,6 +439,9 @@ class MainActivity : Activity() {
                 addView(flatButton("Refresh") { refreshDump() }, wrap())
             })
             addView(flatButton("Save full report") { saveFullReport() })
+            usageAccess = CommandBlock(
+                "Optional: to include Android Auto's own log in reports (what it asked the car for), run once:"
+            ).also { addView(it.view) }
             reportSwitch = switch("Save a report when a car or Bluetooth connects", config.autoReports) { on ->
                 config.autoReports = on
                 AudioControlService.refresh(this@MainActivity)
@@ -625,6 +629,10 @@ class MainActivity : Activity() {
             muteStale.lines = muteStaleApps.map { Adb.mute(it, false) }
 
             reportSwitch.isChecked = config.autoReports
+            usageAccess.lines = if (
+                packageInstalled(ProblemReport.ANDROID_AUTO) &&
+                checkSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) != PackageManager.PERMISSION_GRANTED
+            ) listOf(Adb.grantUsageStats(this)) else emptyList()
             setStatus(
                 diagStatus, if (service != null) Level.OK else Level.OFF,
                 buildString {
@@ -733,6 +741,8 @@ class MainActivity : Activity() {
     private fun storedMultiFocus(): Int = runCatching {
         Settings.System.getInt(contentResolver, AudioControlService.MULTI_FOCUS_SETTING, 0)
     }.getOrDefault(-1)
+
+    private fun packageInstalled(pkg: String) = runCatching { packageManager.getApplicationInfo(pkg, 0) }.isSuccess
 
     private fun names(pkgs: Collection<String>) = pkgs.map(::label).sorted().joinToString(", ")
 

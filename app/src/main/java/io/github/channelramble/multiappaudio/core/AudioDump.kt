@@ -54,6 +54,20 @@ class AudioDump private constructor(private val raw: String, val source: String)
      * build doesn't apply the mode, as on Motorola phones, which only do while Smart Connect shows
      * a desktop on another screen.
      */
+    /** One audio-focus holder as AudioService prints it (FocusRequester#toString). */
+    data class FocusEntry(val pkg: String, val gain: String, val loss: String, val uid: Int, val usage: String)
+
+    /** Whether this dump shows the focus stack at all (AudioService's dump, readable up to Android 16). */
+    val focusReadable: Boolean = source == AUDIO_SERVICE && raw.contains("Audio Focus stack entries")
+
+    /** The ordinary focus stack, bottom first: the last entry holds focus. Empty if none or unreadable. */
+    val focusStack: List<FocusEntry> = focusEntries(
+        section(raw, "Audio Focus stack entries", listOf("No external focus policy", "External focus policy", "Notify on duck"))
+    )
+
+    /** Apps holding focus side by side in multi-audio-focus mode. */
+    val multiFocusList: List<FocusEntry> = focusEntries(section(raw, "Multi Audio Focus List:", listOf("\n\n")))
+
     val mediaGainInFocusStack: Boolean = run {
         val start = raw.indexOf("Audio Focus stack entries")
         if (start < 0) return@run false
@@ -83,6 +97,23 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
     companion object {
         const val AUDIO_SERVICE = "audio"
+
+        private val FOCUS_ENTRY = Regex(
+            """-- pack: (\S+) -- .*?-- gain: (\S+) -- .*?-- loss: (\S+) -- .*?-- uid: (\d+) -- attr: .*?usage=(\w+)"""
+        )
+
+        /** The text from [start] up to the first of [ends] after it, or "" when [start] is missing. */
+        private fun section(raw: String, start: String, ends: List<String>): String {
+            val from = raw.indexOf(start)
+            if (from < 0) return ""
+            val to = ends.map { raw.indexOf(it, from + start.length) }.filter { it > 0 }.minOrNull() ?: raw.length
+            return raw.substring(from, to)
+        }
+
+        private fun focusEntries(text: String): List<FocusEntry> = text.lineSequence().mapNotNull { line ->
+            val g = FOCUS_ENTRY.find(line)?.groupValues ?: return@mapNotNull null
+            FocusEntry(pkg = g[1], gain = g[2], loss = g[3], uid = g[4].toInt(), usage = g[5])
+        }.toList()
         const val AUDIO_FLINGER = "media.audio_flinger"
 
         private val PIID = Regex("piid:(\\d+)")
@@ -169,24 +200,30 @@ class AudioDump private constructor(private val raw: String, val source: String)
             return null
         }
 
-        /** The unparsed dump of [service], for problem reports. Blocking; null if it can't be read. */
-        fun raw(context: Context, service: String): String? {
-            if (!hasPermission(context)) {
-                lastFailure = "DUMP not granted"
-                return null
-            }
+        /**
+         * The unparsed dump of [service] with [args] (as in `dumpsys <service> <args>`), for problem
+         * reports. Blocking; null if it can't be read. Unlike [capture] it leaves [lastFailure] alone,
+         * so a report can't change what the app shows about reading the players.
+         */
+        fun raw(context: Context, service: String, args: Array<String> = emptyArray()): String? {
+            if (!hasPermission(context)) return null
+            return read(context, service, ArrayList(), args)
+        }
+
+        /** Why [raw] returned null, for the report text. */
+        fun rawFailure(context: Context, service: String, args: Array<String> = emptyArray()): String {
+            if (!hasPermission(context)) return "DUMP not granted"
             val failures = ArrayList<String>()
-            return read(context, service, failures) ?: run {
-                lastFailure = failures.joinToString("; ")
-                null
-            }
+            return read(context, service, failures, args)?.let { "read fine on retry" } ?: failures.joinToString("; ")
         }
 
         /** A file first; if the system can't write into this app's storage, a pipe. */
-        private fun read(context: Context, service: String, failures: MutableList<String>): String? {
+        private fun read(
+            context: Context, service: String, failures: MutableList<String>, args: Array<String> = emptyArray(),
+        ): String? {
             val methods = listOf<Pair<String, () -> String?>>(
-                "file" to { dumpToFile(context, service) },
-                "pipe" to { dumpToPipe(service) },
+                "file" to { dumpToFile(context, service, args) },
+                "pipe" to { dumpToPipe(service, args) },
             )
             for ((how, dump) in methods) {
                 val result = runCatching(dump)
@@ -197,7 +234,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
                 failures += "$service via $how: $problem"
                 // A refusal doesn't depend on how the dump is delivered.
                 if (error is SecurityException || problem.startsWith("Permission Denial")) {
-                    if (service == AUDIO_SERVICE) audioServiceRefused = true
+                    if (service == AUDIO_SERVICE && args.isEmpty()) audioServiceRefused = true
                     break
                 }
             }
@@ -214,10 +251,10 @@ class AudioDump private constructor(private val raw: String, val source: String)
         }
 
         /** Null when the service couldn't be reached. */
-        private fun dumpToFile(context: Context, service: String): String? {
+        private fun dumpToFile(context: Context, service: String, args: Array<String>): String? {
             val file = File.createTempFile("dump", ".txt", context.cacheDir)
             try {
-                val ok = FileOutputStream(file).use { Debug.dumpService(service, it.fd, emptyArray()) }
+                val ok = FileOutputStream(file).use { Debug.dumpService(service, it.fd, args) }
                 return if (ok) file.readText() else null
             } finally {
                 file.delete()
@@ -225,14 +262,14 @@ class AudioDump private constructor(private val raw: String, val source: String)
         }
 
         /** The call is synchronous and the dump outgrows a pipe buffer, so read it concurrently. */
-        private fun dumpToPipe(service: String): String? {
+        private fun dumpToPipe(service: String, args: Array<String>): String? {
             val (read, write) = ParcelFileDescriptor.createPipe()
             var text = ""
             val reader = thread(name = "dump-reader") {
                 text = ParcelFileDescriptor.AutoCloseInputStream(read).use { it.readBytes().toString(Charsets.UTF_8) }
             }
             val ok = try {
-                Debug.dumpService(service, write.fileDescriptor, emptyArray())
+                Debug.dumpService(service, write.fileDescriptor, args)
             } finally {
                 write.close()
             }

@@ -47,6 +47,9 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
         }.sortedBy { label(it.pkg).lowercase() }
     }
 
+    /** The apps playing right now, as of the last [update]. */
+    fun playingNow(): Set<String> = playing
+
     /** When the next app that stopped drops off the list (elapsedRealtime), if any. */
     fun nextExpiry(): Long? = stoppedAt.values.minOrNull()?.plus(LINGER_MS)
 

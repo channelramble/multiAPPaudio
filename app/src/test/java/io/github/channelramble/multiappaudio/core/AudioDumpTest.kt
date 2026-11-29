@@ -41,6 +41,65 @@ class AudioDumpTest {
     }
 
     @Test
+    fun readsTheFocusStackTopLast() {
+        // Lines as printed on the razr fold right after Android Auto connected and a notification sounded.
+        val dump = AudioDump.parse(
+            """
+            |Audio Focus stack entries (last is top of stack):
+            |  source:android.os.BinderProxy@a41588e -- pack: com.google.android.projection.gearhead -- client: android.media.AudioManager@e1795cajio@3ea833b -- gain: GAIN -- flags: DELAY_OK -- loss: none -- notified: false -- limbofalse -- uid: 10221 -- attr: AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null -- sdk:37
+            |  source:android.os.BinderProxy@7d0c6d4 -- pack: com.android.systemui -- client: android.media.AudioManager@7d0c6d4 -- gain: GAIN_TRANSIENT_MAY_DUCK -- flags:  -- loss: none -- notified: false -- limbofalse -- uid: 10449 -- attr: AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null -- sdk:36
+            |
+            |No external focus policy
+            |
+            |Multi Audio Focus enabled :false
+            """.trimMargin(),
+            AudioDump.AUDIO_SERVICE,
+        )
+        assertTrue(dump.focusReadable)
+        assertEquals(listOf("com.google.android.projection.gearhead", "com.android.systemui"), dump.focusStack.map { it.pkg })
+        val gearhead = dump.focusStack.first()
+        assertEquals("GAIN", gearhead.gain)
+        assertEquals("none", gearhead.loss)
+        assertEquals(10221, gearhead.uid)
+        assertEquals("USAGE_UNKNOWN", gearhead.usage)
+        assertEquals("USAGE_NOTIFICATION", dump.focusStack.last().usage)
+        assertTrue(dump.multiFocusList.isEmpty())
+    }
+
+    @Test
+    fun anEmptyFocusStackIsReadableButEmpty() {
+        val dump = AudioDump.parse(
+            "Audio Focus stack entries (last is top of stack):\n\n\nNo external focus policy\n",
+            AudioDump.AUDIO_SERVICE,
+        )
+        assertTrue(dump.focusReadable)
+        assertTrue(dump.focusStack.isEmpty())
+        // AudioFlinger's dump has no focus at all.
+        assertEquals(false, AudioDump.parse("Notification Clients:", AudioDump.AUDIO_FLINGER).focusReadable)
+    }
+
+    @Test
+    fun readsTheMultiFocusList() {
+        val dump = AudioDump.parse(
+            """
+            |Audio Focus stack entries (last is top of stack):
+            |
+            |No external focus policy
+            |
+            |Multi Audio Focus enabled :true
+            |Multi Audio Focus List:
+            |------------------------------
+            |  source:android.os.BinderProxy@2 -- pack: com.spotify.music -- client: y -- gain: GAIN -- flags:  -- loss: none -- notified: false -- limbofalse -- uid: 10301 -- attr: AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x800 tags= bundle=null -- sdk:36
+            |
+            |Stream volumes (device: index)
+            """.trimMargin(),
+            AudioDump.AUDIO_SERVICE,
+        )
+        assertTrue(dump.focusStack.isEmpty())
+        assertEquals(listOf("com.spotify.music"), dump.multiFocusList.map { it.pkg })
+    }
+
+    @Test
     fun noticesWhenMultiFocusIsOnButNotApplied() {
         // From a Motorola razr fold (Android 16): the mode reports enabled, yet a media app holds
         // plain GAIN in the ordinary stack, which stock Android would have put in the multi list.

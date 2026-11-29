@@ -83,7 +83,14 @@ class AudioControlService : Service() {
                         .build()
                 )
                 .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener({ change -> log.guard("proxy focus") { proxy.onFocusChange(change) } }, handler)
+                .setOnAudioFocusChangeListener({ change ->
+                    log.guard("proxy focus") {
+                        val now = SystemClock.elapsedRealtime()
+                        proxy.onFocusChange(change, now)?.let { at ->
+                            handler.postDelayed({ log.guard("proxy retry") { updateProxy() } }, (at - now).coerceAtLeast(0))
+                        }
+                    }
+                }, handler)
                 .build()
             proxyRequest = request
             return audioManager.requestAudioFocus(request)
@@ -120,6 +127,7 @@ class AudioControlService : Service() {
     private val playingAtCallStart = HashSet<String>()
     private val pausedByUs = HashSet<String>()
     private var lastDump: AudioDump? = null
+    private var lastDumpAt = 0L
     private var warnedNoDump = false
     private var lastNotificationKey: String? = null
 
@@ -231,6 +239,8 @@ class AudioControlService : Service() {
         car = CarWatcher(this, handler, log) { connected ->
             guard.active = connected
             updateProxy()
+            // Who holds focus right now decides whether the helper has to speak up.
+            requestScans(*CAR_SCANS_MS)
             if (connected) scheduleAutoReports("Android Auto connected")
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
@@ -280,7 +290,7 @@ class AudioControlService : Service() {
         val access = Config.hasNotificationAccess(this)
         val callHelpers = access && (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall)
         updateSessionWatcher(cfg)
-        if ((access && (cfg.aaGuard || cfg.aaProxy)) || cfg.autoReports) car.start() else car.stop()
+        if (cfg.aaProxy || (access && cfg.aaGuard) || cfg.autoReports) car.start() else car.stop()
 
         if (callHelpers && !modeListenerRegistered) {
             audioManager.addOnModeChangedListener({ r -> handler.post(r) }, modeListener)
@@ -301,19 +311,38 @@ class AudioControlService : Service() {
     }
 
     /**
-     * Feeds the Android Auto focus helper what it decides on: whether the car is connected, and
-     * which of the playing apps are pass-through. Service thread only.
+     * Feeds the Android Auto focus helper what it decides on: whether the car is connected, which
+     * apps are playing (by media session and by actual audio, either is enough), and who holds
+     * audio focus, when Android lets the app read that. Service thread only.
      */
     private fun updateProxy() {
         val cfg = Config.of(this)
-        proxy.enabled = cfg.aaProxy && sessions.isRunning
+        proxy.enabled = cfg.aaProxy
         val passThrough = cfg.passThroughPackages
-        val playing = sessions.playingPackages()
+        val now = SystemClock.elapsedRealtime()
+        val sessionPlaying = if (sessions.isRunning) sessions.playingPackages() else emptySet()
+        val playing = sessionPlaying + activeApps.playingNow()
         proxy.update(
             car = car.isConnected,
             passThroughPlaying = playing.any { it in passThrough },
-            othersPlaying = playing.any { it !in passThrough && it != packageName },
+            othersHaveCar = playing.any { it !in passThrough && it != packageName } ||
+                focusHolder(now)?.let { it !in passThrough } == true,
+            now = now,
         )
+    }
+
+    /**
+     * Another app holding audio focus, from the last dump if it's recent: a media app that paused
+     * but kept its focus still has the car, and a prompt or notification sound must not be cut off.
+     * Null when nobody but Android Auto or this app holds it, or when it can't be told (Android 17
+     * locks AudioService's dump; multi-focus mode keeps media apps off the stack).
+     */
+    private fun focusHolder(now: Long): String? {
+        val dump = lastDump ?: return null
+        if (!dump.focusReadable || now - lastDumpAt > FOCUS_FRESH_MS) return null
+        dump.multiFocusList.firstOrNull { it.pkg != packageName && it.pkg != ProblemReport.ANDROID_AUTO }?.let { return it.pkg }
+        val top = dump.focusStack.lastOrNull() ?: return null
+        return top.pkg.takeIf { it != packageName && it != ProblemReport.ANDROID_AUTO }
     }
 
     /**
@@ -328,7 +357,7 @@ class AudioControlService : Service() {
 
     /** Playback changes drive per-app volume and keep the App volume list current. */
     private fun updatePlaybackCallback(cfg: Config) {
-        val want = cfg.volumes.values.any { it != 0f } || cfg.volumeNotification || panelOpen
+        val want = cfg.volumes.values.any { it != 0f } || cfg.volumeNotification || cfg.aaProxy || panelOpen
         if (want && !playbackCallbackRegistered) {
             audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             playbackCallbackRegistered = true
@@ -507,6 +536,7 @@ class AudioControlService : Service() {
     private fun rescanNow() {
         val dump = AudioDump.capture(this)
         canReadPlayers = dump != null
+        if (dump != null) lastDumpAt = SystemClock.elapsedRealtime()
         lastDump = dump ?: lastDump
         if (dump == null) {
             if (!warnedNoDump) {
@@ -523,6 +553,7 @@ class AudioControlService : Service() {
         warnedNoDump = false
         syncVolumes(dump)
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
+        updateProxy()
         publishApps()
     }
 
@@ -628,6 +659,12 @@ class AudioControlService : Service() {
         private const val SCAN_BUDGET = 16
         private const val SCAN_REFILL_MS = 750L
         private const val VERIFY_WINDOW_MS = 3_000L
+
+        /** Scans after Android Auto connects or disconnects, to see who holds focus as it settles. */
+        private val CAR_SCANS_MS = longArrayOf(0, 600, 1_800, 4_000)
+
+        /** How old a dump may be for its focus stack to count. */
+        private const val FOCUS_FRESH_MS = 5_000L
 
         private val AUTO_REPORT_DELAYS_MS = longArrayOf(20_000, 75_000)
         private const val AUTO_REPORT_GAP_MS = 10_000L

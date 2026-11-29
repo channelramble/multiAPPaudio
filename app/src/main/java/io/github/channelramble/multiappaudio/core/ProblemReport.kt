@@ -24,6 +24,20 @@ import java.util.Locale
  * folder and only the newest few are kept.
  */
 object ProblemReport {
+    /** Android Auto's phone app. */
+    const val ANDROID_AUTO = "com.google.android.projection.gearhead"
+    private const val AA_LINES = 60
+    private const val MAX_SECTION_CHARS = 600_000
+    private val AA_TIMESTAMP = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} """)
+    private val AA_KEEP = listOf(
+        "Requesting initial Android audio focus", "to HU for app", "Send focus request to HU", "Not sending focus request to HU",
+        "not allowed while in call", "Deferring GAIN focus request", "Got audio focus state from car",
+        "Received focus change from HU", "Received onAudioFocusGrant", "Received onAudioFocusLoss",
+        "Requesting bottom half", "Couldn't get bottom half", "bottom half starts streaming", "focus gain, bottom half",
+        "Critical error", "Car connection state changed",
+    )
+    /** Notification sounds take focus all the time; they say nothing about the car. */
+    private val AA_DROP = listOf("packageName: com.android.systemui")
     private const val DIR = "reports"
     private const val KEEP = 6
     private val STAMP = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
@@ -52,6 +66,11 @@ object ProblemReport {
         dump?.players?.forEach { p ->
             appendLine("${context.packageManager.packagesForUid(p.uid).firstOrNull() ?: "uid ${p.uid}"} $p")
         } ?: appendLine("(unavailable: ${AudioDump.lastFailure})")
+        androidAutoAudio(context)?.let { lines ->
+            appendLine()
+            appendLine("---- Android Auto audio (its own log: what it asked the car for, and the answers) ----")
+            if (lines.isEmpty()) appendLine("(nothing logged since the phone started)") else lines.forEach { appendLine(it) }
+        }
         appendLine()
         appendLine("---- helper log ----")
         appendLine(log)
@@ -61,12 +80,55 @@ object ProblemReport {
     fun full(context: Context, reason: String, summary: String): String = buildString {
         appendLine("reason: $reason")
         append(summary)
-        for (service in listOf(AudioDump.AUDIO_SERVICE, AudioDump.AUDIO_FLINGER)) {
+        // Android Auto's own service dump carries its log of what it asked the car for and what
+        // the car answered; media_session and bluetooth_manager show which app had the media
+        // buttons and each Bluetooth device's remembered volume.
+        val sections = listOf(
+            "dumpsys ${AudioDump.AUDIO_SERVICE}" to Pair(AudioDump.AUDIO_SERVICE, emptyArray<String>()),
+            "dumpsys ${AudioDump.AUDIO_FLINGER}" to Pair(AudioDump.AUDIO_FLINGER, emptyArray()),
+            "dumpsys media_session" to Pair("media_session", emptyArray()),
+            "dumpsys bluetooth_manager" to Pair("bluetooth_manager", emptyArray()),
+        ) + if (isInstalled(context, ANDROID_AUTO)) {
+            listOf("dumpsys activity service $ANDROID_AUTO" to Pair("activity", arrayOf("service", ANDROID_AUTO)))
+        } else {
+            emptyList()
+        }
+        for ((title, call) in sections) {
             appendLine()
-            appendLine("======== dumpsys $service ========")
-            appendLine(AudioDump.raw(context, service) ?: "(not readable: ${AudioDump.lastFailure})")
+            appendLine("======== $title ========")
+            val text = AudioDump.raw(context, call.first, call.second)
+            appendLine(text?.let(::capped) ?: "(not readable: ${AudioDump.rawFailure(context, call.first, call.second)})")
         }
     }
+
+    /**
+     * What Android Auto asked the car for and what the car answered, from Android Auto's own log
+     * (its service dump; needs DUMP). Null when Android Auto isn't installed or can't be read.
+     * Blocking; call off the main thread.
+     */
+    fun androidAutoAudio(context: Context, max: Int = AA_LINES): List<String>? {
+        if (!isInstalled(context, ANDROID_AUTO)) return null
+        val dump = AudioDump.raw(context, "activity", arrayOf("service", ANDROID_AUTO)) ?: return null
+        return androidAutoFocusLines(dump, max)
+    }
+
+    /**
+     * The telling lines of Android Auto's log, oldest first. Both of its services print the same
+     * audio log, so lines are de-duplicated; the chatter around a session ending is left out.
+     */
+    fun androidAutoFocusLines(dump: String, max: Int = AA_LINES): List<String> = dump.lineSequence()
+        .map { it.trim() }
+        .filter { line -> AA_TIMESTAMP.containsMatchIn(line) && AA_KEEP.any { line.contains(it) } && AA_DROP.none { line.contains(it) } }
+        .distinct()
+        .sorted() // "MM-dd HH:mm:ss.SSS" prefixes sort by time within a year
+        .toList()
+        .takeLast(max)
+
+    private fun capped(text: String): String =
+        if (text.length <= MAX_SECTION_CHARS) text else text.take(MAX_SECTION_CHARS) + "\n(cut at $MAX_SECTION_CHARS characters)"
+
+    private fun isInstalled(context: Context, pkg: String): Boolean =
+        runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
 
     /** Saves an automatic report in the app's folder and trims old ones. Null if storage isn't there. */
     fun saveAutomatic(context: Context, text: String): File? = runCatching {

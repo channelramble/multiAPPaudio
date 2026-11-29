@@ -91,8 +91,10 @@ case "$cmd" in
         adb shell pm list packages "$APP" | grep -q "package:$APP\$" ||
             die "install the Multi-App Audio app first"
         adb shell pm grant "$APP" android.permission.DUMP
+        adb shell pm grant "$APP" android.permission.PACKAGE_USAGE_STATS ||
+            echo "(usage access not granted; only problem reports lose Android Auto's log)"
         adb shell cmd notification allow_listener "$LISTENER"
-        echo "Granted DUMP and notification access to $APP (both survive reboots)."
+        echo "Granted DUMP, usage access and notification access to $APP (all survive reboots)."
         echo "If you restart the phone now, use the power menu or 'adb shell svc power reboot',"
         echo "not 'adb reboot', which can lose what was just granted."
         ;;

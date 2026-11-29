@@ -8,6 +8,12 @@
     <uses-permission
         android:name="android.permission.DUMP"
         tools:ignore="ProtectedPermissions" />
+    <!-- Optional, granted once over ADB (`pm grant <app> android.permission.PACKAGE_USAGE_STATS`):
+         Android also requires it, besides DUMP, to dump another app's service. Problem reports use
+         that to include Android Auto's own log of what it asked the car for. -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Normal permission: attach volume effects to other apps' audio sessions. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

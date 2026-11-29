@@ -39,6 +39,7 @@ adb install -r MultiAppAudio.apk
 # One-time setup for the app
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.POST_NOTIFICATIONS
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.DUMP
+adb shell pm grant io.github.channelramble.multiappaudio android.permission.PACKAGE_USAGE_STATS
 adb shell cmd notification allow_listener io.github.channelramble.multiappaudio/io.github.channelramble.multiappaudio.MediaListener
 adb shell cmd statusbar add-tile io.github.channelramble.multiappaudio/.MixerTileService
 adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore
@@ -75,6 +76,7 @@ the phone. The setup commands don't need to be run again.
 |---|---|
 | `pm grant … android.permission.POST_NOTIFICATIONS` | Lets the App volume notification show. The app also asks for this the first time you open it. |
 | `pm grant … android.permission.DUMP` | Lets the app read Android's list of audio streams, so it knows which app is playing each one. Per-app volume needs it. |
+| `pm grant … android.permission.PACKAGE_USAGE_STATS` | Optional. Lets problem reports include Android Auto's own log of what it asked the car for. Android requires it, besides DUMP, to read another app's service state. |
 | `cmd notification allow_listener …` | Lets the app pause and resume media players, for the call and Android Auto helpers. It never reads your notifications. |
 | `cmd statusbar add-tile …` | Adds the **App volume** tile to Quick Settings. You can also add it from the app. |
 | `cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore` | The Android Auto fix for YouTube: it never takes audio focus, so it can't be paused or swapped out, and it plays alongside other apps. Skip it if you don't want that. |

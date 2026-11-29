@@ -27,6 +27,10 @@ object Adb {
     fun grantDump(context: Context) =
         "adb shell pm grant ${context.packageName} android.permission.DUMP"
 
+    /** Optional: lets problem reports include Android Auto's own log (see ProblemReport). */
+    fun grantUsageStats(context: Context) =
+        "adb shell pm grant ${context.packageName} android.permission.PACKAGE_USAGE_STATS"
+
     fun allowListener(context: Context) =
         "adb shell cmd notification allow_listener ${Config.listenerComponent(context).flattenToString()}"
 
