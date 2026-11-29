@@ -1,0 +1,48 @@
+package io.github.channelramble.multiappaudio
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/** How the screens set up their windows: mistakes that only show on a phone, checked in the sources. */
+class ScreenWindowsTest {
+
+    /** The app module's folder. */
+    private val app: File = generateSequence(File("").absoluteFile) { it.parentFile }
+        .first { File(it, "settings.gradle.kts").isFile }
+        .let { File(it, "app") }
+
+    private fun themeItems(name: String): Map<String, String> {
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(app, "src/main/res/values/themes.xml"))
+        val styles = doc.getElementsByTagName("style")
+        val style = (0 until styles.length).map { styles.item(it) as Element }.single { it.getAttribute("name") == name }
+        val items = style.getElementsByTagName("item")
+        return (0 until items.length).map { items.item(it) as Element }.associate { it.getAttribute("name") to it.textContent.trim() }
+    }
+
+    @Test
+    fun theTranslucentMainScreenStillCountsAsCoveringTheScreen() {
+        // Android lets a translucent activity set the orientation only if it shows the wallpaper
+        // (ActivityRecord: occludes = !(translucent || floating) || showWallpaper). Without it the
+        // main screen takes the orientation of the app behind it, and doesn't rotate.
+        val main = themeItems("Theme.MultiAppAudio")
+        assertEquals("true", main["android:windowIsTranslucent"])
+        assertEquals("true", main["android:windowShowWallpaper"])
+    }
+
+    @Test
+    fun noScreenAsksTheWindowForItsInsetsController() {
+        // Window.getInsetsController() throws until the window has its decor view, which
+        // setContentView makes, and a screen's crash takes the helper's process with it. The decor
+        // view's own controller is safe at any time.
+        val call = Regex("""\bwindow\s*\.\s*(insetsController\b|getInsetsController\s*\()""")
+        val comments = Regex("""//[^\n]*|/\*[\s\S]*?\*/""")
+        val sources = File(app, "src/main/java").walk().filter { it.extension == "kt" }.toList()
+        assertTrue(sources.any { it.name == "MixerActivity.kt" })
+        for (file in sources) assertFalse(file.name, call.containsMatchIn(file.readText().replace(comments, "")))
+    }
+}

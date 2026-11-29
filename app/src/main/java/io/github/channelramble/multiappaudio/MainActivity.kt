@@ -16,8 +16,10 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -82,7 +84,8 @@ class MainActivity : Activity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 background = surfaceShape(palette.surfaceContainerHighest, 18, FROSTED_INNER_ALPHA)
-                setPadding(dp(14), dp(10), dp(8), dp(8))
+                // Copy is drawn 4dp inside its touch target, so it still sits 8dp from the corner.
+                setPadding(dp(14), dp(10), dp(8), dp(4))
                 addView(body)
                 addView(tonalButton("Copy") { copy(body.text.toString()) }, wrap().apply { gravity = Gravity.END })
             })
@@ -663,6 +666,7 @@ class MainActivity : Activity() {
         val link = "github.com/channelramble/multiAPPaudio"
         column.addView(text(if (version != null) "Version $version · $link" else link, 13f, secondary = true).apply {
             setPadding(0, dp(16), 0, 0)
+            minHeight = dp(TOUCH_DP) // the space goes below the line, which stays where it was
             setOnClickListener {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$link")))
             }
@@ -780,8 +784,8 @@ class MainActivity : Activity() {
 
             val changed = config.volumes.filterValues { it != 0f }
             val playing = service?.mixerApps.orEmpty()
-            // Apps whose audio refuses the effect right now, or whose effect another app controls.
-            val blocked = playing.filter { it.blocked }.map { it.pkg }
+            // Apps showing "Can't adjust": their level isn't reaching their audio right now (see Blocked).
+            val blocked = playing.filter { it.blocked }
             // Only live effects: one kept for an app's next player isn't applied to anything.
             val appliedNow = playing.filter { it.state == ActiveApps.State.PLAYING && !it.blocked && it.pkg in changed }.map { it.pkg }
             setStatus(
@@ -790,23 +794,22 @@ class MainActivity : Activity() {
                     silentOutput = service?.silentOutput == true,
                     hasDump = hasDump,
                     canRead = service?.canReadPlayers,
-                    blocked = blocked.map(::label).sorted(),
+                    blocked = blocked.map { label(it.pkg) }.sorted(),
                     levels = changed.entries.sortedBy { label(it.key).lowercase() }.map {
                         "${label(it.key)} ${MixerNotification.percentText(AppVolumes.dbToPercent(it.value))}"
                     },
                 ),
             )
             volumeDetail.update(
-                when {
-                    !hasDump -> "Run the Setup command for app detection first."
-                    service?.canReadPlayers == false -> "Can't read which apps are playing: ${AudioDump.lastFailure ?: "unknown"}"
-                    blocked.isNotEmpty() -> "${names(blocked)} won't take the volume effect right now: it's refused " +
-                        "(as some low-latency game audio does), or another app controls it. The helper keeps trying."
-                    changed.isEmpty() -> "No app is turned up or down right now."
-                    service == null -> "Helper starting…"
-                    appliedNow.isEmpty() -> "Waiting for those apps to play."
-                    else -> "Applied now to ${names(appliedNow)}."
-                }
+                MainStatus.volumeDetail(
+                    hasDump = hasDump,
+                    unreadable = if (service?.canReadPlayers == false) AudioDump.lastFailure ?: "unknown" else null,
+                    // In the same order as the panel's list, so both say the same.
+                    blocked = blocked.map { label(it.pkg) to it.blockReason },
+                    changed = changed.isNotEmpty(),
+                    running = service != null,
+                    appliedNow = appliedNow.map(::label).sorted(),
+                )
             )
             // Only what Multi-volume does can be read, not its switch (see MultiVolume).
             multiVolumeBox.visibility = if (hasMultiVolume) View.VISIBLE else View.GONE
@@ -1302,13 +1305,10 @@ class MainActivity : Activity() {
             isAllCaps = false
             stateListAnimator = null
             style(Expressive.Type.LABEL, content)
-            minHeight = dp(height)
-            minimumHeight = dp(height)
             minWidth = 0
             minimumWidth = 0
-            setPadding(dp(22), 0, dp(22), 0)
             val shape = Expressive.shape(container, dp(height / 2).toFloat())
-            background = Expressive.ripple(shape, Palette.alpha(content, 0.14f))
+            touchTarget(this, Expressive.ripple(shape, Palette.alpha(content, 0.14f)), height, sideDp = 22)
             morphOnPress(this, shape, height / 2, height / 4)
             setOnClickListener { onClick() }
         }
@@ -1333,34 +1333,42 @@ class MainActivity : Activity() {
             isAllCaps = false
             stateListAnimator = null
             style(Expressive.Type.LABEL, palette.primary)
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            setPadding(dp(12), 0, dp(12), 0)
-            background = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(22).toFloat()))
+            val ripple = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(22).toFloat()))
+            touchTarget(this, ripple, 44, sideDp = 12)
             setOnClickListener { onClick() }
             layoutParams = wrap().apply { marginStart = -dp(12) }
         }
+
+    /**
+     * Gives [view] [drawable] as its background, drawn [visualDp] tall in the middle of a touch
+     * target at least Android's 48dp minimum tall, so the control keeps its look but is easy to
+     * hit. [sideDp] pads the label left and right.
+     */
+    private fun touchTarget(view: TextView, drawable: Drawable, visualDp: Int, sideDp: Int) {
+        val inset = dp(maxOf(0, TOUCH_DP - visualDp) / 2)
+        view.minHeight = dp(maxOf(visualDp, TOUCH_DP))
+        view.minimumHeight = dp(maxOf(visualDp, TOUCH_DP))
+        view.background = if (inset == 0) drawable else InsetDrawable(drawable, 0, inset, 0, inset)
+        // After the background, which brings padding of its own. The inset as padding keeps a
+        // large font's label inside the drawn shape.
+        view.setPadding(dp(sideDp), inset, dp(sideDp), inset)
+    }
 
     /**
      * M3 Expressive connected button group: one choice of [options]; the chosen one is filled and
      * fully round, the others squarer where they meet.
      */
     private fun connectedGroup(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
-        val group = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = dp(6) }
-        }
         val buttons = ArrayList<Button>()
         val shapes = ArrayList<GradientDrawable>()
-        fun paint(chosen: Int) {
+        var chosen = selected
+        fun paint(rtl: Boolean) {
             val outer = dp(24).toFloat()
             val inner = dp(8).toFloat()
             buttons.forEachIndexed { i, b ->
                 val on = i == chosen
                 val start = if (i == 0 || on) outer else inner
                 val end = if (i == buttons.size - 1 || on) outer else inner
-                val rtl = group.layoutDirection == View.LAYOUT_DIRECTION_RTL
                 val (l, r) = if (rtl) end to start else start to end
                 shapes[i].cornerRadii = Expressive.corners(l, r, r, l)
                 shapes[i].setColor(if (on) palette.primary else palette.surfaceContainerHighest)
@@ -1368,6 +1376,18 @@ class MainActivity : Activity() {
                 b.isSelected = on
                 b.stateDescription = if (on) "Selected" else "Not selected"
             }
+        }
+        // Right to left puts the first option on the right, so the outer corners swap sides. The
+        // direction is only known once the group is laid out on screen: paint again then.
+        val group = object : LinearLayout(this) {
+            override fun onRtlPropertiesChanged(layoutDirection: Int) {
+                super.onRtlPropertiesChanged(layoutDirection)
+                paint(layoutDirection == LAYOUT_DIRECTION_RTL)
+            }
+        }.apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(6) }
         }
         options.forEachIndexed { i, label ->
             val shape = GradientDrawable()
@@ -1381,7 +1401,8 @@ class MainActivity : Activity() {
                 background = Expressive.ripple(shape, Palette.alpha(palette.onSurface, 0.12f))
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    paint(i)
+                    chosen = i
+                    paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     onSelect(i)
                 }
             }
@@ -1389,7 +1410,7 @@ class MainActivity : Activity() {
             shapes += shape
             group.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) marginStart = dp(2) })
         }
-        paint(selected)
+        paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
         return group
     }
 
@@ -1411,8 +1432,8 @@ class MainActivity : Activity() {
         }
         val toggle = TextView(this@MainActivity).apply {
             style(Expressive.Type.LABEL, accent)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = Expressive.ripple(null, Palette.alpha(accent, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat()))
+            gravity = Gravity.CENTER_VERTICAL
+            touchTarget(this, Expressive.ripple(null, Palette.alpha(accent, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat())), 40, sideDp = 12)
         }
         val fold = Fold(details, toggle, label).also { folds += it }
         toggle.setOnClickListener { fold.open = !fold.open }
@@ -1444,6 +1465,9 @@ class MainActivity : Activity() {
         private const val FROSTED_INNER_ALPHA = 0.9f
         private const val CARD_RADIUS_DP = 28
         private const val POLL_MS = 2_500L
+
+        /** Android's minimum touch target (see touchTarget). */
+        private const val TOUCH_DP = 48
 
         /** The first poll after the screen opens, once the helper has built a fresh snapshot. */
         private const val FIRST_POLL_MS = 400L
