@@ -247,6 +247,23 @@ class AudioControlService : Service() {
         }
     }
 
+    /**
+     * The phone's language changed. Android doesn't restart the helper for that, and only drops
+     * its own cache of app names: the ones here would stay in the old language, and in its order.
+     */
+    private val localeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            labels.clear()
+            handler.post {
+                live("language") {
+                    notification.forgetIcons()
+                    // Sorted by the new names; the notification follows, as its key has them.
+                    publishApps(readMediaVolume = false)
+                }
+            }
+        }
+    }
+
     /** False while `dumpsys audio` can't be read, so nothing can be detected or adjusted. */
     @Volatile
     var canReadPlayers = true
@@ -399,6 +416,8 @@ class AudioControlService : Service() {
             addDataScheme("package")
         }
         registerReceiver(packageReceiver, packages, Context.RECEIVER_EXPORTED)
+        // Only Android sends this one either.
+        registerReceiver(localeReceiver, IntentFilter(Intent.ACTION_LOCALE_CHANGED), Context.RECEIVER_EXPORTED)
         instance = this // last: callers use the handler and helpers set up above
     }
 
@@ -449,6 +468,7 @@ class AudioControlService : Service() {
         // returns: it would report the receivers leaked and unregister them ahead of the cleanup.
         runCatching { unregisterReceiver(volumeReceiver) }
         runCatching { unregisterReceiver(packageReceiver) }
+        runCatching { unregisterReceiver(localeReceiver) }
         handler.post {
             handler.removeCallbacksAndMessages(null)
             pauses.release()
@@ -1094,9 +1114,7 @@ class AudioControlService : Service() {
             val volumesNow = cfg.volumes
             val maxPercent = cfg.maxPercent
             val hasDump = AudioDump.hasPermission(this)
-            key = "apps|$hasDump|$canReadPlayers|$maxPercent|$silentOutput|" + mixerApps.joinToString {
-                "${it.pkg}:${it.state}:${it.blocked}:${it.blockReason}:${it.muted}:${MixerNotification.percent(volumesNow, it.pkg)}"
-            }
+            key = MixerNotification.key(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput, labels::label)
             build = { notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput) }
         } else {
             // No controls, but a silence nothing else would explain is still worth saying.
