@@ -48,9 +48,11 @@ class AppVolumesTest {
     }
 
     private val created = ArrayList<FakeEffect>()
+    private var createCalls = 0
     private var refuse = false
     private var refuseEnable = false
     private val factory = GainEffectFactory { session, gainDb, onControlChange ->
+        createCalls++
         if (refuse) throw RuntimeException("Cannot initialize effect engine")
         FakeEffect(session, gainDb, onControlChange).also {
             it.refuseEnable = refuseEnable
@@ -545,6 +547,85 @@ class AppVolumesTest {
         volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
         refuse = false
         volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 2_000)
+        assertTrue(effectOn(201).released)
+    }
+
+    @Test
+    fun aQuickRunOfScansDoesNotUseUpALeftoversTries() {
+        // Right after a restart taking an effect over fails for a moment (seen on the razr: one
+        // failure, then success 2 s later), while playback events bring several scans a second.
+        volumes.adoptLeftovers(listOf(201))
+        refuse = true
+        val players = listOf(player(SPOTIFY_UID, 201))
+        for (t in listOf(0L, 120L, 400L, 900L, 1_200L, 1_600L, 1_900L)) volumes.sync(players, now = t)
+        assertEquals("tried once, then waits like a failed attach", 1, createCalls)
+        assertEquals(2_000L, volumes.nextRetryAt())
+        refuse = false
+        volumes.sync(players, now = 2_000)
+        assertTrue(effectOn(201).released)
+        assertNull(volumes.nextRetryAt())
+    }
+
+    @Test
+    fun aLeftoverThatKeepsFailingIsGivenUpAfterSpacedTries() {
+        volumes.adoptLeftovers(listOf(201))
+        refuse = true
+        val players = listOf(player(SPOTIFY_UID, 201))
+        var now = 0L
+        repeat(AppVolumes.LEFTOVER_TRIES) {
+            volumes.sync(players, now = now)
+            now = volumes.nextRetryAt() ?: now
+        }
+        assertEquals(AppVolumes.LEFTOVER_TRIES, createCalls)
+        assertNull(volumes.nextRetryAt())
+        volumes.sync(players, now = now + 600_000)
+        assertEquals(AppVolumes.LEFTOVER_TRIES, createCalls)
+    }
+
+    @Test
+    fun aLeftoverRetryIsOnlyAskedForWhileItsSessionHasAPlayer() {
+        volumes.adoptLeftovers(listOf(201))
+        refuse = true
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
+        assertEquals(2_000L, volumes.nextRetryAt())
+        // Its player went away: a scan couldn't do anything now, so none is asked for.
+        volumes.sync(emptyList(), now = 1_000)
+        assertNull(volumes.nextRetryAt())
+        refuse = false
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 5_000)
+        assertTrue(effectOn(201).released)
+    }
+
+    @Test
+    fun aLeftoverOfAnAppSetBackTo100PercentBeforeItsTakeoverWorkedIsStillRemoved() {
+        // Spotify was left silent by a stopped helper. The restarted helper's first takeover fails
+        // for a moment, and the user resets Spotify to 100% before the retry.
+        volumes.targets = mapOf(SPOTIFY to AppVolumes.MIN_DB)
+        volumes.adoptLeftovers(listOf(201))
+        refuse = true
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
+        assertEquals(0, volumes.attachedCount())
+        volumes.targets = emptyMap()
+        refuse = false
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 500)
+        val cleanup = effectOn(201)
+        assertEquals("taken over at 100%", 0f, cleanup.createdAt)
+        assertTrue(cleanup.released)
+        assertEquals(0, volumes.attachedCount())
+    }
+
+    @Test
+    fun aLeftoverTakenOverAtItsLevelIsNotClearedLater() {
+        volumes.targets = mapOf(SPOTIFY to -12f)
+        volumes.adoptLeftovers(listOf(201))
+        val players = listOf(player(SPOTIFY_UID, 201))
+        volumes.sync(players, now = 0)
+        volumes.sync(players, now = 1_000)
+        // Back to 100% now: releasing our own effect removes it; nothing else is created.
+        volumes.targets = emptyMap()
+        volumes.sync(players, now = 2_000)
+        volumes.sync(players, now = 3_000)
+        assertEquals(1, created.size)
         assertTrue(effectOn(201).released)
     }
 

@@ -90,8 +90,17 @@ class AppVolumes(
     /** Adjusted apps that, at the last sync, played only through players without a session. */
     private var noSession: Set<String> = emptySet()
 
-    /** Sessions carrying an effect no app holds ([adoptLeftovers]) -> failed attempts to clear it. */
-    private val leftovers = HashMap<Int, Int>()
+    /** An effect no app holds ([adoptLeftovers]) that is still to be taken over or removed. */
+    private class Leftover {
+        var attempts = 0
+        var retryAt = 0L
+
+        /** Whether the last sync saw a player on its session with nothing else taking it over. */
+        var waiting = false
+    }
+
+    /** session id -> its leftover effect. */
+    private val leftovers = HashMap<Int, Leftover>()
 
     private val quiet = QuietLog(log)
 
@@ -128,7 +137,7 @@ class AppVolumes(
         live.keys.removeAll(notApps)
         noSession = sharedOnly - live.values.toSet()
 
-        clearLeftovers(uids, live, packagesOf)
+        clearLeftovers(uids, live, packagesOf, now)
 
         for ((session, a) in attached.entries.toList()) {
             val gain = targets[a.pkg] ?: 0f
@@ -170,7 +179,7 @@ class AppVolumes(
     fun adoptLeftovers(sessions: Collection<Int>) {
         val fresh = sessions.filter { it > 0 && it !in attached && it !in leftovers }.sorted()
         if (fresh.isEmpty()) return
-        fresh.forEach { leftovers[it] = 0 }
+        fresh.forEach { leftovers[it] = Leftover() }
         log.add("volume", "found effects a stopped helper left behind, on session(s) ${fresh.joinToString()}")
     }
 
@@ -190,8 +199,13 @@ class AppVolumes(
     /** Apps whose audio can't be adjusted right now; [blockReasons] says why. */
     fun blockedPackages(): Set<String> = blockReasons().keys
 
-    /** When the next failed session is due for a retry (elapsedRealtime), if any. */
-    fun nextRetryAt(): Long? = failures.values.minOfOrNull { it.retryAt }
+    /**
+     * When the next failed session, or leftover effect that couldn't be removed yet, is due for a
+     * retry (elapsedRealtime), if any. Only ones whose session still had a player at the last sync
+     * count, so this is never a time already past that a scan couldn't act on.
+     */
+    fun nextRetryAt(): Long? =
+        (failures.values.map { it.retryAt } + leftovers.values.filter { it.waiting }.map { it.retryAt }).minOrNull()
 
     /** True while any app is set to something other than 100%. */
     fun hasTargets(): Boolean = targets.values.any { it != 0f }
@@ -298,15 +312,25 @@ class AppVolumes(
 
     /**
      * Leftover effects ([adoptLeftovers]) are dealt with once their session shows a player. An
-     * adjusted app's is left to the attach that follows, which takes it over at the app's level.
-     * Any other is taken over at 100% and released, which removes it for good.
+     * adjusted app's is left to the attach that follows, which takes it over at the app's level;
+     * it stays listed until that attach has worked, so an app set back to 100% before then still
+     * gets its leftover removed. Any other is taken over at 100% and released, which removes it
+     * for good. Right after a restart that can fail for a moment, so failed attempts are spaced
+     * out like failed attaches rather than used up by a quick run of scans.
      */
-    private fun clearLeftovers(uids: Map<Int, Int>, live: Map<Int, String>, packagesOf: (Int) -> List<String>) {
-        for (session in leftovers.keys.filter { it in uids }) {
-            if (session in live || session in attached) {
+    private fun clearLeftovers(uids: Map<Int, Int>, live: Map<Int, String>, packagesOf: (Int) -> List<String>, now: Long) {
+        for ((session, left) in leftovers.entries.toList()) {
+            left.waiting = false
+            // Ours now: taken over at the app's level.
+            if (session in attached) {
                 leftovers.remove(session)
                 continue
             }
+            // Nothing plays through it until its session has a player; an adjusted app's is about
+            // to be taken over by the attach below.
+            if (session !in uids || session in live) continue
+            left.waiting = true
+            if (now < left.retryAt) continue
             val uid = uids.getValue(session)
             val owner = packagesOf(uid).firstOrNull() ?: "uid $uid"
             try {
@@ -314,9 +338,15 @@ class AppVolumes(
                 leftovers.remove(session)
                 log.add("volume", "$owner: put session $session back to 100% (a stopped helper had left its effect on it)")
             } catch (t: Throwable) {
-                val tries = leftovers.getValue(session) + 1
-                if (tries >= LEFTOVER_TRIES) leftovers.remove(session) else leftovers[session] = tries
-                log.add("volume", "$owner: can't clear the effect left on session $session (${t.javaClass.simpleName}: ${t.message})")
+                left.attempts++
+                left.retryAt = now + (RETRY_MS shl (left.attempts - 1).coerceAtMost(RETRY_MAX_SHIFT))
+                val givingUp = left.attempts >= LEFTOVER_TRIES
+                if (givingUp) leftovers.remove(session)
+                log.add(
+                    "volume",
+                    "$owner: can't clear the effect left on session $session (${t.javaClass.simpleName}: ${t.message})" +
+                        if (givingUp) ", giving up" else "",
+                )
             }
         }
     }
@@ -360,8 +390,8 @@ class AppVolumes(
         /** How long refused sessions count towards reporting their app (see [blockReasons]). */
         const val REFUSAL_WINDOW_MS = 60_000L
 
-        /** Attempts at clearing a leftover effect before giving up on it. */
-        private const val LEFTOVER_TRIES = 5
+        /** Attempts at clearing a leftover effect, spaced like attach retries, before giving up on it. */
+        const val LEFTOVER_TRIES = 5
 
         /** How often an untouched effect is compared with what the engine reports. */
         const val CHECK_MS = 10_000L
