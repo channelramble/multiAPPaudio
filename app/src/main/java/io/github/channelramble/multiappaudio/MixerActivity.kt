@@ -128,14 +128,17 @@ class MixerActivity : Activity() {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
         }
+        setContentView(buildUi())
         // The bar the sheet sits under takes the sheet's contrast; the other sits on the scrim.
+        // The decor view's controller, after setContentView: the window's own throws (it doesn't
+        // return null) until the window has a decor view, and the crash would take the helper's
+        // process with it. Not on screen yet, the decor view applies it once it is.
         val light = !palette.dark
-        window.insetsController?.setSystemBarsAppearance(
+        window.decorView.windowInsetsController?.setSystemBarsAppearance(
             (if (light && atTop) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0) or
                 (if (light && !atTop) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0),
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
         )
-        setContentView(buildUi())
         blur = Expressive.Blur(this) { enabled ->
             frosted = enabled
             applySurfaces()
