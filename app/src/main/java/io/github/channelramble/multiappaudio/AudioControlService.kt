@@ -321,12 +321,12 @@ class AudioControlService : Service() {
         val passThrough = cfg.passThroughPackages
         val now = SystemClock.elapsedRealtime()
         val sessionPlaying = if (sessions.isRunning) sessions.playingPackages() else emptySet()
-        val playing = sessionPlaying + activeApps.playingNow()
+        // Android Auto's own sounds and this app don't count as another app having the car.
+        val playing = (sessionPlaying + activeApps.playingNow()) - setOf(packageName, ProblemReport.ANDROID_AUTO)
         proxy.update(
             car = car.isConnected,
             passThroughPlaying = playing.any { it in passThrough },
-            othersHaveCar = playing.any { it !in passThrough && it != packageName } ||
-                focusHolder(now)?.let { it !in passThrough } == true,
+            othersHaveCar = playing.any { it !in passThrough } || focusHolder(now)?.let { it !in passThrough } == true,
             now = now,
         )
     }
