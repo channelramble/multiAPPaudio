@@ -52,14 +52,23 @@ class UidPackages(
     }
 }
 
-/** App names, cached: the quick controls refresh often and PackageManager lookups aren't free. */
-class AppLabels(private val packageManager: PackageManager) {
+/**
+ * App names, cached: the quick controls refresh often and PackageManager lookups aren't free.
+ * [lookup] gives an app's name and may throw (an app that isn't installed): the package name then
+ * stands in. The helper runs for days, so call [clear] when a package is added, removed or
+ * replaced, or an updated app keeps its old name (and its old place in the list). Safe from any
+ * thread.
+ */
+class AppLabels(private val lookup: (String) -> String) {
+    constructor(packageManager: PackageManager) : this({ pkg ->
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    })
+
     private val cache = HashMap<String, String>()
 
     @Synchronized
-    fun label(pkg: String): String = cache.getOrPut(pkg) {
-        runCatching {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-        }.getOrDefault(pkg)
-    }
+    fun label(pkg: String): String = cache.getOrPut(pkg) { runCatching { lookup(pkg) }.getOrDefault(pkg) }
+
+    @Synchronized
+    fun clear() = cache.clear()
 }
