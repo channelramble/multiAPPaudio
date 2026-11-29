@@ -93,10 +93,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
     /**
      * MediaFocusControl's log of focus requests, abandons and losses ("focus commands as seen by
      * MediaFocusControl"), oldest first; empty if the dump has none. [FocusEvent.forGood] marks a
-     * request for AUDIOFOCUS_GAIN (req=1) and a permanent loss. FocusRequester logs a loss with its
-     * code, except AUDIOFOCUS_LOSS (-1), which it prints without one: as "handleLoss", or as
-     * "dispatch: loss after fade" when the loser's sound was faded out first (Android 14+), which
-     * can come seconds after the request that caused it.
+     * request for AUDIOFOCUS_GAIN (req=1) and a permanent loss. From Android 16 (and 15 QPR2)
+     * FocusRequester logs a loss with its code, except AUDIOFOCUS_LOSS (-1), which it prints
+     * without one: as "handleLoss", or as "dispatch: loss after fade" when the loser's sound was
+     * faded out first, which can come seconds after the request that caused it. Before that the
+     * log has no losses, and its abandons name no package, so only its requests are read (see
+     * FocusProxy.carTookFocus).
      */
     val focusEvents: List<FocusEvent> =
         if (!focusReadable) emptyList() else focusEventsOf(section(raw, FOCUS_EVENTS, listOf("\n\n")))

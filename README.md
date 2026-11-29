@@ -236,10 +236,11 @@ helper** channel. It still says when the phone's media volume is 0.
     the car away and back.
   * If the car takes its audio back (you pick the radio, a call), the app leaves it there, also
     when another app, a notification sound or a navigation prompt stops afterwards. It asks
-    again only when a pass-through app starts anew (play after a pause of more than 3 seconds)
-    or Android Auto connects again. When the app that had the car stops and lets go by itself,
-    the pass-through app gets the car back. It never asks during a call, and at most four times
-    a minute.
+    again only when a pass-through app starts anew (you press play after a pause of more than 3
+    seconds; the app playing it again after a call doesn't count) or Android Auto connects
+    again. When the app that had the car stops and lets go by itself, the pass-through app gets
+    the car back (on Android 12 to 15 not always: then press play again). It never asks during a
+    call, and at most four times a minute.
   * On Android 17, which doesn't let apps see who has audio focus, the app can't tell the car
     taking its audio back from another app taking it. There, after you pick the radio, another
     app or a navigation prompt stopping still makes it ask, and the car switches back to the

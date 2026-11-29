@@ -335,9 +335,14 @@ When the app that had the car lets go first, Android Auto releases the car and, 
 answer, takes focus again, and that request takes focus from nobody. Only the first is the car's
 choice: then no app stopping and no prompt ending is a reason any more, only a pass-through app
 starting anew or a new connection (Android Auto starting while car mode is on counts as one).
-Where the stack shows Android Auto's focus but the log no longer has its request (the log keeps
-only the last 50 events), Android Auto taking focus after an app had it, more than 15 s into a
-connection, counts as the car's choice. Android 17, which doesn't let apps see who has audio
+FocusRequester writes these losses to the log from Android 16 only (15 QPR2's does too, but it
+has 15's API level, so the app goes by API 36): before that the log has requests and abandons
+alone, and its abandons name no package. There, and where the log no longer has Android Auto's
+request (it keeps only the last 50 events), Android Auto taking focus after an app had it, more
+than 15 s into a connection, counts as the car's choice, so an app letting go counts as one too
+unless a look catches the stack empty in between. The play that `PassThroughPauses` gives a
+pass-through app it paused for a call isn't a fresh start either: it doesn't take the car back
+from the radio. Android 17, which doesn't let apps see who has audio
 focus (it locks AudioService's dump, section 5), shows neither the stack nor the log, so there
 the helper can't tell the car taking focus from another app taking it. After the driver picks
 the radio, an app or a navigation prompt that stops playing is still a reason to ask, and the

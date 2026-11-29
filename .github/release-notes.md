@@ -11,7 +11,7 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 - **The car helper is more careful** than in rc8, the build tried in the car. It waits until
   another app has really stopped, holds the car for 12 seconds after YouTube stops, never asks
   during a call, and asks at most four times a minute. Switching the car to the radio sticks, even
-  when a notification or a navigation prompt ends afterwards. Not on Android 17, which doesn't let
+  when a notification, a navigation prompt or a call ends afterwards. Not on Android 17, which doesn't let
   apps see who has audio focus: there a navigation prompt or another app stopping still brings
   the car back to the phone. It also notices a video that was already playing by the time it saw
   YouTube's media session.
