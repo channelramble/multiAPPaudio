@@ -31,10 +31,11 @@ import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
 import io.github.channelramble.multiappaudio.core.CarWatcher
 import io.github.channelramble.multiappaudio.core.EventLog
 import io.github.channelramble.multiappaudio.core.FocusProxy
+import io.github.channelramble.multiappaudio.core.PlaybackChanges
 import io.github.channelramble.multiappaudio.core.ProblemReport
+import io.github.channelramble.multiappaudio.core.ScanScheduler
 import io.github.channelramble.multiappaudio.core.SessionWatcher
 import io.github.channelramble.multiappaudio.core.packagesForUid
-import java.util.TreeSet
 import kotlin.concurrent.thread
 
 /**
@@ -59,12 +60,23 @@ class AudioControlService : Service() {
         val silentOutput: Boolean = false,
         /** What the Android Auto focus helper is doing (see FocusProxy). */
         val proxy: String = "off",
-        /** Where the last player scan came from and how long it took, e.g. "audio, 38 ms". */
+        /**
+         * Where the last player scan came from and how long it took, e.g. "audio, 38 ms", and
+         * whether scans are slowed down or one is stuck.
+         */
         val scan: String = "none yet",
     )
 
     private lateinit var thread: HandlerThread
     private lateinit var handler: Handler
+
+    /**
+     * Player scans read the system dump here, one at a time, and post what they read back to the
+     * service thread: a dump can take a while (or hang in the audio service), and the car helper,
+     * the call handling and the guard must never wait for one.
+     */
+    private lateinit var dumpThread: HandlerThread
+    private lateinit var dumpHandler: Handler
     private lateinit var audioManager: AudioManager
     private lateinit var volumes: AppVolumes
     private lateinit var sessions: SessionWatcher
@@ -89,7 +101,7 @@ class AudioControlService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         proxy.onFocusChange(change, now)?.let { at -> scheduleProxy(at, now) }
                         // Who took it decides what comes next; have a fresh look.
-                        if (change == AudioManager.AUDIOFOCUS_LOSS) requestScans(0)
+                        if (change == AudioManager.AUDIOFOCUS_LOSS) requestScans(0, important = true)
                     }
                 }, handler)
                 .build()
@@ -110,13 +122,22 @@ class AudioControlService : Service() {
     private var deviceCallbackRegistered = false
     private var modeListenerRegistered = false
 
-    /** When player scans are due (elapsedRealtime), earliest first. Service thread only. */
-    private val dueScans = TreeSet<Long>()
-    private var lastScanAt = 0L
+    /** When player scans run (see ScanScheduler). Service thread only, like everything below. */
+    private val scans = ScanScheduler(SystemClock::elapsedRealtime)
+    private var scanSeq = 0
 
-    /** Scans left before they're slowed down; refills over time (see [armScan]). */
-    private var scanBudget = SCAN_BUDGET.toDouble()
-    private var budgetAt = 0L
+    /** The scan whose result is awaited; 0 once none is, or it was given up on (see [scanTimedOut]). */
+    private var awaitedScan = 0
+    private var warnedSlowScan = false
+
+    /** Set as the service cleans up: a dump finishing after that must not attach anything again. */
+    private var stopping = false
+
+    /** What the playback callback showed last, to tell which changes are worth a scan. */
+    private val playback = PlaybackChanges()
+
+    /** When something other than notification and UI sounds was last seen playing (elapsedRealtime). */
+    private var lastPlayingAt = 0L
 
     /** Scans up to this time also check every effect against the engine (see AppVolumes.sync). */
     private var verifyUntil = 0L
@@ -162,15 +183,10 @@ class AudioControlService : Service() {
     var canReadPlayers = true
         private set
 
-    /**
-     * Some player started, stopped or changed. With a level to apply, look right away and again
-     * shortly after: the first look catches a player that just started, the later ones catch the
-     * next player while it's still being set up (a new track usually follows the old one stopping),
-     * which is early enough to have its level in place before it makes a sound.
-     */
+    /** Some player changed; [onPlaybackChanged] decides whether that's worth a look. */
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            if (volumes.hasTargets()) requestScans(*PLAYBACK_SCANS_MS) else requestScans(*LIST_SCANS_MS)
+            log.guard("playback changed") { onPlaybackChanged(configs.orEmpty()) }
         }
     }
 
@@ -197,14 +213,16 @@ class AudioControlService : Service() {
         log.guard("audio mode") { onAudioModeChanged(mode) }
     }
 
-    private val scanTick = Runnable { log.guard("rescan") { runDueScan() } }
+    private val scanTick = Runnable { log.guard("rescan") { startScan() } }
+
+    private val scanWatchdog = Runnable { log.guard("rescan") { scanTimedOut() } }
 
     /** Runs the car helper again when it asked to be (a settle, a hold, a retry). */
     private val proxyTick = Runnable { log.guard("proxy") { updateProxy() } }
 
     private val applyVolumes = Runnable { log.guard("apply volumes") { applyVolumesFromConfig() } }
 
-    private val retryRescan = Runnable { requestScans(0) }
+    private val retryRescan = Runnable { log.guard("retry") { requestScans(0) } }
 
     private val notificationUpdate = Runnable { log.guard("notification") { postNotification() } }
 
@@ -213,7 +231,7 @@ class AudioControlService : Service() {
 
     private val periodic = object : Runnable {
         override fun run() {
-            if (volumes.hasTargets()) requestScans(0) else publishApps()
+            log.guard("periodic") { periodicCheck() }
             handler.postDelayed(this, PERIODIC_MS)
         }
     }
@@ -225,6 +243,8 @@ class AudioControlService : Service() {
         startInForeground()
         thread = HandlerThread("audio-control").also { it.start() }
         handler = Handler(thread.looper)
+        dumpThread = HandlerThread("audio-dump").also { it.start() }
+        dumpHandler = Handler(dumpThread.looper)
         audioManager = getSystemService(AudioManager::class.java)
         volumes = AppVolumes({ uid -> packageManager.packagesForUid(uid) }, log) { verifySoon() }
         activeApps = ActiveApps({ uid -> packageManager.packagesForUid(uid) }, packageName)
@@ -239,7 +259,7 @@ class AudioControlService : Service() {
                 // An adjusted app is loading or changing track: its next player is about to
                 // appear, so keep looking until it does.
                 override fun onActivity(pkg: String) {
-                    if (volumes.isAdjusted(pkg)) requestScans(*SESSION_SCANS_MS)
+                    if (volumes.isAdjusted(pkg)) requestScans(*SESSION_SCANS_MS, important = true)
                 }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
@@ -248,7 +268,7 @@ class AudioControlService : Service() {
             guard.active = connected
             updateProxy()
             // Who holds focus right now decides whether the helper has to speak up.
-            requestScans(*CAR_SCANS_MS)
+            requestScans(*CAR_SCANS_MS, important = true)
             if (connected) scheduleAutoReports("Android Auto connected")
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
@@ -265,6 +285,7 @@ class AudioControlService : Service() {
     override fun onDestroy() {
         instance = null
         handler.post {
+            stopping = true
             handler.removeCallbacksAndMessages(null)
             volumes.releaseAll()
             proxy.release()
@@ -275,6 +296,8 @@ class AudioControlService : Service() {
             if (deviceCallbackRegistered) audioManager.unregisterAudioDeviceCallback(deviceCallback)
             if (modeListenerRegistered) audioManager.removeOnModeChangedListener(modeListener)
             log.add("service", "stopped")
+            // A dump still running finishes on its own; its result has nowhere to go.
+            dumpThread.quitSafely()
             thread.quitSafely()
         }
         super.onDestroy()
@@ -315,7 +338,7 @@ class AudioControlService : Service() {
         guard.protectedPackages = cfg.passThroughPackages
         guard.active = car.isConnected
         updateProxy()
-        requestScans(0)
+        requestScans(0, important = true)
         publishApps()
     }
 
@@ -351,7 +374,7 @@ class AudioControlService : Service() {
         // A paused app keeping focus has the car; when it lets go nothing starts or stops playing,
         // so look again now and then while the car would otherwise be left out.
         if (connected && cfg.aaProxy && passThroughPlaying && holder != null && playing.none { it !in refused }) {
-            requestScans(FOCUS_POLL_MS)
+            requestScans(FOCUS_POLL_MS, important = true)
         }
     }
 
@@ -415,6 +438,8 @@ class AudioControlService : Service() {
     private fun updatePlaybackCallback(cfg: Config) {
         val want = cfg.volumes.values.any { it != 0f } || cfg.volumeNotification || cfg.aaProxy || panelOpen
         if (want && !playbackCallbackRegistered) {
+            // The first callback is then compared with what plays now, not with the last time.
+            playback.reset(audioManager.activePlaybackConfigurations.map(::playerOf))
             audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             playbackCallbackRegistered = true
         } else if (!want && playbackCallbackRegistered) {
@@ -433,64 +458,137 @@ class AudioControlService : Service() {
     }
 
     /**
-     * Asks for a player scan after each of [delaysMs]. Requests that land close together share one
-     * scan. Scans are spaced by at least twice what the last one took, and an app that starts and
-     * stops players all the time (a game) runs the budget down so they slow to a steady trickle:
-     * events can't keep the audio services busy dumping. Service thread only.
+     * Some player started, stopped or changed. Most of these calls are notification sounds and a
+     * player's own follow-up reports, which show nothing new (see PlaybackChanges). When a media
+     * player starts or stops and a level is set, look right away and again shortly after: the
+     * first look catches a player that just started, the later ones catch the next player while
+     * it's still being set up (a new track usually follows the old one stopping), which is early
+     * enough to have its level in place before it makes a sound.
      */
-    private fun requestScans(vararg delaysMs: Long) {
+    private fun onPlaybackChanged(configs: List<AudioPlaybackConfiguration>) {
         val now = SystemClock.elapsedRealtime()
-        for (delay in delaysMs) {
-            val at = now + delay
-            // A scan already due around then covers this one. The further off it is, the wider
-            // "around" gets, so a stream of events doesn't queue a follow-up scan for each.
-            val near = dueScans.floor(at + SCAN_MERGE_MS)
-            if (near == null || near < at - maxOf(SCAN_MERGE_MS, delay / 2)) dueScans.add(at)
+        val change = playback.update(configs.map(::playerOf), now)
+        if (playback.playing) lastPlayingAt = now
+        // Without notification access the car helper learns who is playing from scans alone, and
+        // an open panel shows what they found: neither is slowed down.
+        val forCar = proxy.enabled && car.isConnected
+        val important = forCar || panelOpen
+        val levels = volumes.hasTargets()
+        when (change) {
+            PlaybackChanges.Change.MEDIA -> requestScans(*if (levels) PLAYBACK_SCANS_MS else LIST_SCANS_MS, important = important)
+            // A navigation prompt or the assistant can have a level too: one look, right away.
+            PlaybackChanges.Change.OTHER -> requestScans(*if (levels) FIRST_LOOK_MS else LIST_SCANS_MS, important = important)
+            // A notification sound holds focus, and the car helper must not cut it off.
+            PlaybackChanges.Change.QUIET -> if (forCar) requestScans(*LIST_SCANS_MS, important = true)
+            // Maybe a player being set up: one look puts its level in place before it starts.
+            PlaybackChanges.Change.HIDDEN -> if (levels) requestScans(*FIRST_LOOK_MS)
+            PlaybackChanges.Change.NONE -> Unit
         }
-        while (dueScans.size > MAX_DUE_SCANS) dueScans.pollLast()
-        armScan(now)
     }
 
-    private fun armScan(now: Long) {
-        handler.removeCallbacks(scanTick)
-        val next = dueScans.firstOrNull() ?: return
-        refillScanBudget(now)
-        val gap = if (scanBudget >= 1) {
-            (2 * AudioDump.lastCaptureMs).coerceIn(MIN_SCAN_GAP_MS, MAX_SCAN_GAP_MS)
+    private fun playerOf(config: AudioPlaybackConfiguration) =
+        PlaybackChanges.Player(PlaybackChanges.keyOf(config.toString()), config.audioAttributes.usage)
+
+    /**
+     * Every [PERIODIC_MS] a scan re-checks each level against its engine, which only matters while
+     * something plays or just did. With nothing playing there is nothing to get wrong, and a new
+     * player is announced by the playback callback, so then only a slow check runs, in case one
+     * got past it.
+     */
+    private fun periodicCheck() {
+        if (!volumes.hasTargets()) {
+            publishApps()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (audioManager.activePlaybackConfigurations.any { !PlaybackChanges.isQuiet(it.audioAttributes.usage) }) {
+            lastPlayingAt = now
+        }
+        val lastScan = scans.lastEndAt
+        if (now - lastPlayingAt < RECENT_PLAYBACK_MS || lastScan == null || now - lastScan >= IDLE_CHECK_MS) {
+            requestScans(0)
         } else {
-            SCAN_REFILL_MS
+            publishApps()
         }
-        handler.postDelayed(scanTick, (maxOf(next, lastScanAt + gap) - now).coerceAtLeast(0))
     }
 
-    private fun refillScanBudget(now: Long) {
-        scanBudget = (scanBudget + (now - budgetAt).toDouble() / SCAN_REFILL_MS).coerceAtMost(SCAN_BUDGET.toDouble())
-        budgetAt = now
+    /**
+     * Asks for a player scan after each of [delaysMs]; see ScanScheduler for how they're merged,
+     * spaced and slowed down, and for [important]. Service thread only.
+     */
+    private fun requestScans(vararg delaysMs: Long, important: Boolean = false) {
+        scans.request(*delaysMs, important = important)
+        armScan()
     }
 
-    private fun runDueScan() {
-        val now = SystemClock.elapsedRealtime()
-        dueScans.headSet(now, true).clear()
-        lastScanAt = now
-        refillScanBudget(now)
-        scanBudget = (scanBudget - 1).coerceAtLeast(0.0)
+    private fun armScan() {
+        handler.removeCallbacks(scanTick)
+        if (stopping) return
+        val at = scans.nextAt() ?: return
+        handler.postDelayed(scanTick, (at - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+    }
+
+    /** Starts the scan that's due. The dump is read on the dump thread and comes back to [scanDone]. */
+    private fun startScan() {
+        if (stopping) return
+        if (!scans.start()) {
+            armScan()
+            return
+        }
+        val seq = ++scanSeq
+        awaitedScan = seq
+        handler.removeCallbacks(scanWatchdog)
+        handler.postDelayed(scanWatchdog, SCAN_TIMEOUT_MS)
+        dumpHandler.post {
+            val started = SystemClock.elapsedRealtime()
+            val dump = runCatching { AudioDump.capture(this) }
+            val took = SystemClock.elapsedRealtime() - started
+            handler.post { log.guard("rescan") { scanDone(seq, dump, took) } }
+        }
+    }
+
+    /**
+     * The dump hasn't come back in [SCAN_TIMEOUT_MS]: the audio service is stuck or very slow.
+     * Stop waiting for it. What it read is old by the time it comes, so it's dropped then, and the
+     * next scan starts after it: never two dumps at once.
+     */
+    private fun scanTimedOut() {
+        if (awaitedScan == 0) return
+        awaitedScan = 0
+        if (!warnedSlowScan) {
+            warnedSlowScan = true
+            log.add("volume", "a player scan hasn't come back in ${SCAN_TIMEOUT_MS / 1000} s; carrying on without it")
+        }
+    }
+
+    private fun scanDone(seq: Int, result: Result<AudioDump?>, took: Long) {
+        if (stopping) return
+        val attachedBefore = volumes.attachedCount()
         try {
-            rescanNow()
+            if (seq == awaitedScan) {
+                awaitedScan = 0
+                handler.removeCallbacks(scanWatchdog)
+                warnedSlowScan = false
+                result.exceptionOrNull()?.let { log.add("error", "rescan: ${it.javaClass.simpleName}: ${it.message}") }
+                applyScan(result.getOrNull())
+            }
         } finally {
-            armScan(SystemClock.elapsedRealtime())
+            // A scan that put a level on a new session is worth keeping up (see ScanScheduler).
+            scans.finished(took, foundNew = volumes.attachedCount() > attachedBefore)
+            armScan()
         }
     }
 
     /** Check every effect on the next few scans, and scan now. Service thread only. */
     private fun verifySoon() {
         verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
-        requestScans(0)
+        requestScans(0, important = true)
     }
 
     private fun outputsChanged() {
         if (!volumes.hasTargets()) return
         verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
-        requestScans(*OUTPUT_SCANS_MS)
+        requestScans(*OUTPUT_SCANS_MS, important = true)
     }
 
     /**
@@ -525,7 +623,7 @@ class AudioControlService : Service() {
 
     /** Refreshes the player list now, e.g. when the panel opens. Safe from any thread. */
     fun requestRescan() {
-        handler.post { requestScans(0) }
+        handler.post { log.guard("rescan") { requestScans(0, important = true) } }
     }
 
     /**
@@ -546,7 +644,11 @@ class AudioControlService : Service() {
         // The last known players are right for a level that's being dragged; a scan follows in
         // case the app started something since.
         lastDump?.let { syncVolumes(it) }
-        if (lastDump == null) requestScans(0) else if (dueScans.isEmpty()) requestScans(FOLLOW_UP_SCAN_MS)
+        if (lastDump == null) {
+            requestScans(0, important = true)
+        } else if (!scans.hasDue) {
+            requestScans(FOLLOW_UP_SCAN_MS, important = true)
+        }
         publishApps()
     }
 
@@ -589,8 +691,8 @@ class AudioControlService : Service() {
             .notify(NOTIFICATION_ID, notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput))
     }
 
-    private fun rescanNow() {
-        val dump = AudioDump.capture(this)
+    /** Takes in what a scan read; [dump] is null when it couldn't be read. */
+    private fun applyScan(dump: AudioDump?) {
         canReadPlayers = dump != null
         if (dump != null) lastDumpAt = SystemClock.elapsedRealtime()
         lastDump = dump ?: lastDump
@@ -673,7 +775,11 @@ class AudioControlService : Service() {
         guardFixes = guard.totalFixes,
         silentOutput = silentOutput,
         proxy = proxy.describe(),
-        scan = lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet",
+        scan = (lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet") + when {
+            scans.isRunning && awaitedScan == 0 -> ", the last one hasn't come back"
+            scans.isSlowedDown -> ", slowed down while playback keeps changing"
+            else -> ""
+        },
     )
 
     private fun startInForeground() {
@@ -695,11 +801,14 @@ class AudioControlService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_DEBOUNCE_MS = 150L
 
-        /** Scans after a playback change while a level is set: now, then as the next player appears. */
+        /** Scans after a media player started or stopped while a level is set: now, then as the next player appears. */
         private val PLAYBACK_SCANS_MS = longArrayOf(0, 120, 400, 1_200)
 
         /** Scans after a playback change when only the list of playing apps needs refreshing. */
         private val LIST_SCANS_MS = longArrayOf(250)
+
+        /** One look right away, for a player that may need a level and comes alone. */
+        private val FIRST_LOOK_MS = longArrayOf(0)
 
         /** Scans while an adjusted app's media session is loading or changing track. */
         private val SESSION_SCANS_MS = longArrayOf(0, 120, 300, 550, 900, 1_400, 2_000, 3_000)
@@ -707,15 +816,13 @@ class AudioControlService : Service() {
         /** Scans after the outputs changed: the session moves to its new output within a moment. */
         private val OUTPUT_SCANS_MS = longArrayOf(150, 700, 2_000)
         private const val FOLLOW_UP_SCAN_MS = 400L
-        private const val SCAN_MERGE_MS = 40L
-        private const val MIN_SCAN_GAP_MS = 50L
-        private const val MAX_SCAN_GAP_MS = 1_000L
-        private const val MAX_DUE_SCANS = 16
-
-        /** Scans allowed in a burst, and how long each one takes to earn back. */
-        private const val SCAN_BUDGET = 16
-        private const val SCAN_REFILL_MS = 750L
         private const val VERIFY_WINDOW_MS = 3_000L
+
+        /**
+         * How long a dump may take before it's given up on: they take 13-60 ms on the razr fold
+         * 2026, so this is far past any healthy one.
+         */
+        private const val SCAN_TIMEOUT_MS = 5_000L
 
         /** Scans after Android Auto connects or disconnects, to see who holds focus as it settles. */
         private val CAR_SCANS_MS = longArrayOf(0, 600, 1_800, 4_000)
@@ -734,7 +841,12 @@ class AudioControlService : Service() {
             AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST,
             AudioDeviceInfo.TYPE_HEARING_AID,
         )
+        /** How often [periodicCheck] runs. */
         private const val PERIODIC_MS = 30_000L
+
+        /** It scans while something plays or played this recently, and otherwise once every [IDLE_CHECK_MS]. */
+        private const val RECENT_PLAYBACK_MS = 60_000L
+        private const val IDLE_CHECK_MS = 5 * 60_000L
         private const val RESUME_AFTER_CALL_MS = 1_500L
 
         val log = EventLog()
