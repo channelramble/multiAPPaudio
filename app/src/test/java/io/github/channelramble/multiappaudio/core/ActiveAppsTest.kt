@@ -93,6 +93,18 @@ class ActiveAppsTest {
     }
 
     @Test
+    fun asksForEachNameOncePerList() {
+        // A name can change between two asks (AppLabels.clear after an update), and a sort that
+        // asked again mid-way could get two answers for one app.
+        val three = ActiveApps({ uid -> listOf("app$uid") }, OWN)
+        three.update(listOf(player(10_003, "started"), player(10_001, "started"), player(10_002, "started")), now = 0)
+        val asked = ArrayList<String>()
+        val expected = listOf("app10001", "app10002", "app10003")
+        assertEquals(expected, three.list(0) { asked += it; it }.map { it.pkg })
+        assertEquals(expected, asked.sorted())
+    }
+
+    @Test
     fun looksUpEachUidOncePerUpdate() {
         var lookups = 0
         val counting = ActiveApps({ uid -> lookups++; packages[uid].orEmpty() }, OWN)

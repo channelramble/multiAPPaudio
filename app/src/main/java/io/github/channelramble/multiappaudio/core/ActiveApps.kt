@@ -55,17 +55,22 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
         muted = silenced - heard
     }
 
-    /** Playing apps plus ones that stopped moments ago, alphabetical so rows don't jump around. */
+    /**
+     * Playing apps plus ones that stopped moments ago, alphabetical so rows don't jump around.
+     * Each name is asked for once: an app's name can change between two asks (AppLabels.clear
+     * after an update), and the sort needs one answer per app.
+     */
     fun list(now: Long, label: (String) -> String): List<App> {
         stoppedAt.values.removeAll { now - it >= LINGER_MS }
-        return (playing + stoppedAt.keys).map { pkg ->
+        val names = (playing + stoppedAt.keys).associateWith { label(it).lowercase() }
+        return names.keys.sortedBy { names.getValue(it) }.map { pkg ->
             val state = when (pkg) {
                 in playing -> State.PLAYING
                 in paused -> State.PAUSED
                 else -> State.STOPPED
             }
             App(pkg, state, muted = pkg in muted)
-        }.sortedBy { label(it.pkg).lowercase() }
+        }
     }
 
     /** The apps playing right now, as of the last [update]. */
