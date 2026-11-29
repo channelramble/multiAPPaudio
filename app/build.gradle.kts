@@ -33,6 +33,11 @@ android {
     }
 
     buildTypes {
+        // Debug builds install beside the release (own package and name), for trying changes on
+        // a phone without touching the installed app.
+        debug {
+            applicationIdSuffix = ".dev"
+        }
         release {
             isMinifyEnabled = false
             if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")

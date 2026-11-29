@@ -48,6 +48,11 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getInt(KEY_VOLUME_STEP, DEFAULT_VOLUME_STEP).takeIf { it in VOLUME_STEPS } ?: DEFAULT_VOLUME_STEP
         set(v) = prefs.edit().putInt(KEY_VOLUME_STEP, v).apply()
 
+    /** Where the App volume panel opens: dropping down from the top (default) or up from the bottom. */
+    var panelAtTop: Boolean
+        get() = prefs.getBoolean(KEY_PANEL_AT_TOP, true)
+        set(v) = prefs.edit().putBoolean(KEY_PANEL_AT_TOP, v).apply()
+
     /** Keep the helper, and with it the App volume notification, running even when idle. */
     var volumeNotification: Boolean
         get() = prefs.getBoolean(KEY_VOLUME_NOTIFICATION, true)
@@ -132,6 +137,7 @@ class Config(private val prefs: SharedPreferences) {
     companion object {
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"
+        private const val KEY_PANEL_AT_TOP = "panel_at_top"
         private const val KEY_ALLOW_BOOST = "allow_boost"
         private const val KEY_VOLUME_STEP = "volume_step"
         const val DEFAULT_VOLUME_STEP = 1

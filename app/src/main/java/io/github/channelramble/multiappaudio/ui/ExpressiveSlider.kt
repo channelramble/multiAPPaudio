@@ -1,0 +1,308 @@
+package io.github.channelramble.multiappaudio.ui
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.SeekBar
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The Material 3 Expressive slider: a thick rounded track split by a slim bar handle, with a gap
+ * either side of it and a stop dot at the end of the inactive part. The handle thins while it's
+ * held. Tap anywhere to jump there; drag sideways to slide (a vertical drag is left to the list
+ * around it). [detent], when set, is marked on the track and holds the value briefly as you pass
+ * it, with a tick.
+ *
+ * Reads to TalkBack as a seek bar, with the value from [describe].
+ */
+class ExpressiveSlider(context: Context, private val palette: Palette) : View(context) {
+
+    interface Listener {
+        fun onValueChanged(value: Int, fromUser: Boolean)
+        fun onStartTracking() {}
+        fun onStopTracking() {}
+    }
+
+    var listener: Listener? = null
+
+    var max: Int = 100
+        set(v) {
+            field = max(1, v)
+            if (value > field) value = field
+            invalidate()
+        }
+
+    var value: Int = 0
+        private set
+
+    var detent: Int? = null
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    /** How much one accessibility or arrow-key step moves the value. */
+    var step: Int = 1
+
+    /** The value as read out by TalkBack. */
+    var describe: (Int) -> String = { "$it%" }
+
+    private val trackHeight = dp(16f)
+    private val handleWidth = dp(4f)
+    private val handleWidthPressed = dp(2f)
+    private val handleHeight = dp(44f)
+    private val gap = dp(6f)
+    private val innerRadius = dp(2f)
+    private val dotRadius = dp(2f)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
+    private val inactivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.secondaryContainer }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
+    private val dotOnInactive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
+    private val dotOnActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.onPrimary }
+    private val path = Path()
+    private val rect = RectF()
+    private val radii = FloatArray(8)
+
+    private var currentHandleWidth = handleWidth
+    private var handleAnimator: ValueAnimator? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var atDetent = false
+
+    init {
+        isFocusable = true
+        isClickable = true
+        minimumHeight = dp(48f).toInt()
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    /** Sets the value from code (no listener call for user changes). */
+    fun setValue(v: Int) {
+        val next = v.coerceIn(0, max)
+        if (next == value) return
+        value = next
+        atDetent = detent == next
+        invalidate()
+        listener?.onValueChanged(next, false)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredHeight = max(minimumHeight, (handleHeight + dp(4f)).toInt()) + paddingTop + paddingBottom
+        setMeasuredDimension(
+            getDefaultSize(suggestedMinimumWidth, widthMeasureSpec),
+            resolveSize(desiredHeight, heightMeasureSpec),
+        )
+    }
+
+    private val left get() = paddingLeft + handleWidth / 2
+    private val right get() = width - paddingRight - handleWidth / 2
+
+    private fun xFor(v: Int): Float = left + (right - left) * v / max.toFloat()
+
+    override fun onDraw(canvas: Canvas) {
+        val cy = height / 2f
+        val top = cy - trackHeight / 2
+        val bottom = cy + trackHeight / 2
+        val outer = trackHeight / 2
+        val x = xFor(value)
+        val startX = paddingLeft.toFloat()
+        val endX = (width - paddingRight).toFloat()
+
+        // Active part: rounded at the start, nearly square where it meets the handle's gap.
+        val activeEnd = x - currentHandleWidth / 2 - gap
+        if (activeEnd - startX > 1f) {
+            drawSegment(canvas, startX, top, activeEnd, bottom, outer, min(innerRadius, (activeEnd - startX) / 2), activePaint)
+        }
+        // Inactive part, and the stop dot at its far end.
+        val inactiveStart = x + currentHandleWidth / 2 + gap
+        if (endX - inactiveStart > 1f) {
+            drawSegment(canvas, inactiveStart, top, endX, bottom, min(innerRadius, (endX - inactiveStart) / 2), outer, inactivePaint)
+            if (value < max) canvas.drawCircle(endX - outer, cy, dotRadius, dotOnInactive)
+        }
+        // The detent mark (100% when boost is on), unless the handle is on it.
+        detent?.let { d ->
+            if (d in 1 until max && d != value) {
+                val dx = xFor(d)
+                val paint = if (d < value) dotOnActive else dotOnInactive
+                if (abs(dx - x) > gap + currentHandleWidth) canvas.drawCircle(dx, cy, dotRadius, paint)
+            }
+        }
+        // Handle.
+        rect.set(x - currentHandleWidth / 2, cy - handleHeight / 2, x + currentHandleWidth / 2, cy + handleHeight / 2)
+        canvas.drawRoundRect(rect, currentHandleWidth / 2, currentHandleWidth / 2, handlePaint)
+    }
+
+    private fun drawSegment(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, startR: Float, endR: Float, paint: Paint) {
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val leftR = if (rtl) endR else startR
+        val rightR = if (rtl) startR else endR
+        radii[0] = leftR; radii[1] = leftR
+        radii[2] = rightR; radii[3] = rightR
+        radii[4] = rightR; radii[5] = rightR
+        radii[6] = leftR; radii[7] = leftR
+        rect.set(l, t, r, b)
+        path.reset()
+        path.addRoundRect(rect, radii, Path.Direction.CW)
+        canvas.drawPath(path, paint)
+    }
+
+    // ------------------------------------------------------------------------------ input
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                dragging = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging) {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (dx > touchSlop && dx > dy) startDrag()
+                    else if (dy > touchSlop) return false // a vertical drag belongs to the list
+                }
+                if (dragging) setFromX(event.x)
+            }
+            MotionEvent.ACTION_UP -> {
+                if (dragging) {
+                    stopDrag()
+                } else if (abs(event.x - downX) <= touchSlop && abs(event.y - downY) <= touchSlop) {
+                    // A tap jumps there.
+                    listener?.onStartTracking()
+                    setFromX(event.x)
+                    listener?.onStopTracking()
+                    performClick()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> if (dragging) stopDrag()
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    private fun startDrag() {
+        dragging = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+        listener?.onStartTracking()
+        animateHandle(handleWidthPressed)
+    }
+
+    private fun stopDrag() {
+        dragging = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        animateHandle(handleWidth)
+        listener?.onStopTracking()
+    }
+
+    private fun setFromX(x: Float) {
+        val fraction = ((x - left) / (right - left)).coerceIn(0f, 1f)
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        var v = ((if (rtl) 1 - fraction else fraction) * max).roundToInt()
+        val d = detent
+        if (d != null && v != d && abs(v - d) <= DETENT_HOLD) v = d
+        if (d != null && v == d && !atDetent) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if ((v == 0 || v == max) && v != value) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        atDetent = d != null && v == d
+        setFromUser(v)
+    }
+
+    private fun setFromUser(v: Int) {
+        val next = v.coerceIn(0, max)
+        if (next == value) return
+        value = next
+        invalidate()
+        listener?.onValueChanged(next, true)
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+    }
+
+    private fun animateHandle(target: Float) {
+        handleAnimator?.cancel()
+        handleAnimator = ValueAnimator.ofFloat(currentHandleWidth, target).apply {
+            duration = 150
+            addUpdateListener {
+                currentHandleWidth = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val delta = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (rtl) -step else step
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (rtl) step else -step
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        listener?.onStartTracking()
+        setFromUser(value + delta)
+        listener?.onStopTracking()
+        return true
+    }
+
+    // ------------------------------------------------------------------------------ accessibility
+
+    override fun getAccessibilityClassName(): CharSequence = SeekBar::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = SeekBar::class.java.name
+        info.rangeInfo = AccessibilityNodeInfo.RangeInfo(
+            AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0f, max.toFloat(), value.toFloat(),
+        )
+        info.stateDescription = describe(value)
+        if (isEnabled) {
+            if (value > 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            if (value < max) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (!isEnabled) return super.performAccessibilityAction(action, arguments)
+        val target = when (action) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> value + step
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> value - step
+            android.R.id.accessibilityActionSetProgress ->
+                arguments?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE)?.roundToInt()
+                    ?: return false
+            else -> return super.performAccessibilityAction(action, arguments)
+        }
+        listener?.onStartTracking()
+        setFromUser(target)
+        listener?.onStopTracking()
+        return true
+    }
+
+    private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
+
+    private companion object {
+        /** How close (in value steps) the slider holds at the detent as you pass it. */
+        const val DETENT_HOLD = 4
+    }
+}

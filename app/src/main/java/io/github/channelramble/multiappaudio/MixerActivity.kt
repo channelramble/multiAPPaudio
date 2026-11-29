@@ -1,15 +1,12 @@
 package io.github.channelramble.multiappaudio
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.ClipDrawable
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,55 +16,72 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
-import android.view.animation.AccelerateInterpolator
-import android.view.animation.DecelerateInterpolator
-import android.widget.Button
+import android.view.WindowInsetsController
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import io.github.channelramble.multiappaudio.core.ActiveApps
 import io.github.channelramble.multiappaudio.core.AppLabels
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
-import kotlin.math.abs
+import io.github.channelramble.multiappaudio.ui.Expressive
+import io.github.channelramble.multiappaudio.ui.Expressive.style
+import io.github.channelramble.multiappaudio.ui.ExpressiveSlider
+import io.github.channelramble.multiappaudio.ui.Palette
 
 /**
  * The App volume panel: a sheet over whatever app is open, with a slider for each app that's
- * playing. Opened from the App volume notification, the Quick Settings tile or the main screen;
- * changes apply while you drag.
+ * playing. It drops down from the top of the screen, next to the notification shade it's usually
+ * opened from, or rises from the bottom (Settings > App volume panel). The app behind is blurred
+ * where the phone allows it. Opened from the App volume notification, the Quick Settings tile or
+ * the main screen; changes apply while you drag. Swipe it away, tap outside it, or go back to
+ * close it.
  */
 class MixerActivity : Activity() {
 
-    private class Row(val state: TextView, val seek: SeekBar, val percent: TextView, val mute: ImageButton)
+    private class Row(
+        val name: String,
+        val item: LinearLayout,
+        val itemBackground: GradientDrawable,
+        val state: TextView,
+        val slider: ExpressiveSlider,
+        val percent: TextView,
+        val mute: ImageButton,
+        val muteBackground: GradientDrawable,
+    )
 
     private val config by lazy { Config.of(this) }
     private val labels by lazy { AppLabels(packageManager) }
+    private val palette by lazy { Palette(this) }
     private val main = Handler(Looper.getMainLooper())
     private val rows = HashMap<String, Row>()
     private val levelBeforeMute = HashMap<String, Int>()
     private var shown: List<String>? = null
     private var dragging = 0
     private var closing = false
+    private var frosted = false
+    private var blurRadius = 0
+    private var blurAnimator: ValueAnimator? = null
+    private val atTop by lazy { config.panelAtTop }
+    private lateinit var blur: Expressive.Blur
 
     private lateinit var scrim: View
     private lateinit var sheet: LinearLayout
+    private lateinit var sheetBackground: GradientDrawable
     private lateinit var statusText: TextView
     private lateinit var rowList: LinearLayout
     private lateinit var emptyText: TextView
-
-    private val surface by lazy { blend(themeColor(android.R.attr.colorBackground), themeColor(android.R.attr.colorForeground), 0.05f) }
-    private val onSurface by lazy { themeColor(android.R.attr.textColorPrimary) }
-    private val onSurfaceVariant by lazy { themeColor(android.R.attr.textColorSecondary) }
-    private val accent by lazy { themeColor(android.R.attr.colorAccent) }
 
     private val poll = object : Runnable {
         override fun run() {
@@ -83,16 +97,33 @@ class MixerActivity : Activity() {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
         }
         // Edge-to-edge everywhere (Android 15+ enforces it anyway): the sheet runs under the
-        // navigation bar and pads itself from the insets.
+        // status or navigation bar and pads itself from the insets.
         if (Build.VERSION.SDK_INT < 35) {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
         }
+        // The bar the sheet sits under takes the sheet's contrast; the other sits on the scrim.
+        val light = !palette.dark
+        window.insetsController?.setSystemBarsAppearance(
+            (if (light && atTop) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0) or
+                (if (light && !atTop) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0),
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
         setContentView(buildUi())
+        blur = Expressive.Blur(this) { enabled ->
+            frosted = enabled
+            applySurfaces()
+            if (!closing) animateBlur(if (enabled) dp(BLUR_DP) else 0, BLUR_IN_MS)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { close() }
         }
         animateIn()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        blur.start()
     }
 
     override fun onResume() {
@@ -113,6 +144,7 @@ class MixerActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        blur.stop()
         // A panel left behind (Home, screen off) would come back stale; start fresh next time.
         if (!isChangingConfigurations && !isFinishing) finish()
     }
@@ -133,21 +165,22 @@ class MixerActivity : Activity() {
     private fun buildUi(): View {
         val root = FrameLayout(this)
         scrim = View(this).apply {
-            setBackgroundColor(SCRIM)
             alpha = 0f
             setOnClickListener { close() }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
+        val r = dp(SHEET_RADIUS_DP).toFloat()
+        sheetBackground = Expressive.shape(
+            palette.surfaceContainer,
+            radii = if (atTop) Expressive.corners(0f, 0f, r, r) else Expressive.corners(r, r, 0f, 0f),
+        )
         sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true // taps on the sheet must not reach the scrim
-            val r = dp(28).toFloat()
-            background = GradientDrawable().apply {
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                setColor(surface)
-            }
-            setPadding(dp(SHEET_PADDING_DP), dp(10), dp(SHEET_PADDING_DP), dp(12))
+            background = sheetBackground
+            accessibilityPaneTitle = getString(R.string.mixer_title)
         }
         val wide = resources.configuration.screenWidthDp >= WIDE_SCREEN_DP
         root.addView(
@@ -155,59 +188,94 @@ class MixerActivity : Activity() {
             FrameLayout.LayoutParams(
                 if (wide) dp(SHEET_MAX_WIDTH_DP) else ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+                (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL,
             )
         )
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            sheet.setPadding(dp(SHEET_PADDING_DP) + bars.left, dp(10), dp(SHEET_PADDING_DP) + bars.right, dp(12) + bars.bottom)
+            val side = dp(SHEET_PADDING_DP)
+            sheet.setPadding(
+                side + bars.left,
+                if (atTop) bars.top + dp(12) else dp(6),
+                side + bars.right,
+                if (atTop) dp(6) else bars.bottom + dp(12),
+            )
             insets
         }
 
-        sheet.addView(View(this).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
-                setColor(withAlpha(onSurfaceVariant, 0.4f))
+        val handle = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(10))
+            addView(View(this@MixerActivity).apply {
+                background = Expressive.shape(Palette.alpha(palette.onSurfaceVariant, 0.4f), dp(2).toFloat())
+            }, LinearLayout.LayoutParams(dp(32), dp(4)))
+            contentDescription = "Close"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(10))
+            addView(TextView(this@MixerActivity).apply {
+                text = getString(R.string.mixer_title)
+                style(Expressive.Type.HEADLINE, palette.onSurface)
+                isFocusable = true
+            })
+            statusText = TextView(this@MixerActivity).apply {
+                style(Expressive.Type.BODY_SMALL, palette.onSurfaceVariant)
+                setPadding(0, dp(2), 0, 0)
             }
-        }, LinearLayout.LayoutParams(dp(32), dp(4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(14)
-        })
-        sheet.addView(text(getString(R.string.mixer_title), 22f, onSurface).apply { setTypeface(typeface, Typeface.BOLD) })
-        statusText = text("", 13f, onSurfaceVariant).apply { setPadding(0, dp(2), 0, dp(6)) }
-        sheet.addView(statusText)
+            addView(statusText)
+        }
+        val drag = SheetDrag()
+        handle.setOnTouchListener(drag)
+        header.setOnTouchListener(drag)
 
         rowList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val maxListHeight = (resources.displayMetrics.heightPixels * LIST_MAX_SCREEN_FRACTION).toInt()
-        sheet.addView(MaxHeightScrollView(this, maxListHeight).apply {
+        val list = MaxHeightScrollView(this, maxListHeight).apply {
             isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             addView(rowList)
-        })
-        emptyText = text(
-            "Nothing is playing right now. Start music or a video and it shows up here.",
-            14f, onSurfaceVariant,
-        ).apply {
-            setPadding(0, dp(12), 0, dp(12))
+        }
+        emptyText = TextView(this).apply {
+            text = "Nothing is playing right now. Start music or a video and it shows up here."
+            style(Expressive.Type.BODY, palette.onSurfaceVariant)
+            setPadding(dp(4), dp(8), dp(4), dp(12))
             visibility = View.GONE
         }
-        sheet.addView(emptyText)
-
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(8), 0, 0)
+            addView(View(this@MixerActivity), LinearLayout.LayoutParams(0, 0, 1f))
+            addView(textButton("Settings") { openSettings() })
         }
-        footer.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
-        footer.addView(flatButton("Settings") { openSettings() })
-        sheet.addView(footer)
+
+        if (atTop) {
+            sheet.addView(header)
+            sheet.addView(list)
+            sheet.addView(emptyText)
+            sheet.addView(footer)
+            sheet.addView(handle)
+        } else {
+            sheet.addView(handle)
+            sheet.addView(header)
+            sheet.addView(list)
+            sheet.addView(emptyText)
+            sheet.addView(footer)
+        }
+        applySurfaces()
         return root
     }
 
-    private fun buildRow(app: ActiveApps.App): View {
+    private fun buildRow(app: ActiveApps.App): Row {
         val pkg = app.pkg
-        val container = LinearLayout(this).apply {
+        val name = labels.label(pkg)
+        val itemBackground = Expressive.shape(palette.surfaceContainerHighest, dp(ITEM_RADIUS_DP).toFloat())
+        val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, dp(2))
+            background = itemBackground
+            setPadding(dp(16), dp(12), dp(10), dp(6))
         }
 
         val top = LinearLayout(this).apply {
@@ -217,74 +285,101 @@ class MixerActivity : Activity() {
         top.addView(ImageView(this).apply {
             setImageDrawable(runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
-        top.addView(text(labels.label(pkg), 16f, onSurface).apply {
+        }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
+        top.addView(TextView(this).apply {
+            text = name
+            style(Expressive.Type.TITLE, palette.onSurface)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            typeface = Typeface.create(typeface, 500, false)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val state = text("", 13f, onSurfaceVariant)
+        val state = TextView(this).apply {
+            style(Expressive.Type.LABEL_SMALL, palette.onSurfaceVariant)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
         top.addView(state)
-        container.addView(top)
+        item.addView(top)
 
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
         }
+        val muteBackground = Expressive.shape(Color.TRANSPARENT, dp(20).toFloat())
         val mute = ImageButton(this).apply {
-            background = themeDrawable(android.R.attr.selectableItemBackgroundBorderless)
-            imageTintList = ColorStateList.valueOf(onSurfaceVariant)
+            background = Expressive.ripple(muteBackground, Palette.alpha(palette.onSurface, 0.12f),
+                Expressive.shape(Color.WHITE, dp(20).toFloat()))
+            scaleType = ImageView.ScaleType.CENTER
             setOnClickListener { toggleMute(pkg) }
         }
         // Pulled left so the speaker lines up under the app icon.
-        bottom.addView(mute, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = -dp(8) })
-        bottom.addView(stepButton(R.drawable.ic_remove, "${labels.label(pkg)} quieter", pkg, up = false))
-        val seek = SeekBar(this).apply {
+        bottom.addView(mute, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = -dp(4) })
+        bottom.addView(stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false))
+        val slider = ExpressiveSlider(this, palette).apply {
             max = config.maxPercent
-            styleSlider(this, notchAt100 = max > 100)
-            contentDescription = "${labels.label(pkg)} volume"
+            detent = if (max > 100) 100 else null
+            step = config.volumeStep
+            contentDescription = "$name volume"
+            setPadding(dp(4), 0, dp(4), 0)
         }
-        bottom.addView(seek, LinearLayout.LayoutParams(0, dp(44), 1f))
-        bottom.addView(stepButton(R.drawable.ic_add, "${labels.label(pkg)} louder", pkg, up = true))
-        val percent = text("", 14f, onSurface).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        bottom.addView(slider, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bottom.addView(stepButton(R.drawable.ic_add, "$name louder", pkg, up = true))
+        val percent = TextView(this).apply {
+            style(Expressive.Type.LABEL, palette.onSurface)
+            gravity = Gravity.CENTER
             fontFeatureSettings = "tnum"
-            background = themeDrawable(android.R.attr.selectableItemBackground)
-            contentDescription = "Reset ${labels.label(pkg)} to 100%"
+            background = Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.12f),
+                Expressive.shape(Color.WHITE, dp(18).toFloat()))
+            contentDescription = "Reset $name to 100%"
             setOnClickListener { setLevel(pkg, 100) }
         }
-        bottom.addView(percent, LinearLayout.LayoutParams(dp(60), dp(44)))
-        container.addView(bottom)
+        bottom.addView(percent, LinearLayout.LayoutParams(dp(56), dp(40)))
+        item.addView(bottom)
 
-        val row = Row(state, seek, percent, mute)
+        val row = Row(name, item, itemBackground, state, slider, percent, mute, muteBackground)
         showState(row, app)
         val start = level(pkg)
-        seek.progress = start
+        slider.setValue(start)
         showLevel(row, start)
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            private var atDetent = start == 100
-
-            override fun onProgressChanged(s: SeekBar, value: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                // With boost on, 100% (unchanged) sits mid-track: a soft detent there, with a tick.
-                val boost = s.max > 100
-                val v = if (boost && value != 100 && abs(value - 100) <= DETENT) 100 else value
-                if (v != value) s.progress = v
-                if (boost && v == 100 && !atDetent) s.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                atDetent = v == 100
-                setLevel(pkg, v, fromSlider = true)
+        slider.listener = object : ExpressiveSlider.Listener {
+            override fun onValueChanged(value: Int, fromUser: Boolean) {
+                if (fromUser) setLevel(pkg, value, fromSlider = true)
             }
 
-            override fun onStartTrackingTouch(s: SeekBar) {
+            override fun onStartTracking() {
                 dragging++
             }
 
-            override fun onStopTrackingTouch(s: SeekBar) {
+            override fun onStopTracking() {
                 dragging--
             }
-        })
+        }
         rows[pkg] = row
-        return container
+        return row
+    }
+
+    /** Grouped list: the first and last items get the big corners, the ones between small ones. */
+    private fun shapeRows() {
+        val n = rowList.childCount
+        val big = dp(ITEM_RADIUS_DP).toFloat()
+        val small = dp(ITEM_INNER_RADIUS_DP).toFloat()
+        for (i in 0 until n) {
+            val row = rows.values.firstOrNull { it.item === rowList.getChildAt(i) } ?: continue
+            val t = if (i == 0) big else small
+            val b = if (i == n - 1) big else small
+            row.itemBackground.cornerRadii = Expressive.corners(t, t, b, b)
+            (row.item.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = if (i == n - 1) 0 else dp(3)
+        }
+    }
+
+    /** Frosted where the phone blurs, solid where it doesn't. */
+    private fun applySurfaces() {
+        sheetBackground.setColor(
+            if (frosted) Palette.alpha(palette.surfaceContainer, if (palette.dark) SHEET_ALPHA_DARK else SHEET_ALPHA_LIGHT)
+            else palette.surfaceContainer
+        )
+        scrim.setBackgroundColor(if (frosted) SCRIM_FROSTED else SCRIM_SOLID)
+        val item = if (frosted) Palette.alpha(palette.surfaceContainerHighest, ITEM_ALPHA) else palette.surfaceContainerHighest
+        rows.values.forEach { it.itemBackground.setColor(item) }
     }
 
     // ------------------------------------------------------------------------------ state
@@ -297,6 +392,7 @@ class MixerActivity : Activity() {
             service == null -> "Starting…"
             !service.canReadPlayers ->
                 "Can't see which apps are playing, so changes won't apply yet (${AudioDump.lastFailure ?: "unknown reason"})."
+            service.silentOutput -> MixerNotification.SILENT_OUTPUT
             else -> "Changes apply as you drag. Tap a percentage to reset it."
         }
         val apps = service?.mixerApps ?: return
@@ -309,7 +405,9 @@ class MixerActivity : Activity() {
             shown = keys
             rows.clear()
             rowList.removeAllViews()
-            apps.forEach { rowList.addView(buildRow(it)) }
+            apps.forEach { rowList.addView(buildRow(it).item) }
+            shapeRows()
+            applySurfaces()
         } else {
             apps.forEach { app -> rows[app.pkg]?.let { showState(it, app) } }
         }
@@ -322,7 +420,7 @@ class MixerActivity : Activity() {
         config.setVolume(pkg, AppVolumes.percentToDb(percent))
         AudioControlService.volumesChanged(this)
         val row = rows[pkg] ?: return
-        if (!fromSlider) row.seek.progress = percent
+        if (!fromSlider) row.slider.setValue(percent)
         showLevel(row, percent)
     }
 
@@ -345,18 +443,24 @@ class MixerActivity : Activity() {
 
     private fun showLevel(row: Row, percent: Int) {
         row.percent.text = MixerNotification.percentText(percent)
-        row.mute.setImageResource(if (percent == 0) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
-        row.mute.contentDescription = if (percent == 0) "Unmute" else "Mute"
+        val muted = percent == 0
+        row.mute.setImageResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
+        row.mute.imageTintList = ColorStateList.valueOf(if (muted) palette.onPrimaryContainer else palette.onSurfaceVariant)
+        row.muteBackground.setColor(if (muted) palette.primaryContainer else Color.TRANSPARENT)
+        row.mute.contentDescription = if (muted) "Unmute ${row.name}" else "Mute ${row.name}"
+        row.mute.isSelected = muted
     }
 
     private fun showState(row: Row, app: ActiveApps.App) {
-        row.state.text = when {
-            app.blocked -> "Can't adjust"
-            app.state == ActiveApps.State.PLAYING -> "Playing"
-            app.state == ActiveApps.State.PAUSED -> "Paused"
-            else -> "Stopped"
+        val (label, fg, bg) = when {
+            app.blocked -> Triple("Can't adjust", palette.onErrorContainer, palette.errorContainer)
+            app.state == ActiveApps.State.PLAYING -> Triple("Playing", palette.onPrimaryContainer, palette.primaryContainer)
+            app.state == ActiveApps.State.PAUSED -> Triple("Paused", palette.onSurfaceVariant, Color.TRANSPARENT)
+            else -> Triple("Stopped", palette.onSurfaceVariant, Color.TRANSPARENT)
         }
-        row.state.setTextColor(if (app.state == ActiveApps.State.PLAYING && !app.blocked) accent else onSurfaceVariant)
+        row.state.text = label
+        row.state.setTextColor(fg)
+        row.state.background = Expressive.shape(bg, dp(12).toFloat())
     }
 
     // ------------------------------------------------------------------------------ actions
@@ -366,13 +470,18 @@ class MixerActivity : Activity() {
         finish()
     }
 
+    /** Where the sheet sits off screen: above it (top panel) or below it (bottom panel). */
+    private fun offscreen(): Float = if (atTop) -sheet.height.toFloat() else sheet.height.toFloat()
+
     private fun animateIn() {
         sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 sheet.viewTreeObserver.removeOnPreDrawListener(this)
-                sheet.translationY = sheet.height.toFloat()
-                sheet.animate().translationY(0f).setDuration(ANIM_IN_MS).setInterpolator(DecelerateInterpolator(2f)).start()
-                scrim.animate().alpha(1f).setDuration(ANIM_IN_MS).start()
+                sheet.translationY = offscreen()
+                sheet.animate().translationY(0f).setDuration(ANIM_IN_MS)
+                    .setInterpolator(Expressive.Spring(dampingRatio = 0.82f, stiffness = 420f, durationMs = ANIM_IN_MS))
+                    .start()
+                scrim.animate().alpha(1f).setDuration(SCRIM_MS).start()
                 return true
             }
         })
@@ -382,56 +491,94 @@ class MixerActivity : Activity() {
         if (closing) return
         closing = true
         scrim.animate().alpha(0f).setDuration(ANIM_OUT_MS).start()
-        sheet.animate().translationY(sheet.height.toFloat()).setDuration(ANIM_OUT_MS)
-            .setInterpolator(AccelerateInterpolator()).withEndAction { finish() }.start()
+        animateBlur(0, ANIM_OUT_MS)
+        sheet.animate().translationY(offscreen()).setDuration(ANIM_OUT_MS)
+            .setInterpolator(EMPHASIZED_ACCELERATE).withEndAction { finish() }.start()
+    }
+
+    /** Ramps the blur behind the window to [target] px. */
+    private fun animateBlur(target: Int, duration: Long) {
+        blurAnimator?.cancel()
+        if (Build.VERSION.SDK_INT < 31) return
+        blurAnimator = ValueAnimator.ofInt(blurRadius, target).apply {
+            this.duration = duration
+            addUpdateListener {
+                val radius = it.animatedValue as Int
+                if (radius != blurRadius) {
+                    blurRadius = radius
+                    Expressive.Blur.behind(window, radius)
+                }
+            }
+            start()
+        }
+    }
+
+    /** Drag the sheet's handle or heading towards its edge to close it, or let go to settle back. */
+    private inner class SheetDrag : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(this@MixerActivity).scaledTouchSlop
+        private var startY = 0f
+        private var tracking = false
+        private var velocity: VelocityTracker? = null
+
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            if (closing) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = e.rawY
+                    tracking = false
+                    velocity?.recycle()
+                    velocity = VelocityTracker.obtain().also { it.addMovement(e) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocity?.addMovement(e)
+                    val toward = towardEdge(e.rawY - startY)
+                    if (!tracking && toward > slop) tracking = true
+                    if (tracking) {
+                        // Towards the edge it follows the finger; the other way it resists.
+                        val offset = if (toward >= 0) toward else toward * 0.15f
+                        sheet.translationY = if (atTop) -offset else offset
+                        scrim.alpha = (1f - toward.coerceAtLeast(0f) / sheet.height * 0.8f).coerceIn(0f, 1f)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    velocity?.addMovement(e)
+                    velocity?.computeCurrentVelocity(1000)
+                    val fling = towardEdge(velocity?.yVelocity ?: 0f)
+                    velocity?.recycle()
+                    velocity = null
+                    val toward = towardEdge(e.rawY - startY)
+                    if (tracking && (toward > sheet.height * DISMISS_FRACTION || fling > dp(FLING_DP_PER_S))) {
+                        sheet.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
+                        close()
+                    } else if (tracking) {
+                        sheet.animate().translationY(0f).setDuration(SETTLE_MS)
+                            .setInterpolator(Expressive.Spring(dampingRatio = 0.7f, stiffness = 600f, durationMs = SETTLE_MS)).start()
+                        scrim.animate().alpha(1f).setDuration(SETTLE_MS).start()
+                    } else if (e.actionMasked == MotionEvent.ACTION_UP) {
+                        v.performClick()
+                    }
+                    tracking = false
+                }
+            }
+            return true
+        }
+
+        /** Distance or speed towards the sheet's own edge (up for the top panel). */
+        private fun towardEdge(dy: Float) = if (atTop) -dy else dy
     }
 
     // ------------------------------------------------------------------------------ helpers
 
-    /** Thicker track than the platform default; with boost on, a notch marks 100% mid-track. */
-    private fun styleSlider(seek: SeekBar, notchAt100: Boolean) {
-        val h = dp(6)
-        val track = GradientDrawable().apply {
-            cornerRadius = h / 2f
-            setColor(blend(surface, onSurface, 0.16f))
-        }
-        val fill = ClipDrawable(GradientDrawable().apply {
-            cornerRadius = h / 2f
-            setColor(accent)
-        }, Gravity.START, ClipDrawable.HORIZONTAL)
-        val notch = GradientDrawable().apply { setColor(surface) }
-        val layers = if (notchAt100) arrayOf<Drawable>(track, fill, notch) else arrayOf<Drawable>(track, fill)
-        seek.progressDrawable = LayerDrawable(layers).apply {
-            setId(0, android.R.id.background)
-            setId(1, android.R.id.progress)
-            if (notchAt100) {
-                setLayerGravity(2, Gravity.CENTER)
-                setLayerSize(2, dp(2), h)
-            }
-        }
-        seek.minHeight = h
-        seek.maxHeight = h
-        seek.thumb = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(accent)
-            setSize(dp(20), dp(20))
-        }
-        seek.splitTrack = false
-    }
-
-    private fun text(s: String, size: Float, color: Int) = TextView(this).apply {
-        text = s
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-        setTextColor(color)
-    }
-
     /**
-     * Small round tonal button, the same look as the notification's - / +. A tap moves one step;
-     * held for [HOLD_DELAY_MS] it keeps going by [HOLD_PERCENT] every [HOLD_REPEAT_MS] until let go.
+     * Round tonal - / + button whose corners tighten while held. A tap moves one step; held for
+     * [HOLD_DELAY_MS] it keeps going by [HOLD_PERCENT] every [HOLD_REPEAT_MS] until let go.
      */
     private fun stepButton(icon: Int, description: String, pkg: String, up: Boolean) = ImageButton(this).apply {
         setImageResource(icon)
-        background = getDrawable(R.drawable.mixer_button_bg)
+        imageTintList = ColorStateList.valueOf(palette.onSecondaryContainer)
+        val shape = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
+        val morph = Expressive.PressMorph(shape, dp(20).toFloat(), dp(10).toFloat())
+        background = Expressive.ripple(shape, Palette.alpha(palette.onSecondaryContainer, 0.12f))
         scaleType = ImageView.ScaleType.CENTER
         contentDescription = description
         var held = false
@@ -452,54 +599,37 @@ class MixerActivity : Activity() {
                 MotionEvent.ACTION_DOWN -> {
                     held = false
                     dragging++ // keep the rows (and this button) in place while it's down
+                    morph.press()
                     main.postDelayed(repeat, HOLD_DELAY_MS)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(repeat)
+                    morph.release()
                     dragging--
                 }
             }
             false // the button still draws its ripple and gets the tap
         }
         setOnClickListener { if (!held) nudge(pkg, up) }
-        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-            marginStart = dp(4)
-            marginEnd = dp(4)
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            marginStart = dp(2)
+            marginEnd = dp(2)
         }
     }
 
-    private fun flatButton(label: String, onClick: () -> Unit) =
-        Button(this, null, 0, android.R.style.Widget_DeviceDefault_Button_Borderless_Colored).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { onClick() }
-        }
+    private fun textButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        style(Expressive.Type.LABEL, palette.primary)
+        gravity = Gravity.CENTER
+        setPadding(dp(16), 0, dp(16), 0)
+        minHeight = dp(40)
+        background = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat()))
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+    }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    private fun themeColor(attr: Int): Int {
-        val tv = TypedValue()
-        theme.resolveAttribute(attr, tv, true)
-        return if (tv.resourceId != 0) getColor(tv.resourceId) else tv.data
-    }
-
-    private fun themeDrawable(attr: Int): Drawable? {
-        val a = obtainStyledAttributes(intArrayOf(attr))
-        return try {
-            a.getDrawable(0)
-        } finally {
-            a.recycle()
-        }
-    }
-
-    private fun blend(a: Int, b: Int, t: Float): Int = Color.rgb(
-        (Color.red(a) * (1 - t) + Color.red(b) * t).toInt(),
-        (Color.green(a) * (1 - t) + Color.green(b) * t).toInt(),
-        (Color.blue(a) * (1 - t) + Color.blue(b) * t).toInt(),
-    )
-
-    private fun withAlpha(color: Int, alpha: Float) =
-        Color.argb((alpha * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
     /** Wraps its content up to [maxHeight], then scrolls. */
     private class MaxHeightScrollView(context: Context, private val maxHeight: Int) : ScrollView(context) {
@@ -510,16 +640,29 @@ class MixerActivity : Activity() {
 
     companion object {
         private const val POLL_MS = 1_000L
-        private const val ANIM_IN_MS = 260L
-        private const val ANIM_OUT_MS = 180L
-        private const val DETENT = 4
+        private const val ANIM_IN_MS = 520L
+        private const val ANIM_OUT_MS = 200L
+        private const val SCRIM_MS = 240L
+        private const val SETTLE_MS = 380L
+        private const val BLUR_IN_MS = 260L
+        private const val BLUR_DP = 28
         private const val HOLD_DELAY_MS = 2_000L
         private const val HOLD_REPEAT_MS = 500L
         private const val HOLD_PERCENT = 1
-        private const val SCRIM = 0x66000000
+        private const val SCRIM_FROSTED = 0x33000000
+        private const val SCRIM_SOLID = 0x66000000
+        private const val SHEET_ALPHA_LIGHT = 0.78f
+        private const val SHEET_ALPHA_DARK = 0.82f
+        private const val ITEM_ALPHA = 0.62f
+        private const val SHEET_RADIUS_DP = 32
+        private const val ITEM_RADIUS_DP = 24
+        private const val ITEM_INNER_RADIUS_DP = 6
         private const val WIDE_SCREEN_DP = 600
         private const val SHEET_MAX_WIDTH_DP = 560
-        private const val SHEET_PADDING_DP = 20
+        private const val SHEET_PADDING_DP = 12
         private const val LIST_MAX_SCREEN_FRACTION = 0.6f
+        private const val DISMISS_FRACTION = 0.25f
+        private const val FLING_DP_PER_S = 900
+        private val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
     }
 }

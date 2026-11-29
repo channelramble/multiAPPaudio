@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Main screen: the page has its own heading, so no title bar. -->
+    <!-- Main screen: the page has its own heading, so no title bar. The window is translucent so
+         the screen behind it can be blurred (MainActivity sets the blur and a tinted background,
+         or a solid one where the phone doesn't blur windows). -->
     <style name="Theme.MultiAppAudio" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowLightStatusBar">@bool/light_bars</item>

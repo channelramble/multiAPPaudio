@@ -12,7 +12,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
+import android.content.res.ColorStateList
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.net.Uri
@@ -23,6 +24,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -37,6 +39,9 @@ import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.MultiVolume
 import io.github.channelramble.multiappaudio.core.ProblemReport
+import io.github.channelramble.multiappaudio.ui.Expressive
+import io.github.channelramble.multiappaudio.ui.Expressive.style
+import io.github.channelramble.multiappaudio.ui.Palette
 import java.util.concurrent.Executors
 
 /**
@@ -58,10 +63,10 @@ class MainActivity : Activity() {
             addView(text(caption, 13f, secondary = true))
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rounded(codeBackground)
-                setPadding(dp(12), dp(8), dp(4), 0)
+                background = surfaceShape(palette.surfaceContainerHighest, 18, FROSTED_INNER_ALPHA)
+                setPadding(dp(14), dp(10), dp(8), dp(8))
                 addView(body)
-                addView(flatButton("Copy") { copy(body.text.toString()) }, wrap().apply { gravity = Gravity.END })
+                addView(tonalButton("Copy") { copy(body.text.toString()) }, wrap().apply { gravity = Gravity.END })
             })
             visibility = View.GONE
         }
@@ -86,21 +91,15 @@ class MainActivity : Activity() {
     private var multiVolume: MultiVolume.Seen? = null
     private var rendering = false
 
-    private val night by lazy {
-        resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    }
-    private val accent by lazy { themeColor(android.R.attr.colorAccent) }
-    private val primaryText by lazy { themeColor(android.R.attr.textColorPrimary) }
-    private val secondaryText by lazy { themeColor(android.R.attr.textColorSecondary) }
-    private val cardBackground by lazy { blend(themeColor(android.R.attr.colorBackground), themeColor(android.R.attr.colorForeground), 0.06f) }
-    private val codeBackground by lazy { blend(themeColor(android.R.attr.colorBackground), themeColor(android.R.attr.colorForeground), 0.11f) }
-    private val statusDots by lazy {
-        mapOf(
-            Level.OK to dot(if (night) 0xFF81C995.toInt() else 0xFF1E8E3E.toInt()),
-            Level.WARN to dot(if (night) 0xFFFDD663.toInt() else 0xFFB06000.toInt()),
-            Level.OFF to dot(secondaryText),
-        )
-    }
+    private val palette by lazy { Palette(this) }
+    private val accent get() = palette.primary
+    private val primaryText get() = palette.onSurface
+    private val secondaryText get() = palette.onSurfaceVariant
+
+    /** Translucent over the blurred background where the phone blurs windows, solid where not. */
+    private var frosted = false
+    private val surfaces = ArrayList<Triple<GradientDrawable, Int, Float>>()
+    private lateinit var blur: Expressive.Blur
 
     private lateinit var column: LinearLayout
     private lateinit var setupCard: View
@@ -149,12 +148,29 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Decide before the first frame, so the page doesn't flash clear or solid.
+        frosted = Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled
         setContentView(buildUi())
+        applySurfaces()
+        blur = Expressive.Blur(this) { enabled ->
+            frosted = enabled
+            applySurfaces()
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        blur.start()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        blur.stop()
     }
 
     override fun onResume() {
@@ -186,13 +202,17 @@ class MainActivity : Activity() {
             }
         }
 
-        column.addView(text("Multi-App Audio", 26f, bold = true).apply { setPadding(0, dp(12), 0, dp(2)) })
-        column.addView(
-            text(
-                "Play several apps at once, set each app's volume, and stop Android Auto from " +
-                    "switching apps. No root needed.", 14f, secondary = true
-            )
-        )
+        column.addView(TextView(this).apply {
+            text = "Multi-App Audio"
+            style(Expressive.Type.DISPLAY, palette.onSurface)
+            setPadding(dp(4), dp(28), dp(4), dp(6))
+        })
+        column.addView(TextView(this).apply {
+            text = "Play several apps at once, set each app's volume, and stop Android Auto from " +
+                "switching apps. No root needed."
+            style(Expressive.Type.BODY_LARGE, palette.onSurfaceVariant)
+            setPadding(dp(4), 0, dp(4), dp(8))
+        })
 
         setupCard = card("Setup") {
             setupStatus = statusLine().also { addView(it) }
@@ -245,6 +265,10 @@ class MainActivity : Activity() {
             }.also { addView(it) }
             addView(summary("Turn apps that are playing up or down, right from the notification shade."))
             addView(button("Open App volume") { startActivity(Intent(this@MainActivity, MixerActivity::class.java)) })
+            addView(text("The volume panel opens from", 15f).apply { setPadding(0, dp(14), 0, dp(6)) })
+            addView(connectedGroup(listOf("Top", "Bottom"), if (config.panelAtTop) 0 else 1) { chosen ->
+                config.panelAtTop = chosen == 0
+            })
             if (Build.VERSION.SDK_INT >= 33) addView(flatButton("Add Quick Settings tile") { requestTile() })
             notificationSwitch = switch("Keep the App volume notification", config.volumeNotification) { on ->
                 config.volumeNotification = on
@@ -257,12 +281,12 @@ class MainActivity : Activity() {
                 render()
             }
             addView(boostSwitch)
-            stepValue = text("", 15f).apply { setTextColor(accent) }
+            stepValue = TextView(this@MainActivity).apply { style(Expressive.Type.LABEL, accent) }
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
-                background = themeDrawable(android.R.attr.selectableItemBackground)
+                setPadding(0, dp(14), dp(4), dp(14))
+                background = Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.10f), Expressive.shape(Color.WHITE, dp(12).toFloat()))
                 setOnClickListener { chooseStep() }
                 addView(
                     text("Each - / + tap changes volume by", 15f).apply { setPadding(0, 0, dp(12), 0) },
@@ -752,7 +776,9 @@ class MainActivity : Activity() {
      */
     private fun staleApps(unchosen: Set<String>, op: String): List<String> {
         if (unchosen.isEmpty()) return emptyList()
-        val (stillSet, undone) = unchosen.partition { AppOpModes.isIgnored(this, it, op) == true }
+        // Anything not back at Android's default is still in effect, including MODE_DEFAULT left by
+        // the old "… default" undo command, which audio treats as not allowed.
+        val (stillSet, undone) = unchosen.partition { AppOpModes.isRestored(this, it, op) == false }
         if (undone.isNotEmpty()) {
             if (op == AppOpModes.TAKE_AUDIO_FOCUS) config.knownPassThrough -= undone.toSet()
             else config.knownMuted -= undone.toSet()
@@ -770,84 +796,193 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
-    private fun themeColor(attr: Int): Int {
-        val tv = TypedValue()
-        theme.resolveAttribute(attr, tv, true)
-        return if (tv.resourceId != 0) getColor(tv.resourceId) else tv.data
-    }
-
-    private fun themeDrawable(attr: Int): Drawable? {
-        val a = obtainStyledAttributes(intArrayOf(attr))
-        return try {
-            a.getDrawable(0)
-        } finally {
-            a.recycle()
-        }
-    }
-
     private fun wrap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+    /** Window and surfaces: frosted glass over the blurred background, or solid colours. */
+    private fun applySurfaces() {
+        window.setBackgroundDrawable(
+            ColorDrawable(if (frosted) Palette.alpha(palette.surface, if (palette.dark) PAGE_ALPHA_DARK else PAGE_ALPHA_LIGHT) else palette.surface)
+        )
+        Expressive.Blur.background(window, if (frosted) dp(BLUR_DP) else 0)
+        for ((shape, color, alpha) in surfaces) shape.setColor(if (frosted) Palette.alpha(color, alpha) else color)
+    }
+
+    /** A rounded surface that turns translucent ([frostedAlpha]) over the blur. */
+    private fun surfaceShape(color: Int, radiusDp: Int, frostedAlpha: Float): GradientDrawable =
+        Expressive.shape(if (frosted) Palette.alpha(color, frostedAlpha) else color, dp(radiusDp).toFloat())
+            .also { surfaces += Triple(it, color, frostedAlpha) }
 
     private fun text(s: String, size: Float, bold: Boolean = false, secondary: Boolean = false, mono: Boolean = false) =
         TextView(this).apply {
             text = s
             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
-            if (mono) typeface = Typeface.MONOSPACE
+            typeface = when {
+                mono -> Typeface.MONOSPACE
+                bold -> Typeface.create(Typeface.DEFAULT, 600, false)
+                else -> Typeface.DEFAULT
+            }
             // A bare TextView defaults to the secondary color; be explicit either way.
             setTextColor(if (secondary) secondaryText else primaryText)
             setPadding(0, dp(4), 0, dp(4))
         }
 
-    private fun summary(s: String) = text(s, 14f, secondary = true)
+    private fun summary(s: String) = TextView(this).apply {
+        text = s
+        style(Expressive.Type.BODY, palette.onSurfaceVariant)
+        setPadding(0, dp(4), 0, dp(4))
+    }
 
-    private fun detail(s: String) = text(s, 13f, secondary = true).apply { setPadding(0, dp(6), 0, dp(2)) }
+    private fun detail(s: String) = TextView(this).apply {
+        text = s
+        style(Expressive.Type.BODY_SMALL, palette.onSurfaceVariant)
+        setPadding(0, dp(6), 0, dp(2))
+    }
 
+    /** A status pill: a dot and a short message on a tinted container. */
     private fun statusLine() = TextView(this).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        setTextColor(primaryText)
+        style(Expressive.Type.LABEL, palette.onSurface)
         gravity = Gravity.CENTER_VERTICAL
         compoundDrawablePadding = dp(8)
-        setPadding(0, dp(2), 0, dp(2))
+        setPadding(dp(12), dp(7), dp(14), dp(7))
+        layoutParams = wrap().apply {
+            topMargin = dp(6)
+            bottomMargin = dp(6)
+        }
     }
 
     private fun setStatus(view: TextView, level: Level, message: String) {
         view.text = message
-        view.setCompoundDrawablesRelativeWithIntrinsicBounds(statusDots.getValue(level), null, null, null)
+        val (container, content) = when (level) {
+            Level.OK -> palette.okContainer to palette.onOkContainer
+            Level.WARN -> palette.warnContainer to palette.onWarnContainer
+            Level.OFF -> palette.surfaceContainerHighest to palette.onSurfaceVariant
+        }
+        view.background = Expressive.shape(container, dp(16).toFloat())
+        view.setTextColor(content)
+        view.setCompoundDrawablesRelativeWithIntrinsicBounds(dot(content), null, null, null)
     }
 
     private fun dot(color: Int) = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(color)
-        setSize(dp(10), dp(10))
+        setSize(dp(8), dp(8))
     }
 
-    private fun rounded(color: Int) = GradientDrawable().apply {
-        cornerRadius = dp(12).toFloat()
-        setColor(color)
+    /** Gives [view] the expressive press: its corners tighten while held. */
+    private fun morphOnPress(view: View, shape: GradientDrawable, restDp: Int, pressedDp: Int) {
+        val morph = Expressive.PressMorph(shape, dp(restDp).toFloat(), dp(pressedDp).toFloat())
+        view.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> morph.press()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> morph.release()
+            }
+            false
+        }
     }
+
+    private fun pillButton(label: String, container: Int, content: Int, height: Int, onClick: () -> Unit) =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            stateListAnimator = null
+            style(Expressive.Type.LABEL, content)
+            minHeight = dp(height)
+            minimumHeight = dp(height)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(22), 0, dp(22), 0)
+            val shape = Expressive.shape(container, dp(height / 2).toFloat())
+            background = Expressive.ripple(shape, Palette.alpha(content, 0.14f))
+            morphOnPress(this, shape, height / 2, height / 4)
+            setOnClickListener { onClick() }
+        }
 
     /** The one filled button per card, for its main action. */
     private fun button(label: String, onClick: () -> Unit) =
-        Button(this, null, 0, android.R.style.Widget_DeviceDefault_Button_Colored).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { onClick() }
-            layoutParams = wrap().apply { topMargin = dp(6) }
+        pillButton(label, palette.primary, palette.onPrimary, 48, onClick).apply {
+            layoutParams = wrap().apply {
+                topMargin = dp(10)
+                bottomMargin = dp(4)
+            }
         }
+
+    /** Secondary action, tonal. */
+    private fun tonalButton(label: String, onClick: () -> Unit) =
+        pillButton(label, palette.secondaryContainer, palette.onSecondaryContainer, 40, onClick)
 
     /** Text-style button; pulled left so its label lines up with the text above. */
     private fun flatButton(label: String, onClick: () -> Unit) =
-        Button(this, null, 0, android.R.style.Widget_DeviceDefault_Button_Borderless_Colored).apply {
+        Button(this).apply {
             text = label
             isAllCaps = false
+            stateListAnimator = null
+            style(Expressive.Type.LABEL, palette.primary)
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(22).toFloat()))
             setOnClickListener { onClick() }
             layoutParams = wrap().apply { marginStart = -dp(12) }
         }
 
+    /**
+     * M3 Expressive connected button group: one choice of [options]; the chosen one is filled and
+     * fully round, the others squarer where they meet.
+     */
+    private fun connectedGroup(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(6) }
+        }
+        val buttons = ArrayList<Button>()
+        val shapes = ArrayList<GradientDrawable>()
+        fun paint(chosen: Int) {
+            val outer = dp(24).toFloat()
+            val inner = dp(8).toFloat()
+            buttons.forEachIndexed { i, b ->
+                val on = i == chosen
+                val start = if (i == 0 || on) outer else inner
+                val end = if (i == buttons.size - 1 || on) outer else inner
+                val rtl = group.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                val (l, r) = if (rtl) end to start else start to end
+                shapes[i].cornerRadii = Expressive.corners(l, r, r, l)
+                shapes[i].setColor(if (on) palette.primary else palette.surfaceContainerHighest)
+                b.setTextColor(if (on) palette.onPrimary else palette.onSurface)
+                b.isSelected = on
+                b.stateDescription = if (on) "Selected" else "Not selected"
+            }
+        }
+        options.forEachIndexed { i, label ->
+            val shape = GradientDrawable()
+            val b = Button(this).apply {
+                text = label
+                isAllCaps = false
+                stateListAnimator = null
+                style(Expressive.Type.LABEL, palette.onSurface)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                background = Expressive.ripple(shape, Palette.alpha(palette.onSurface, 0.12f))
+                setOnClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    paint(i)
+                    onSelect(i)
+                }
+            }
+            buttons += b
+            shapes += shape
+            group.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) marginStart = dp(2) })
+        }
+        paint(selected)
+        return group
+    }
+
     private fun switch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) = Switch(this).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        style(Expressive.Type.BODY_LARGE, palette.onSurface)
         isChecked = checked
+        minHeight = dp(52)
+        switchPadding = dp(16)
         setPadding(0, dp(8), 0, dp(8))
         setOnCheckedChangeListener { _, on -> if (!rendering) onChange(on) }
     }
@@ -859,10 +994,9 @@ class MainActivity : Activity() {
             content()
         }
         val toggle = TextView(this@MainActivity).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(accent)
-            setPadding(0, dp(10), 0, dp(6))
-            background = themeDrawable(android.R.attr.selectableItemBackground)
+            style(Expressive.Type.LABEL, accent)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Expressive.ripple(null, Palette.alpha(accent, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat()))
         }
         fun show(open: Boolean) {
             details.visibility = if (open) View.VISIBLE else View.GONE
@@ -871,31 +1005,32 @@ class MainActivity : Activity() {
         }
         toggle.setOnClickListener { show(details.visibility != View.VISIBLE) }
         show(false)
-        addView(toggle, wrap())
+        addView(toggle, wrap().apply { marginStart = -dp(12) })
         addView(details)
     }
 
     private fun card(title: String, content: LinearLayout.() -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(12), dp(16), dp(8))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
-            setColor(cardBackground)
-        }
+        setPadding(dp(20), dp(18), dp(20), dp(12))
+        background = surfaceShape(palette.surfaceContainerLow, CARD_RADIUS_DP, FROSTED_CARD_ALPHA)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(16) }
-        addView(text(title, 18f, bold = true))
+        ).apply { topMargin = dp(12) }
+        addView(TextView(this@MainActivity).apply {
+            text = title
+            style(Expressive.Type.TITLE_LARGE, palette.onSurface)
+            setPadding(0, 0, 0, dp(4))
+        })
         content()
     }
 
-    private fun blend(a: Int, b: Int, t: Float): Int = Color.rgb(
-        (Color.red(a) * (1 - t) + Color.red(b) * t).toInt(),
-        (Color.green(a) * (1 - t) + Color.green(b) * t).toInt(),
-        (Color.blue(a) * (1 - t) + Color.blue(b) * t).toInt(),
-    )
-
     companion object {
+        private const val BLUR_DP = 36
+        private const val PAGE_ALPHA_LIGHT = 0.55f
+        private const val PAGE_ALPHA_DARK = 0.62f
+        private const val FROSTED_CARD_ALPHA = 0.82f
+        private const val FROSTED_INNER_ALPHA = 0.9f
+        private const val CARD_RADIUS_DP = 28
         private const val POLL_MS = 2_500L
         private const val LOG_LINES = 80
 

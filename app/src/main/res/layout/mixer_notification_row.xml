@@ -25,6 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
             android:singleLine="true"
             android:textColor="@color/mixer_text"
             android:textSize="14sp" />
@@ -33,18 +34,21 @@
             android:id="@+id/level"
             style="@android:style/Widget.Material.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_height="8dp"
+            android:layout_marginTop="6dp"
             android:indeterminate="false"
             android:max="200"
-            android:progressBackgroundTint="@color/mixer_track"
-            android:progressTint="@color/mixer_accent" />
+            android:maxHeight="8dp"
+            android:minHeight="8dp"
+            android:progressDrawable="@drawable/mixer_progress" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/percent"
         android:layout_width="56dp"
         android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium"
+        android:fontFeatureSettings="tnum"
         android:gravity="end"
         android:singleLine="true"
         android:textColor="@color/mixer_text_secondary"
