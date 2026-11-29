@@ -86,10 +86,18 @@ object ProblemReport {
 
     /**
      * How automatic reports are named: "report-car-20261129-031616.txt", "-2" for a second one in
-     * the same second; before 0.6.0 there was no kind: "report-20261129-031616.txt". The groups
-     * are the kind (empty for those), the time and the number (empty for the first).
+     * the same second; the test builds up to 0.6.0-rc8 gave no kind: "report-20261129-031616.txt"
+     * (see [unredacted]). The groups are the kind (empty for those), the time and the number
+     * (empty for the first).
      */
     val REPORT_FILE = Regex("""^report-(?:([a-z]+)-)?(\d{8}-\d{6})(?:-(\d+))?\.txt$""")
+
+    /**
+     * Whether [name] is a report saved without a kind. Kinds came with [ReportRedactor], so nothing
+     * was taken out of such a report: it has full Bluetooth addresses, device names and titles,
+     * and mustn't be listed or handed out. [trimAutomatic] deletes it by its age, like any other.
+     */
+    fun unredacted(name: String): Boolean = REPORT_FILE.matchEntire(name)?.groupValues?.get(1)?.isEmpty() == true
 
     /** Immutable, so safe from the report thread and the screen's at once (SimpleDateFormat isn't). */
     private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)

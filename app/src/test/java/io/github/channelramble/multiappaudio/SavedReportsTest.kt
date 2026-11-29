@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,9 +15,12 @@ class SavedReportsTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    /** Named the way ProblemReport.saveAutomatic named them before 0.6.0 (as seen on the razr). */
-    private val older = "report-20261128-224330.txt"
-    private val newer = "report-20261129-001055.txt"
+    /** Named the way ProblemReport.saveAutomatic names them: the kind, then the time. */
+    private val older = "report-car-20261128-224330.txt"
+    private val newer = "report-bt-20261129-001055.txt"
+
+    /** Named the way the test builds up to 0.6.0-rc8 named theirs (as seen on the razr): no kind. */
+    private val unredacted = "report-20261129-001534.txt"
 
     private fun folder(vararg files: String): File = tmp.newFolder(SavedReports.DIR).also { dir ->
         for (name in files) File(dir, name).writeText(name)
@@ -25,22 +29,22 @@ class SavedReportsTest {
     @Test
     fun listsOnlyReportsNewestFirst() {
         val dir = folder(older, newer, "notes.txt", "$newer.tmp")
-        File(dir, "report-20261130-000000.txt").mkdir() // a folder, whatever its name
+        File(dir, "report-car-20261130-000000.txt").mkdir() // a folder, whatever its name
         assertEquals(listOf(newer, older), SavedReports.list(dir).map { it.name })
     }
 
     @Test
     fun listsTheReportsOfEveryKindByTheirTime() {
-        // As ProblemReport names them since 0.6.0: the kind comes first, so their names don't
-        // sort by time, and a second report in the same second ends in "-2".
+        // The kind comes first, so their names don't sort by time, and a second report in the
+        // same second ends in "-2".
         val dir = folder(
             older, "report-car-20261128-235959.txt", "report-bt-20261129-001055.txt",
-            "report-car-20261129-001056.txt", "report-car-20261129-001056-2.txt",
+            "report-car-20261129-001056.txt", "report-car-20261129-001056-2.txt", "report-other-20261128-120000.txt",
         )
         assertEquals(
             listOf(
                 "report-car-20261129-001056-2.txt", "report-car-20261129-001056.txt", "report-bt-20261129-001055.txt",
-                "report-car-20261128-235959.txt", older,
+                "report-car-20261128-235959.txt", older, "report-other-20261128-120000.txt",
             ),
             SavedReports.list(dir).map { it.name },
         )
@@ -56,9 +60,23 @@ class SavedReportsTest {
         assertNotNull(SavedReports.find(dir, newer))
         assertNull(SavedReports.find(dir, "../secret.txt"))
         assertNull(SavedReports.find(dir, "$newer/../../secret.txt"))
-        assertNull(SavedReports.find(dir, "report-20261130-000000.txt")) // not there
+        assertNull(SavedReports.find(dir, "report-car-20261130-000000.txt")) // not there
         assertNull(SavedReports.find(dir, null))
         assertNull(SavedReports.find(null, newer))
+    }
+
+    @Test
+    fun reportsNothingWasTakenOutOfAreNeitherListedNorHandedOut() {
+        // The test builds up to rc8 saved full Bluetooth addresses and device names in them, and
+        // an update keeps them: the screen would list them, and ReportsProvider share them as
+        // they are.
+        val dir = folder(unredacted, newer)
+        assertEquals(listOf(newer), SavedReports.list(dir).map { it.name })
+        assertFalse(SavedReports.isReport(unredacted))
+        assertNull(SavedReports.find(dir, unredacted))
+        // Delete all takes them too, counting only what the screen showed.
+        assertEquals(1, SavedReports.deleteAll(dir))
+        assertEquals(emptyList<String>(), dir.list()?.toList())
     }
 
     @Test

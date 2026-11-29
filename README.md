@@ -240,6 +240,10 @@ helper** channel. It still says when the phone's media volume is 0.
     or Android Auto connects again. When the app that had the car stops and lets go by itself,
     the pass-through app gets the car back. It never asks during a call, and at most four times
     a minute.
+  * On Android 17, which doesn't let apps see who has audio focus, the app can't tell the car
+    taking its audio back from another app taking it. There, after you pick the radio, another
+    app or a navigation prompt stopping still makes it ask, and the car switches back to the
+    phone.
   * So far it has been tried in one car, a Uconnect head unit over wired Android Auto, with one
     phone, a Motorola razr fold 2026 (Android 16). Not yet with wireless Android Auto, or on a
     phone with multi-app audio mode on, such as a Pixel. If your car misbehaves, turn the switch

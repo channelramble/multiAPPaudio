@@ -1,6 +1,10 @@
 package io.github.channelramble.multiappaudio
 
+import android.media.AudioManager
 import io.github.channelramble.multiappaudio.core.AppVolumes
+import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.EventLog
+import io.github.channelramble.multiappaudio.core.FocusProxy
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,6 +135,50 @@ class DocsTest {
     fun readmeCopiesTheReportsFolder() {
         val pull = "adb pull /sdcard/Android/data/io.github.channelramble.multiappaudio/files/${SavedReports.DIR}"
         assertTrue(pull, pull in readme)
+    }
+
+    /**
+     * The docs promise that picking the radio sticks. On Android 17 the app only gets
+     * AudioFlinger's dump, which doesn't say who holds focus, so the car helper can't tell the car
+     * taking focus from another app taking it. As long as a navigation prompt ending still makes
+     * it ask there, the README, the release notes and RESEARCH must say so; once it doesn't, not.
+     */
+    @Test
+    fun docsSayWhereThePickedRadioDoesntStick() {
+        val flinger = AudioDump.parse(
+            checkNotNull(javaClass.getResource("/dumps/razr-audio_flinger-youtube.txt")).readText(), AudioDump.AUDIO_FLINGER,
+        )
+        assertFalse(flinger.focusReadable)
+        assertTrue(flinger.focusEvents.isEmpty())
+        var requests = 0
+        val gate = object : FocusProxy.Gate {
+            override fun request(): Int {
+                requests++
+                return AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+
+            override fun abandon() = Unit
+        }
+        val proxy = FocusProxy(gate, EventLog())
+        var now = 1_000_000L
+        // Without the focus stack and its log, as AudioControlService passes it: no holder.
+        fun update(othersHaveCar: Boolean) {
+            proxy.update(FocusProxy.Inputs(car = true, passThroughPlaying = true, othersHaveCar = othersHaveCar), now)
+        }
+        update(othersHaveCar = false) // YouTube alone in the car: the helper takes focus
+        now += FocusProxy.CONNECT_GRACE_MS + 60_000
+        proxy.onFocusChange(AudioManager.AUDIOFOCUS_LOSS, now) // the driver picks the radio
+        update(othersHaveCar = false)
+        now += 30_000
+        update(othersHaveCar = true) // a navigation prompt
+        now += 5_000
+        update(othersHaveCar = false)
+        now += FocusProxy.SETTLE_MS
+        update(othersHaveCar = false)
+        val asksAgain = requests > 1
+        for (path in listOf("README.md", ".github/release-notes.md", "docs/RESEARCH.md")) {
+            assertEquals(path, asksAgain, "Android 17, which doesn't let apps see who has audio focus" in flat(path))
+        }
     }
 
     /** What .github/scripts/release-notes.sh checks for a test build, before a tag finds out. */
