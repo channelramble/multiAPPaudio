@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: what Auto Backup and a move to a new phone take. Everything is kept except the
+     automatic problem reports (getExternalFilesDir()/reports, see SavedReports): they hold full
+     system dumps, and the app says they stay on this phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="external" path="reports/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="external" path="reports/" />
+    </device-transfer>
+</data-extraction-rules>

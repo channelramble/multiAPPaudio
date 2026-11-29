@@ -34,15 +34,22 @@
         <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
+    <!-- Backups and moving to a new phone keep the settings but leave out the automatic problem
+         reports, which hold full system dumps and stay on this phone. -->
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.MultiAppAudio">
 
+        <!-- Folding, unfolding and rotating only resize the page, which reflows by itself, so they
+             don't recreate it (and close what was open). Dark mode still does, to restyle it. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -95,7 +102,21 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+            <!-- No notification types at all: Android 12+ then sends the listener none of the
+                 phone's notifications. Media session access depends on the approval alone
+                 (MediaSessionService asks only whether the listener is allowed). -->
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="0" />
         </service>
+
+        <!-- Opens and shares the automatic problem reports, read-only, through a one-off grant
+             on the intent the user sends (ReportsProvider). -->
+        <provider
+            android:name=".ReportsProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <receiver
             android:name=".BootReceiver"
