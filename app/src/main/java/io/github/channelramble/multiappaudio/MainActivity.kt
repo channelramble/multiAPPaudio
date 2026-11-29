@@ -111,6 +111,7 @@ class MainActivity : Activity() {
     private lateinit var boostSwitch: Switch
     private lateinit var stepValue: TextView
     private lateinit var multiStatus: TextView
+    private lateinit var multiNote: TextView
     private lateinit var multiTurnOn: CommandBlock
     private lateinit var resumeSwitch: Switch
     private lateinit var aaStatus: TextView
@@ -285,6 +286,7 @@ class MainActivity : Activity() {
                         "navigation still interrupt."
                 )
             )
+            multiNote = summary("").also { addView(it) }
             multiTurnOn = CommandBlock("Turn on, then reboot once:").also { addView(it.view) }
             resumeSwitch = switch("Resume media after calls", config.resumeAfterCall) { on ->
                 config.resumeAfterCall = on
@@ -496,14 +498,31 @@ class MainActivity : Activity() {
 
             val stored = storedMultiFocus()
             val live = dump?.multiAudioFocusEnabled ?: snap?.multiFocusLive
+            // Some builds keep the mode's switch but don't act on it. Motorola's is known; any
+            // other shows itself by a media app sitting in the ordinary focus stack while it's on.
+            val motorola = Build.MANUFACTURER.equals("motorola", ignoreCase = true)
+            val notApplied = live == true && dump?.externalFocusPolicy != true && dump?.mediaGainInFocusStack == true
             when {
+                motorola && stored == 1 -> setStatus(multiStatus, Level.WARN, "On, but this phone only uses it with Smart Connect")
+                motorola -> setStatus(multiStatus, Level.OFF, "Not available on this phone")
                 stored == 1 && live == false -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it on")
                 stored != 1 && live == true -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it off")
+                stored == 1 && notApplied -> setStatus(multiStatus, Level.WARN, "On, but this phone isn't using it")
                 // live is unknown without DUMP, and on Android 17 (AudioService's dump is locked).
                 stored == 1 -> setStatus(multiStatus, Level.OK, "On")
                 else -> setStatus(multiStatus, Level.OFF, "Off")
             }
-            multiTurnOn.lines = if (stored == 1) emptyList() else listOf(Adb.MULTI_FOCUS_ON, Adb.REBOOT)
+            multiNote.text = when {
+                motorola -> "Motorola applies this mode only while Smart Connect shows a desktop on another " +
+                    "screen. To play apps together on the phone itself, make them pass-through apps " +
+                    "under Android Auto below: a pass-through app plays alongside everything else."
+                stored == 1 && notApplied -> "The mode is switched on, but apps are still taking audio focus from " +
+                    "each other, so this phone's software doesn't apply it. Pass-through apps (under " +
+                    "Android Auto below) still play alongside everything else."
+                else -> ""
+            }
+            multiNote.visibility = if (multiNote.text.isEmpty()) View.GONE else View.VISIBLE
+            multiTurnOn.lines = if (stored == 1 || motorola) emptyList() else listOf(Adb.MULTI_FOCUS_ON, Adb.REBOOT)
             resumeSwitch.isChecked = config.resumeAfterCall
 
             val car = snap?.car

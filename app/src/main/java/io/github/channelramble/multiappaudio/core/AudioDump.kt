@@ -47,6 +47,23 @@ class AudioDump private constructor(private val raw: String, val source: String)
         else -> null
     }
 
+    /**
+     * A media app holding plain AUDIOFOCUS_GAIN in the ordinary focus stack. With multi audio focus
+     * really in effect that can't happen: every such request goes to the multi focus list instead
+     * (MediaFocusControl#requestAudioFocus). Seeing one while the mode reports enabled means this
+     * build doesn't apply the mode, as on Motorola phones, which only do while Smart Connect shows
+     * a desktop on another screen.
+     */
+    val mediaGainInFocusStack: Boolean = run {
+        val start = raw.indexOf("Audio Focus stack entries")
+        if (start < 0) return@run false
+        val end = listOf("No external focus policy", "External focus policy", "Notify on duck")
+            .map { raw.indexOf(it, start) }.filter { it > 0 }.minOrNull() ?: raw.length
+        raw.substring(start, end).lineSequence().any {
+            it.contains("-- gain: GAIN --") && (it.contains("usage=USAGE_MEDIA") || it.contains("usage=USAGE_GAME"))
+        }
+    }
+
     val players: List<Player> = if (source == AUDIO_SERVICE) audioServicePlayers(raw) else audioFlingerTracks(raw)
 
     /** Focus stack + multi-focus section, for the diagnostics report. */

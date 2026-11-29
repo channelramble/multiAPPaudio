@@ -41,6 +41,41 @@ class AudioDumpTest {
     }
 
     @Test
+    fun noticesWhenMultiFocusIsOnButNotApplied() {
+        // From a Motorola razr fold (Android 16): the mode reports enabled, yet a media app holds
+        // plain GAIN in the ordinary stack, which stock Android would have put in the multi list.
+        val ignored = AudioDump.parse(
+            """
+            |Audio Focus stack entries (last is top of stack):
+            |  source:android.os.BinderProxy@3a509fa -- pack: com.apple.android.music -- client: android.media.AudioManager@8f2f402 -- gain: GAIN -- flags:  -- loss: none -- notified: false -- limbofalse -- uid: 10512 -- attr: AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN flags=0x800 tags= bundle=null -- sdk:36
+            |
+            |No external focus policy
+            |
+            |Multi Audio Focus enabled :true
+            """.trimMargin(),
+            AudioDump.AUDIO_SERVICE,
+        )
+        assertTrue(ignored.mediaGainInFocusStack)
+
+        // Transient requests (a navigation prompt, a notification) still use the stack when the
+        // mode works, so they say nothing.
+        val working = AudioDump.parse(
+            """
+            |Audio Focus stack entries (last is top of stack):
+            |  source:android.os.BinderProxy@1 -- pack: com.google.android.apps.maps -- client: x -- gain: GAIN_TRANSIENT_MAY_DUCK -- flags:  -- loss: none -- uid: 10367 -- attr: AudioAttributes: usage=USAGE_ASSISTANCE_NAVIGATION_GUIDANCE content=CONTENT_TYPE_SPEECH flags=0x800 tags= bundle=null -- sdk:36
+            |
+            |No external focus policy
+            |
+            |Multi Audio Focus enabled :true
+            |Multi Audio Focus List:
+            |  source:android.os.BinderProxy@2 -- pack: com.spotify.music -- client: y -- gain: GAIN -- flags:  -- loss: none -- uid: 10301 -- attr: AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x800 tags= bundle=null -- sdk:36
+            """.trimMargin(),
+            AudioDump.AUDIO_SERVICE,
+        )
+        assertEquals(false, working.mediaGainInFocusStack)
+    }
+
+    @Test
     fun readsTracksFromAudioFlinger() {
         // Track::appendDump on Android 16 QPR2 / 17, header from IAfTrack::getLogHeader.
         val dump = AudioDump.parse(

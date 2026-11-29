@@ -19,6 +19,10 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   Plain `adb reboot`, run right after the setup commands, could throw away the DUMP grant and the
   YouTube pass-through before Android had saved them. If per-app volume or pass-through never
   worked for you, open the app and run what it shows.
+- **Honest about Motorola.** Motorola phones only apply multi-app audio mode while Smart Connect
+  shows a desktop on another screen. The app now says so instead of showing "On", and points to
+  pass-through apps, which do play alongside everything else there. On any other phone that
+  keeps the switch but ignores it, the app notices and says that too.
 - **0% is silent.** It used to leave a faint trace on loud material.
 - **Low-latency game audio is listed** as "Can't adjust" on Android 17 instead of not showing up.
 

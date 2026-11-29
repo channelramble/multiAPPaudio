@@ -59,6 +59,32 @@ if (mMultiAudioFocusEnabled && (focusChangeHint == AudioManager.AUDIOFOCUS_GAIN)
 * **[inferred]** Samsung's feature changes focus arbitration at this same layer. Whether it uses
   this exact code path, I can't tell from AOSP.
 
+### 2.0 Motorola gates the mode on Smart Connect
+
+**[source]** Read from the `services.jar` of a Motorola razr fold 2026 (Android 16, build
+W3WBS36.36-123-2-1). Motorola's `MediaFocusControl#requestAudioFocus` enters the multi-focus
+branch only if all of these hold:
+
+* `mMultiAudioFocusEnabled`, **and**
+* `com.motorola.internal.app.MotoDesktopManager.isDesktopOrMobileUiConnected(context)`: some
+  display is in Smart Connect's desktop, mobile UI or app-stream mode, **and**
+* the request is `GAIN` or `GAIN_TRANSIENT`, with content type music or movie and usage media
+  or game.
+
+It logs each decision (`mMultiAudioFocusEnabled: …, isDesktopOrMobileUiConnected: …`, then
+`enter multi AudioFocus`). Smart Connect (`com.motorola.mobiledesktop`) and Motorola's task bar are
+the only preinstalled apps that reference the setting; they switch it on for a desktop session.
+AudioService follows the setting live there (`settings put` changed `Multi Audio Focus enabled`
+in `dumpsys audio` with no restart).
+
+**[observed]** With the setting on and no external display, `dumpsys audio` showed
+`Multi Audio Focus enabled :true` and Apple Music holding `GAIN` in the ordinary focus stack, with
+an empty multi list. Stock Android never puts a `GAIN` request in the stack in this mode, which is
+how the app detects a build that ignores it (`AudioDump.mediaGainInFocusStack`).
+
+On such a phone the setting is useless, and pass-through (section 3.2) is what lets an app play
+alongside others.
+
 ### 2.1 The AOSP bug (and Google's fix, which is off on phones)
 
 **[source]** When an interruption ends, `MediaFocusControl#notifyTopOfAudioFocusStack` only gives
@@ -283,6 +309,14 @@ the app keeps playing silently.
     Android Auto's capture mix) its chain is moved and reconfigured (`setCommon`), which doesn't
     rebuild the engine. The app therefore re-checks every effect after the outputs change and
     every ten seconds, and sets the gain again if the engine reports something else.
+* **[observed]** On the Motorola razr fold 2026 (Qualcomm, Dolby) the audio server itself adds two
+  effects to every playing music session: `Qti-MusicVolumeListener` and Dolby's `Music Volume
+  Listener`, both "volume: requires indication". They come and go with playback; ours stays (the
+  kept effect was still on the session, alone, while the app was paused, and no new attach was
+  needed on resume). In the chain the Qualcomm listener sits before `DynamicsProcessing`, so by
+  `EffectChain::setVolume_l` it is told the volume the controller hands back (unity) instead of
+  the real one. Whatever it tunes from the music volume is then tuned for full volume while an
+  app is adjusted. Not something an app can change.
 * Limitations:
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
     boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the

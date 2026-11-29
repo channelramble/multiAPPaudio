@@ -118,6 +118,10 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 
 ## Things to know
 
+* **Motorola phones don't use multi-app audio mode.** Motorola's software only applies it while
+  Smart Connect shows a desktop on another screen, so on the phone itself the setting does
+  nothing; the app says so and hides the command. Per-app volume works, and pass-through apps
+  still play alongside everything else, which gets you the same result one app at a time.
 * **Some apps can't be adjusted.** Games with low-latency audio can't take the volume effect. If
   an app shows **Can't adjust**, close and reopen it.
 * **The first sound after opening an app.** An app that has just been opened can play a moment at
@@ -137,7 +141,8 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   notification access in Settings. Sideloaded apps may first need **Allow restricted settings**
   on the app's info page.
 
-Tested on a Pixel 10 Pro Fold (Android 17) and on the Android 14 and 17 emulators. If something
+Tested on a Pixel 10 Pro Fold (Android 17), a Motorola razr fold (Android 16, per-app volume
+only) and on the Android 14 and 17 emulators. If something
 doesn't behave, send **Diagnostics > Copy report** in an
 [issue](https://github.com/channelramble/multiAPPaudio/issues).
 
