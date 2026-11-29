@@ -151,6 +151,7 @@ run setup-app
 if grep -qF "Multi-volume" "$work/out"; then fail "warned about a non-system Multi-volume"; fi
 
 fresh "enable writes the setting, then restarts the normal way"
+# shellcheck disable=SC3044 # "enable" is multiappaudio.sh's subcommand here, not bash's builtin
 run enable --reboot
 exited 0
 in_order "shell settings put system multi_audio_focus_enabled 1" "shell svc power reboot"
@@ -158,6 +159,7 @@ if grep -qxF "reboot" "$FAKE_LOG"; then fail "used plain adb reboot"; fi
 
 fresh "enable on a Motorola explains Smart Connect and changes nothing"
 export FAKE_MANUFACTURER=motorola
+# shellcheck disable=SC3044 # as above
 run enable --reboot
 exited 1
 never_sent "settings put"
