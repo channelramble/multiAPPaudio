@@ -35,6 +35,7 @@ import android.widget.Toast
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.MultiVolume
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import java.util.concurrent.Executors
 
@@ -79,6 +80,10 @@ class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var dump: AudioDump? = null
+
+    /** Motorola's own per-app volume: whether this phone has it, and what it was last seen doing. */
+    private val hasMultiVolume by lazy { MultiVolume.isInstalled(packageManager) }
+    private var multiVolume: MultiVolume.Seen? = null
     private var rendering = false
 
     private val night by lazy {
@@ -105,6 +110,8 @@ class MainActivity : Activity() {
     private lateinit var setupMissing: CommandBlock
     private lateinit var setupDetail: TextView
     private lateinit var volumeStatus: TextView
+    private lateinit var multiVolumeBox: LinearLayout
+    private lateinit var multiVolumeStatus: TextView
     private lateinit var resetVolumes: View
     private lateinit var volumeDetail: TextView
     private lateinit var notificationSwitch: Switch
@@ -215,6 +222,20 @@ class MainActivity : Activity() {
 
         column.addView(card("App volume") {
             volumeStatus = statusLine().also { addView(it) }
+            multiVolumeBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                multiVolumeStatus = statusLine().also { addView(it) }
+                addView(
+                    summary(
+                        "Multi-volume is Motorola's own per-app volume. The two can't see each other: " +
+                            "levels multiply, and with it on apps can go silent over Bluetooth and " +
+                            "Android Auto. Turn it off and set app volumes here."
+                    )
+                )
+                addView(flatButton("Open Multi-volume settings") { MultiVolume.openSettings(this@MainActivity) })
+            }
+            addView(multiVolumeBox)
             resetVolumes = flatButton("Reset all to 100%") {
                 config.resetVolumes()
                 AudioControlService.volumesChanged(this@MainActivity)
@@ -442,8 +463,10 @@ class MainActivity : Activity() {
     private fun refreshDump() {
         io.execute {
             val d = AudioDump.capture(this)
+            val seen = if (hasMultiVolume) MultiVolume.read(this) else null
             main.post {
                 dump = d
+                multiVolume = seen
                 render()
             }
         }
@@ -490,6 +513,22 @@ class MainActivity : Activity() {
                 service?.canReadPlayers == false -> "Can't read which apps are playing: ${AudioDump.lastFailure ?: "unknown"}"
                 applied.isEmpty() -> "Waiting for those apps to play."
                 else -> "Applied to ${applied.size} active stream(s)."
+            }
+            // Only what Multi-volume does can be read, not its switch (see MultiVolume).
+            multiVolumeBox.visibility = if (hasMultiVolume) View.VISIBLE else View.GONE
+            if (hasMultiVolume) {
+                val turnedDown = multiVolume?.turnedDown.orEmpty()
+                val recently = multiVolume?.lastAgeMs?.let { it <= MULTI_VOLUME_RECENT_MS } == true
+                when {
+                    turnedDown.isNotEmpty() -> setStatus(
+                        multiVolumeStatus, Level.WARN,
+                        "Motorola's Multi-volume has turned down " + turnedDown.entries.joinToString(", ") {
+                            "${label(nameForUid(it.key))} (${Math.round(it.value * 100)}%)"
+                        },
+                    )
+                    recently -> setStatus(multiVolumeStatus, Level.WARN, "Motorola's Multi-volume is setting app volumes too")
+                    else -> setStatus(multiVolumeStatus, Level.OFF, "Keep Motorola's Multi-volume off")
+                }
             }
             resetVolumes.visibility = if (changed.isEmpty()) View.GONE else View.VISIBLE
             notificationSwitch.isChecked = config.volumeNotification
@@ -831,6 +870,9 @@ class MainActivity : Activity() {
     companion object {
         private const val POLL_MS = 2_500L
         private const val LOG_LINES = 80
+
+        /** Multi-volume counts as in use if it set a level this recently. */
+        private const val MULTI_VOLUME_RECENT_MS = 30 * 60_000L
         /** After the title and the one-line intro. */
         private const val FIRST_CARD_INDEX = 2
     }

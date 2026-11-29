@@ -317,6 +317,29 @@ the app keeps playing silently.
   `EffectChain::setVolume_l` it is told the volume the controller hands back (unity) instead of
   the real one. Whatever it tunes from the music volume is then tuned for full volume while an
   app is adjusted. Not something an app can change.
+* **Motorola's Multi-volume** (`com.motorola.dynamicvolume`, `/product/priv-app/MotoMultiVolume`)
+  is a second per-app volume on Motorola phones, and it clashes with this one.
+  * **[source]** It is a privileged app (`MODIFY_AUDIO_ROUTING`). It keeps a level per app and per
+    output type in its own database (`relative_volume`, `app_volume`, `auto_mute`, each with a
+    `device_type` column) and applies them inside the audio server through Motorola additions to
+    `android.media.AudioSystem`, reached by reflection (the phone has
+    `ro.audio.relative_volume=true`).
+  * **[observed]** `dumpsys media.audio_flinger` shows how: its "App setParameters" log has
+    entries from Multi-volume's uid such as `u1=10388;v1=1.0;` (app uid, level), sent when an
+    app starts playing and after each media volume change.
+  * **[observed]** It's closed to other apps. Its provider answers
+    `SecurityException: … not allowed, unless system app`, binding its service needs
+    `MEDIA_CONTENT_CONTROL`, and its switch is in none of the Settings tables. So this app can't
+    read whether it's on, read its levels, or change them.
+  * What the app does instead (`core/MultiVolume.kt`): AudioFlinger's setParameters log only
+    needs `DUMP`, which the app already has. It reads Multi-volume's entries from it: that it was
+    setting levels, when, for which apps and to what. That is evidence of use, not the switch: no
+    entry only means nothing was set lately. **[not yet checked on a device]** whether
+    Multi-volume still sends anything once it's switched off.
+  * **[reported]** On the razr fold 2026, with Multi-volume on, every app was silent over
+    Bluetooth and Android Auto while the phone's speaker worked; with it off they played. No app
+    volume was set in this app at the time, so that silence is Multi-volume's own doing, most
+    likely its per-output levels.
 * Limitations:
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
     boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the

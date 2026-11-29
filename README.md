@@ -55,6 +55,12 @@ its normal shutdown, so run straight after the setup it can throw them away. If 
 with an older version of these instructions and something never worked, open the app: it now shows
 any command that didn't stick, ready to copy.
 
+**Motorola phones:** turn off Motorola's own **Multi-volume** first (in Settings, search for
+"Multi-volume"). It also sets a volume per app, and this app can't control it or read its
+settings, so the two clash: levels multiply, and with it on apps can go silent over Bluetooth and
+Android Auto. Leave out the `multi_audio_focus_enabled` line too; it does nothing on a Motorola
+([why](#things-to-know)).
+
 **Windows:** in PowerShell, type `curl.exe` instead of `curl`. Or download
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
 in a browser and run the rest from the same folder.
@@ -118,6 +124,13 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 
 ## Things to know
 
+* **Motorola phones: turn off Multi-volume.** Motorola ships its own per-app volume, called
+  Multi-volume (in Settings, search for it). It works inside the audio system, underneath this
+  app, and Motorola keeps it closed: another app can't change it or read its settings. With both
+  on, an app's volume is the two multiplied, neither screen shows the other's part, and apps can
+  go silent over Bluetooth and Android Auto. Turn Multi-volume off and set app volumes here. The
+  app can see when Multi-volume has been setting levels and for which apps, and warns you with a
+  shortcut to its settings, but it can't see the switch itself.
 * **Motorola phones don't use multi-app audio mode.** Motorola's software only applies it while
   Smart Connect shows a desktop on another screen, so on the phone itself the setting does
   nothing; the app says so and hides the command. Per-app volume works, and pass-through apps
@@ -197,6 +210,7 @@ The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEA
 * `core/AppVolumes.kt` decides which audio sessions get a volume effect, keeps them there and
   repairs them; `core/GainEffect.kt` is the `DynamicsProcessing` effect itself.
 * `core/AppOpModes.kt` reads back whether the pass-through and mute commands took effect.
+* `core/MultiVolume.kt` spots Motorola's Multi-volume at work from the audio server's log.
 * `core/ActiveApps.kt` works out which apps are playing right now.
 * `MixerNotification.kt`, `MixerActivity.kt` and `MixerTileService.kt` are the App volume
   notification, slider panel and Quick Settings tile.

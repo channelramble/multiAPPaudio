@@ -38,6 +38,12 @@ object ProblemReport {
         appendLine("outputs: " + outputs(context))
         appendLine("audio sessions: ${dump?.let { "readable (${it.source}, ${AudioDump.lastCaptureMs} ms)" } ?: AudioDump.lastFailure}")
         appendLine("helper: $helper")
+        MultiVolume.read(context)?.let { seen ->
+            appendLine(
+                "Motorola Multi-volume: ${seen.commands.size} level command(s) in the audio server's log, last " +
+                    "${seen.lastAgeMs?.let { "${it / 1000} s ago" } ?: "none"}, turned down: ${seen.turnedDown}"
+            )
+        }
         appendLine()
         appendLine("---- focus (dumpsys audio) ----")
         appendLine(dump?.focusSection() ?: "(unavailable: ${AudioDump.lastFailure})")
