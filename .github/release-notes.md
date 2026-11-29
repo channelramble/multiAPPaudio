@@ -12,10 +12,15 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 - **Pass-through apps are heard in the car.** Android Auto only asks the car for its audio when an
   app takes audio focus, which a pass-through app never does, so YouTube on its own played into a
   silent car (with the car's volume display stuck). Android Auto's own log confirmed it. While
-  Android Auto is connected, the app now asks in YouTube's place whenever it plays alone, never
-  while another app or a navigation prompt has the car.
+  Android Auto is connected, the app now asks in YouTube's place when it plays and no other app or
+  navigation prompt has the car, and once you switch the car to another source it leaves it
+  there. This is new, and so far it has been tried in one car (a Uconnect head unit, wired
+  Android Auto) with one phone (a Motorola razr fold 2026). It's on by default; **Android Auto >
+  Play pass-through apps in the car on their own** turns it off.
 - **Reports show what Android Auto did.** Copy report includes Android Auto's own log of what it
   asked the car for and what the car answered (with the new optional usage-access permission).
+  Reports now take out Bluetooth addresses and device names, start by saying what's left in them,
+  and Copy report fits in a GitHub issue.
 - **Levels repair themselves.** Each one is checked against the audio engine and set again if a
   switch to Bluetooth or Android Auto, or an audio restart, reset it. One broken effect no longer
   stops the others from being applied.
@@ -69,13 +74,14 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 With USB debugging on and the phone plugged in, run these once:
 
 ```sh
-# Download and install the app
-curl -LO https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk
+# Download and install this version
+curl -LO https://github.com/channelramble/multiAPPaudio/releases/download/{{TAG}}/MultiAppAudio.apk
 adb install -r MultiAppAudio.apk
 
 # One-time setup for the app
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.POST_NOTIFICATIONS
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.DUMP
+adb shell pm grant io.github.channelramble.multiappaudio android.permission.PACKAGE_USAGE_STATS
 adb shell cmd notification allow_listener io.github.channelramble.multiappaudio/io.github.channelramble.multiappaudio.MediaListener
 adb shell cmd statusbar add-tile io.github.channelramble.multiappaudio/.MixerTileService
 adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore
@@ -83,10 +89,18 @@ adb shell settings put system multi_audio_focus_enabled 1
 adb shell svc power reboot
 ```
 
+**Motorola phones:** turn off Motorola's own **Multi-volume** first (in Settings, search for
+"Multi-volume"): with both on, apps can go silent. Leave out the `multi_audio_focus_enabled` line
+too; it does nothing on a Motorola.
+
 After the reboot, pull down the notification shade and start something playing. Already on
 v0.2.0 or later? Just install the new APK; the setup carries over.
 
 What each line does, first-time ADB setup, and uninstalling are in the
-[README](https://github.com/channelramble/multiAPPaudio#readme). Tested on a Pixel 10 Pro Fold
-(Android 17) and the Android 14 and 17 emulators. If something doesn't behave, use
-**Diagnostics > Copy report** in the app and open an issue with it.
+[README](https://github.com/channelramble/multiAPPaudio/blob/{{TAG}}/README.md) for this version.
+0.6.0 was tested on a Motorola razr fold 2026 (Android 16), including in a car over wired Android
+Auto; earlier versions also on a Pixel 10 Pro Fold (Android 17) and the Android 14 and 17
+emulators. If something doesn't behave, use **Diagnostics > Copy report** in the app and open an
+issue with it. A report shows which apps played and when, and call and car connection times;
+Bluetooth addresses and device names are taken out, but read it before you post it, because
+issues are public.

@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+defaults:
+  run:
+    # bash -e -o pipefail: a failing command anywhere in a pipe fails the step.
+    shell: bash
+
+# TODO(network): pin the actions below to full commit SHAs, as in release.yml.
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,3 +37,79 @@ jobs:
           name: multi-app-audio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # Fails on a call to an API newer than minSdk without an SDK_INT check, which would crash
+      # on Android 12 or 13 (see lint in app/build.gradle.kts).
+      - name: Lint
+        run: ./gradlew --no-daemon lintDebug
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+
+  # Builds, signs and checks a release the way release.yml does, with a throwaway key and a made-up
+  # test tag, and writes both kinds of notes without publishing anything: a broken release step
+  # shows up here instead of on the day of a release.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Pick a test version
+        run: |
+          base="$(sed -n 's/^val baseVersion = "\(.*\)"$/\1/p' app/build.gradle.kts)"
+          [ -n "$base" ] || { echo "::error::No baseVersion in app/build.gradle.kts"; exit 1; }
+          {
+            echo "TAG=v$base-rc1"
+            echo "MMA_VERSION_NAME=$base-rc1"
+            echo "SIGNING=one-off"
+          } >> "$GITHUB_ENV"
+
+      - name: Build a release APK signed with a throwaway key
+        run: |
+          ks="$RUNNER_TEMP/dry-run.keystore"
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$ks" -alias dryrun -keyalg RSA \
+            -keysize 2048 -validity 1 -storepass "$pw" -keypass "$pw" -dname "CN=Multi-App Audio dry run"
+          MMA_KEYSTORE="$ks" MMA_KEYSTORE_PASSWORD="$pw" MMA_KEY_ALIAS=dryrun MMA_KEY_PASSWORD="$pw" \
+            ./gradlew --no-daemon assembleRelease
+
+      - name: Verify like a release
+        run: .github/scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
+
+      - name: Write a test build's and a release's notes
+        run: |
+          sha="$(cut -d' ' -f1 "$APK.sha256")"
+          .github/scripts/release-notes.sh "$TAG" "$sha" "$CERT_SHA256" "$SIGNING" > notes-test-build.md
+          .github/scripts/release-notes.sh "${TAG%-rc*}" "$sha" "$CERT_SHA256" stable > notes-release.md
+          grep -q "releases/download/$TAG/MultiAppAudio.apk" notes-test-build.md
+          grep -q "blob/$TAG/README.md" notes-test-build.md
+          grep -q "This is a test build" notes-test-build.md
+          if grep -q "This is a test build" notes-release.md; then echo "::error::A release's notes call it a test build"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run-notes
+          path: notes-*.md
+
+  adb-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: shellcheck adb/multiappaudio.sh adb/test-multiappaudio.sh .github/scripts/*.sh
+
+      - name: Check the commands each subcommand sends (fake adb)
+        run: adb/test-multiappaudio.sh

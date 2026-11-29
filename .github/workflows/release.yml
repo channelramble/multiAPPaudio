@@ -1,8 +1,16 @@
 name: Release
 
-# Push a tag like v0.1.0 (or run manually with a tag name) to build a signed release APK and
-# publish it as a GitHub Release.
-# A tag with a suffix, like v0.6.0-rc1, publishes a pre-release for testing instead.
+# Push a tag like v0.6.0 (or run manually with a tag name) to build a signed release APK and
+# publish it as a GitHub Release. A tag with -rcN, like v0.6.0-rc1, publishes a pre-release for
+# testing instead.
+#
+# The tag decides the version: v0.6.0-rc3 builds versionName 0.6.0-rc3 (versionCode 600003) and
+# v0.6.0 builds 0.6.0 (600999), so each test build installs over the one before and the release
+# over all of them. Its x.y.z must be baseVersion in app/build.gradle.kts.
+#
+# The job builds the commit the tag points at, and nothing else. A manual run for a tag that
+# exists already has to be started from that tag (Run workflow > Use workflow from > Tags); a
+# manual run with a new tag name creates the tag at the commit it was started from.
 #
 # Signing uses the stable release key from these repository secrets, so every release installs
 # as an update over the previous one:
@@ -10,9 +18,15 @@ name: Release
 #   RELEASE_KEYSTORE_PASSWORD
 #   RELEASE_KEY_ALIAS
 #   RELEASE_KEY_PASSWORD
-# The signed APK's certificate must match .github/signing-cert.sha256, so a wrong or rotated key
-# fails the job instead of shipping an APK that can't update existing installs.
-# If the secrets are missing the job fails, unless a manual run explicitly allows a one-off key.
+# Only the build step sees them, and the keystore is deleted when that step ends. The signed APK's
+# certificate must match .github/signing-cert.sha256, so a wrong or rotated key fails the job
+# instead of shipping an APK that can't update existing installs.
+# If the secrets are missing the job fails, unless a manual run explicitly allows a one-off key;
+# such a build is always published as a pre-release, never as the latest release.
+#
+# TODO(network): pin actions/checkout, actions/setup-java and gradle/actions/setup-gradle to full
+# commit SHAs, with the version in a comment (uses: actions/checkout@<40-char sha> # v4.x.y), and
+# let Dependabot bump them. They're mutable tags today, in the job that holds the release key.
 
 on:
   push:
@@ -20,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to create and release (e.g. v0.1.0)"
+        description: "Tag to release (e.g. v0.6.0, or v0.6.0-rc1 for a test build); a new one is created here"
         required: true
       allow_one_off_key:
         description: "Sign with a throwaway key if the release key secrets are missing (installs won't update)"
@@ -29,6 +43,11 @@ on:
 
 permissions:
   contents: write
+
+defaults:
+  run:
+    # bash -e -o pipefail: a failing command anywhere in a pipe fails the step.
+    shell: bash
 
 jobs:
   release:
@@ -45,7 +64,57 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare signing key
+      - name: Check the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' <<< "$TAG"; then
+            echo "::error::Tag $TAG isn't vX.Y.Z or vX.Y.Z-rcN."
+            exit 1
+          fi
+          code="$(.github/scripts/version-code.sh "$TAG")"
+          built="$(git rev-parse HEAD)"
+          # The commit an existing tag points at; ^{} is an annotated tag's commit.
+          tagged="$(git ls-remote --tags origin | awk -v t="refs/tags/$TAG" '$2 == t "^{}" { p = $1 } $2 == t { l = $1 } END { print (p != "" ? p : l) }')"
+          if [ -n "$tagged" ] && [ "$tagged" != "$built" ]; then
+            echo "::error::Tag $TAG points at $tagged, but this run checked out $built. Start the run from the tag (Use workflow from > Tags > $TAG), or release under a new tag."
+            exit 1
+          fi
+          # Never publish something older than the latest release: it couldn't install over it.
+          latest="$(gh release view --json tagName --jq .tagName 2> /dev/null || true)"
+          if [ -n "$latest" ] && latest_code="$(.github/scripts/version-code.sh "$latest" 2> /dev/null)"; then
+            if ((code < latest_code)); then
+              echo "::error::$TAG is older than the latest release, $latest, so it couldn't install over it."
+              exit 1
+            fi
+          fi
+          case "$TAG" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          {
+            echo "BUILT_SHA=$built"
+            echo "MMA_VERSION_NAME=${TAG#v}"
+            echo "PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+
+      - name: Check the signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          ALLOW_ONE_OFF: ${{ inputs.allow_one_off_key }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "SIGNING=stable" >> "$GITHUB_ENV"
+          elif [ "$ALLOW_ONE_OFF" = "true" ]; then
+            echo "SIGNING=one-off" >> "$GITHUB_ENV"
+          else
+            echo "::error::Release key secrets (RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD) are not set. Add them under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Run unit tests and lint
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+
+      - name: Build release APK
+        # The only step that sees the signing secrets. The keystore is deleted when it ends, and
+        # Kotlin compiles in-process, so no daemon outlives the step holding them.
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -53,88 +122,42 @@ jobs:
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           ks="$RUNNER_TEMP/release.keystore"
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          trap 'rm -f "$ks"' EXIT
+          if [ "$SIGNING" = "stable" ]; then
             # Tolerate line breaks or spaces introduced when pasting the secret.
             printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$ks"
-            {
-              echo "MMA_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-              echo "MMA_KEY_ALIAS=$KEY_ALIAS"
-              echo "MMA_KEY_PASSWORD=$KEY_PASSWORD"
-              echo "SIGNING=stable"
-            } >> "$GITHUB_ENV"
-          elif [ "${{ inputs.allow_one_off_key }}" = "true" ]; then
-            pw="$(openssl rand -hex 24)"
-            echo "::add-mask::$pw"
-            keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$ks" \
-              -alias multiappaudio -keyalg RSA -keysize 4096 -validity 10000 \
-              -storepass "$pw" -keypass "$pw" -dname "CN=Multi-App Audio, O=channelramble"
-            {
-              echo "MMA_KEYSTORE_PASSWORD=$pw"
-              echo "MMA_KEY_ALIAS=multiappaudio"
-              echo "MMA_KEY_PASSWORD=$pw"
-              echo "SIGNING=one-off"
-            } >> "$GITHUB_ENV"
           else
-            echo "::error::Release key secrets (RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD) are not set. Add them under Settings > Secrets and variables > Actions."
-            exit 1
+            KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$KEYSTORE_PASSWORD"
+            KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            KEY_ALIAS=multiappaudio
+            keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$ks" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=Multi-App Audio, O=channelramble"
           fi
-          echo "MMA_KEYSTORE=$ks" >> "$GITHUB_ENV"
+          MMA_KEYSTORE="$ks" MMA_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" MMA_KEY_ALIAS="$KEY_ALIAS" \
+            MMA_KEY_PASSWORD="$KEY_PASSWORD" \
+            ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process assembleRelease
 
-      - name: Run unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
-
-      - name: Build release APK
-        run: ./gradlew --no-daemon assembleRelease
-
-      - name: Verify signature and package
-        run: |
-          apk="app/build/outputs/apk/release/app-release.apk"
-          test -f "$apk"
-          bt="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$ANDROID_HOME/build-tools/$bt/apksigner" verify --verbose --print-certs "$apk" | tee signature.txt
-          out="MultiAppAudio-${TAG}.apk"
-          cp "$apk" "$out"
-          sha256sum "$out" > "$out.sha256"
-          # Same file under a fixed name, so releases/latest/download/MultiAppAudio.apk always works.
-          cp "$apk" MultiAppAudio.apk
-          echo "APK=$out" >> "$GITHUB_ENV"
-          cert="$(grep -m1 'certificate SHA-256 digest' signature.txt | awk '{print $NF}')"
-          echo "CERT_SHA256=$cert" >> "$GITHUB_ENV"
-          if [ "$SIGNING" = "stable" ]; then
-            expected="$(tr -d '[:space:]' < .github/signing-cert.sha256)"
-            if [ "$cert" != "$expected" ]; then
-              echo "::error::Signing certificate $cert does not match the pinned $expected (.github/signing-cert.sha256)."
-              exit 1
-            fi
-          fi
+      - name: Verify signature and version
+        run: .github/scripts/verify-apk.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Write release notes
-        run: |
-          cp .github/release-notes.md notes.md
-          {
-            echo
-            echo "### Verification"
-            echo
-            echo "- APK SHA-256: \`$(cut -d' ' -f1 "$APK.sha256")\`"
-            echo "- Signing certificate SHA-256: \`$CERT_SHA256\`"
-            if [ "$SIGNING" = "one-off" ]; then
-              echo "- Signed with a one-off key generated for this build. A later release signed"
-              echo "  with a different key won't install over this one; uninstall first in that case."
-            fi
-          } >> notes.md
+        run: .github/scripts/release-notes.sh "$TAG" "$(cut -d' ' -f1 "$APK.sha256")" "$CERT_SHA256" "$SIGNING" > notes.md
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          # A test build, or one signed with a throwaway key, is a pre-release, so
+          # releases/latest/download/MultiAppAudio.apk keeps serving the last full release.
+          kind=(--latest)
+          if [ "$PRERELEASE" = true ] || [ "$SIGNING" = one-off ]; then kind=(--prerelease --latest=false); fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # "Check the tag" made sure the tag points at the commit this run built.
             gh release upload "$TAG" "$APK" "$APK.sha256" MultiAppAudio.apk --clobber
-            gh release edit "$TAG" --notes-file notes.md
+            gh release edit "$TAG" --notes-file notes.md "${kind[@]}"
           else
-            # A tag with a suffix (v0.6.0-rc1) is a test build: published as a pre-release, so
-            # releases/latest/download/MultiAppAudio.apk keeps serving the last full release.
-            kind="--latest"
-            case "$TAG" in *-*) kind="--prerelease --latest=false" ;; esac
             gh release create "$TAG" "$APK" "$APK.sha256" MultiAppAudio.apk \
-              --title "Multi-App Audio $TAG" --notes-file notes.md --target "$GITHUB_SHA" $kind
+              --title "Multi-App Audio $TAG" --notes-file notes.md --target "$BUILT_SHA" "${kind[@]}"
           fi
