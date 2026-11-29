@@ -8,6 +8,8 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
@@ -19,10 +21,18 @@ import kotlin.concurrent.thread
  * Shizuku is involved. Android 17 also locks AudioService's dump behind signature permissions
  * (MODIFY_AUDIO_ROUTING, QUERY_AUDIO_STATE), so there the players come from AudioFlinger's track
  * list, and the audio focus details below are unknown.
+ *
+ * Neither dump is an API: a new build can change a line so the parser no longer reads it.
+ * [unparsed] tells that apart from nothing playing.
  */
 class AudioDump private constructor(private val raw: String, val source: String) {
 
-    /** One player (AudioService) or track (AudioFlinger), in AudioService's terms. */
+    /**
+     * One player (AudioService) or track (AudioFlinger), in AudioService's terms. [usage] is named
+     * the way AudioAttributes names it (USAGE_MEDIA, ...), or is [UNREADABLE_USAGE] when the dump's
+     * usage field couldn't be read. That may well be media, so code that leaves some usages alone
+     * should count it in and fail open.
+     */
     data class Player(
         val piid: Int,
         val uid: Int,
@@ -32,6 +42,23 @@ class AudioDump private constructor(private val raw: String, val source: String)
         val sessionId: Int,
         val muted: String,
     )
+
+    /**
+     * One reading of who is playing what: [dump], or [failure] saying why there is none, and how
+     * long the dump took in [ms] (-1 without one). Each [read] returns its own, so callers on
+     * other threads can't see each other's failures.
+     */
+    class Capture(val dump: AudioDump?, val failure: String?, val ms: Long) {
+        /** Why the players can't be read from this capture, or null when they can. */
+        val problem: String?
+            get() = failure ?: dump?.let { d -> d.unparsed?.let { "unknown format in ${d.source}: $it" } }
+    }
+
+    /** One raw dump for a report: [text], or [failure] saying why it couldn't be read. */
+    class Raw(val text: String?, val failure: String?)
+
+    /** What [firstUsable] got: the dump's [text] and [how] it came, or why not in [failures]. */
+    internal class Received(val text: String?, val how: String?, val failures: List<String>, val refused: Boolean)
 
     /** "Multi Audio Focus enabled :true" (MediaFocusControl#dumpMultiAudioFocus). */
     val multiAudioFocusEnabled: Boolean? =
@@ -47,13 +74,6 @@ class AudioDump private constructor(private val raw: String, val source: String)
         else -> null
     }
 
-    /**
-     * A media app holding plain AUDIOFOCUS_GAIN in the ordinary focus stack. With multi audio focus
-     * really in effect that can't happen: every such request goes to the multi focus list instead
-     * (MediaFocusControl#requestAudioFocus). Seeing one while the mode reports enabled means this
-     * build doesn't apply the mode, as on Motorola phones, which only do while Smart Connect shows
-     * a desktop on another screen.
-     */
     /** One audio-focus holder as AudioService prints it (FocusRequester#toString). */
     data class FocusEntry(val pkg: String, val gain: String, val loss: String, val uid: Int, val usage: String)
 
@@ -68,6 +88,13 @@ class AudioDump private constructor(private val raw: String, val source: String)
     /** Apps holding focus side by side in multi-audio-focus mode. */
     val multiFocusList: List<FocusEntry> = focusEntries(section(raw, "Multi Audio Focus List:", listOf("\n\n")))
 
+    /**
+     * A media app holding plain AUDIOFOCUS_GAIN in the ordinary focus stack. With multi audio focus
+     * really in effect that can't happen: every such request goes to the multi focus list instead
+     * (MediaFocusControl#requestAudioFocus). Seeing one while the mode reports enabled means this
+     * build doesn't apply the mode, as on Motorola phones, which only do while Smart Connect shows
+     * a desktop on another screen.
+     */
     val mediaGainInFocusStack: Boolean = run {
         val start = raw.indexOf("Audio Focus stack entries")
         if (start < 0) return@run false
@@ -79,6 +106,20 @@ class AudioDump private constructor(private val raw: String, val source: String)
     }
 
     val players: List<Player> = if (source == AUDIO_SERVICE) audioServicePlayers(raw) else audioFlingerTracks(raw)
+
+    /**
+     * Set when the dump shows players but none of them could be read, which is what a format
+     * change in a new Android build looks like: the first line that should have been one, for the
+     * log. [players] is then empty although apps may be playing, so it must not be taken for
+     * "nothing is playing", and per-app volume can't follow them. Also set ("no player list", "no
+     * playback threads") when the part of the dump that lists them is missing. Null when the
+     * players were read, or the dump rightly lists none.
+     */
+    val unparsed: String? = when {
+        players.isNotEmpty() -> null
+        source == AUDIO_SERVICE -> unreadPlayer(raw)
+        else -> unreadTrack(raw)
+    }
 
     /** Focus stack + multi-focus section, for the diagnostics report. */
     fun focusSection(): String {
@@ -97,6 +138,10 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
     companion object {
         const val AUDIO_SERVICE = "audio"
+        const val AUDIO_FLINGER = "media.audio_flinger"
+
+        /** [Player.usage] when the dump's usage field couldn't be read. */
+        const val UNREADABLE_USAGE = "USAGE_-1"
 
         private val FOCUS_ENTRY = Regex(
             """-- pack: (\S+) -- .*?-- gain: (\S+) -- .*?-- loss: (\S+) -- .*?-- uid: (\d+) -- attr: .*?usage=(\w+)"""
@@ -112,9 +157,9 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         private fun focusEntries(text: String): List<FocusEntry> = text.lineSequence().mapNotNull { line ->
             val g = FOCUS_ENTRY.find(line)?.groupValues ?: return@mapNotNull null
-            FocusEntry(pkg = g[1], gain = g[2], loss = g[3], uid = g[4].toInt(), usage = g[5])
+            val uid = g[4].toIntOrNull() ?: return@mapNotNull null
+            FocusEntry(pkg = g[1], gain = g[2], loss = g[3], uid = uid, usage = g[5])
         }.toList()
-        const val AUDIO_FLINGER = "media.audio_flinger"
 
         private val PIID = Regex("piid:(\\d+)")
         private val UID_PID = Regex("u/pid:(\\d+)/(-?\\d+)")
@@ -142,6 +187,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
         private val MMAP_TRACK = Regex(
             """^\s*(\d+)/\s*(\d+)\s+(-?\d+)\s+(-?\d+)\s+\p{XDigit}{8}\s+\p{XDigit}{8}\s+\d+\s+0x\p{XDigit}+\s+(\p{XDigit}+)\s+\p{XDigit}+\s+\S+\s+(true|false)\s*$"""
         )
+        /**
+         * A playback thread's track count (PlaybackThread::dumpTracks_l), printed only when it has
+         * tracks; the column header and the tracks follow. Low-latency threads print theirs
+         * without "of which", so they don't count.
+         */
+        private val TRACK_COUNT = Regex("""^\s*[1-9]\d* Tracks of which \d+ are active""")
         private val WHITESPACE = Regex("\\s+")
 
         /**
@@ -154,108 +205,172 @@ class AudioDump private constructor(private val raw: String, val source: String)
         private val USAGE_NAMES = mapOf(
             0 to "USAGE_UNKNOWN", 1 to "USAGE_MEDIA", 2 to "USAGE_VOICE_COMMUNICATION",
             3 to "USAGE_VOICE_COMMUNICATION_SIGNALLING", 4 to "USAGE_ALARM", 5 to "USAGE_NOTIFICATION",
-            6 to "USAGE_NOTIFICATION_RINGTONE", 10 to "USAGE_NOTIFICATION_EVENT",
-            11 to "USAGE_ASSISTANCE_ACCESSIBILITY", 12 to "USAGE_ASSISTANCE_NAVIGATION_GUIDANCE",
-            13 to "USAGE_ASSISTANCE_SONIFICATION", 14 to "USAGE_GAME", 16 to "USAGE_ASSISTANT",
+            6 to "USAGE_NOTIFICATION_RINGTONE", 7 to "USAGE_NOTIFICATION_COMMUNICATION_REQUEST",
+            8 to "USAGE_NOTIFICATION_COMMUNICATION_INSTANT", 9 to "USAGE_NOTIFICATION_COMMUNICATION_DELAYED",
+            10 to "USAGE_NOTIFICATION_EVENT", 11 to "USAGE_ASSISTANCE_ACCESSIBILITY",
+            12 to "USAGE_ASSISTANCE_NAVIGATION_GUIDANCE", 13 to "USAGE_ASSISTANCE_SONIFICATION", 14 to "USAGE_GAME",
+            16 to "USAGE_ASSISTANT", 17 to "USAGE_CALL_ASSISTANT", 1000 to "USAGE_EMERGENCY", 1001 to "USAGE_SAFETY",
+            1002 to "USAGE_VEHICLE_STATUS", 1003 to "USAGE_ANNOUNCEMENT", 1004 to "USAGE_SPEAKER_CLEANUP",
         )
 
         private const val PIPE_READ_TIMEOUT_MS = 5_000L
 
+        /** Below this much free space the pipe, which needs none, is tried before a file. */
+        private const val MIN_FREE_FOR_FILE = 16L * 1024 * 1024
+
+        /**
+         * Less than this left after a dump means the disk filled up while the service wrote. Its
+         * writes then just stop, with no error, so the file would end early and still look like a
+         * whole dump.
+         */
+        private const val FULL_DISK = 64L * 1024
+
+        /** A refusal is the first thing a dump says; the words further down don't make it one. */
+        private const val DENIAL = "Permission Denial"
+        private const val DENIAL_LINES = 3
+
+        /** Longest line kept for a failure or [unparsed] note. */
+        private const val MAX_NOTE = 160
+
         /** Parses an already captured dump; [source] is [AUDIO_SERVICE] or [AUDIO_FLINGER]. */
         fun parse(raw: String, source: String) = AudioDump(raw, source)
 
-        /** How long the last successful [capture] took, for diagnostics. */
+        /** How long the helper's last successful scan ([capture]) took, for diagnostics. */
         @Volatile
         var lastCaptureMs = -1L
             private set
 
-        /** Why the last [capture] failed (null after a success), for the event log. */
+        /**
+         * Why the helper's last scan ([capture]) couldn't read the players: the dump failed, or it
+         * lists them in a format this version can't read ([unparsed]). Null when they were read.
+         * Only [capture] sets it, so a screen or a report reading with [read] can't change it.
+         */
         @Volatile
         var lastFailure: String? = null
             private set
 
-        /** Set once AudioService refuses: it won't change while this process lives. */
+        /** Set once AudioService refuses with a SecurityException: it won't change while this process lives. */
         @Volatile
         private var audioServiceRefused = false
+
+        /** Services whose dump last came through the pipe: it's tried first for them next time. */
+        private val viaPipe: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         fun hasPermission(context: Context) =
             context.checkSelfPermission(Manifest.permission.DUMP) == PackageManager.PERMISSION_GRANTED
 
-        /** Blocking; call off the main thread. Null when DUMP isn't granted or the dump failed. */
+        /**
+         * The helper's scan: [read], also kept in [lastFailure] and [lastCaptureMs] for the screens,
+         * which show why the helper can't see the players. Screens and reports should call [read].
+         * Blocking; call off the main thread. Null when DUMP isn't granted or the dump failed.
+         */
         fun capture(context: Context): AudioDump? {
-            if (!hasPermission(context)) {
-                lastFailure = "DUMP not granted"
-                return null
-            }
+            val result = read(context)
+            lastFailure = result.problem
+            if (result.dump != null) lastCaptureMs = result.ms
+            return result.dump
+        }
+
+        /** Who is playing what right now, with its own failure (see [Capture]). Blocking; call off the main thread. */
+        fun read(context: Context): Capture {
+            if (!hasPermission(context)) return Capture(null, "DUMP not granted", -1)
             val failures = ArrayList<String>()
             val services = if (audioServiceRefused) listOf(AUDIO_FLINGER) else listOf(AUDIO_SERVICE, AUDIO_FLINGER)
             for (service in services) {
                 val started = SystemClock.elapsedRealtime()
-                val text = read(context, service, failures) ?: continue
-                lastFailure = null
-                lastCaptureMs = SystemClock.elapsedRealtime() - started
-                return AudioDump(text, service)
+                val got = receive(context, service, emptyArray())
+                val text = got.text
+                if (text == null) {
+                    failures += got.failures
+                    continue
+                }
+                val ms = SystemClock.elapsedRealtime() - started
+                return Capture(AudioDump(text, service), null, ms)
             }
-            lastFailure = failures.joinToString("; ")
-            return null
+            return Capture(null, failures.joinToString("; "), -1)
         }
 
         /**
          * The unparsed dump of [service] with [args] (as in `dumpsys <service> <args>`), for problem
-         * reports. Blocking; null if it can't be read. Unlike [capture] it leaves [lastFailure] alone,
-         * so a report can't change what the app shows about reading the players.
+         * reports. Blocking; null if it can't be read. Like [read] it leaves [lastFailure] alone, so
+         * a report can't change what the app shows about reading the players.
          */
-        fun raw(context: Context, service: String, args: Array<String> = emptyArray()): String? {
-            if (!hasPermission(context)) return null
-            return read(context, service, ArrayList(), args)
+        fun raw(context: Context, service: String, args: Array<String> = emptyArray()): String? =
+            readRaw(context, service, args).text
+
+        /** [raw] together with why it couldn't be read. Blocking. */
+        fun readRaw(context: Context, service: String, args: Array<String> = emptyArray()): Raw {
+            if (!hasPermission(context)) return Raw(null, "DUMP not granted")
+            val got = receive(context, service, args)
+            return Raw(got.text, if (got.text == null) got.failures.joinToString("; ") else null)
         }
 
-        /** Why [raw] returned null, for the report text. */
+        /** Why [raw] returned null, for the report text. Reads the dump again; [readRaw] gives both at once. */
         fun rawFailure(context: Context, service: String, args: Array<String> = emptyArray()): String {
-            if (!hasPermission(context)) return "DUMP not granted"
-            val failures = ArrayList<String>()
-            return read(context, service, failures, args)?.let { "read fine on retry" } ?: failures.joinToString("; ")
+            val again = readRaw(context, service, args)
+            return if (again.text != null) "read fine on retry" else again.failure.orEmpty()
         }
 
-        /** A file first; if the system can't write into this app's storage, a pipe. */
-        private fun read(
-            context: Context, service: String, failures: MutableList<String>, args: Array<String> = emptyArray(),
-        ): String? {
-            val methods = listOf<Pair<String, () -> String?>>(
-                "file" to { dumpToFile(context, service, args) },
-                "pipe" to { dumpToPipe(service, args) },
-            )
-            for ((how, dump) in methods) {
-                val result = runCatching(dump)
-                val text = result.getOrNull()
-                val error = result.exceptionOrNull()
-                val problem = error?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: problem(text)
-                if (problem == null) return text
-                failures += "$service via $how: $problem"
-                // A refusal doesn't depend on how the dump is delivered.
-                if (error is SecurityException || problem.startsWith("Permission Denial")) {
-                    if (service == AUDIO_SERVICE && args.isEmpty()) audioServiceRefused = true
-                    break
-                }
+        /**
+         * [service]'s dump through a file or, if the system can't write into this app's storage, a
+         * pipe. The pipe goes first for a service whose dump last came through it, so a scan doesn't
+         * waste a whole dump on the file each time, and while storage is low.
+         */
+        private fun receive(context: Context, service: String, args: Array<String>): Received {
+            val file = "file" to { dumpToFile(context, service, args) }
+            val pipe = "pipe" to { dumpToPipe(service, args) }
+            val pipeFirst = service in viaPipe || context.cacheDir.usableSpace < MIN_FREE_FOR_FILE
+            val got = firstUsable(service, if (pipeFirst) listOf(pipe, file) else listOf(file, pipe))
+            if (got.refused && service == AUDIO_SERVICE && args.isEmpty()) audioServiceRefused = true
+            when (got.how) {
+                "pipe" -> viaPipe += service
+                "file" -> viaPipe -= service
             }
-            return null
+            return got
         }
 
-        /** What's wrong with a captured dump, or null if it's usable. */
-        private fun problem(text: String?): String? = when {
+        /**
+         * Tries [methods] (a name and the call) in order until one gives a usable dump of [service].
+         * A refusal ends it there: no other way of receiving the dump can help. Only a
+         * SecurityException counts as [Received.refused], which is how Android 17 locks AudioService's
+         * dump for good; a "Permission Denial" line only says DUMP was missing at that moment.
+         */
+        internal fun firstUsable(service: String, methods: List<Pair<String, () -> String?>>): Received {
+            val failures = ArrayList<String>()
+            for ((how, call) in methods) {
+                val result = runCatching(call)
+                val error = result.exceptionOrNull()
+                val text = result.getOrNull()
+                val problem = error?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: dumpProblem(text)
+                if (problem == null) return Received(text, how, failures, refused = false)
+                failures += "$service via $how: $problem"
+                if (error is SecurityException) return Received(null, null, failures, refused = true)
+                if (error == null && problem.contains(DENIAL)) break
+            }
+            return Received(null, null, failures, refused = false)
+        }
+
+        /**
+         * What's wrong with a received dump, or null if it's usable. A refusal is all a refused dump
+         * says, so "Permission Denial" only counts near the top: further down (an event log quoting
+         * one, say) it doesn't make a dump unusable.
+         */
+        internal fun dumpProblem(text: String?): String? = when {
             text == null -> "dumpService failed"
             text.isBlank() -> "empty dump"
-            text.contains("Permission Denial") ->
-                text.lineSequence().first { it.contains("Permission Denial") }.trim().take(160)
-            else -> null
+            else -> text.lineSequence().filter { it.isNotBlank() }.take(DENIAL_LINES)
+                .firstOrNull { it.contains(DENIAL) }?.trim()?.take(MAX_NOTE)
         }
 
-        /** Null when the service couldn't be reached. */
+        /** Null when the service couldn't be reached. Throws when the disk filled up, see [FULL_DISK]. */
         private fun dumpToFile(context: Context, service: String, args: Array<String>): String? {
-            val file = File.createTempFile("dump", ".txt", context.cacheDir)
+            val dir = context.cacheDir
+            val file = File.createTempFile("dump", ".txt", dir)
             try {
                 val ok = FileOutputStream(file).use { Debug.dumpService(service, it.fd, args) }
-                return if (ok) file.readText() else null
+                if (!ok) return null
+                if (dir.usableSpace < FULL_DISK) throw IOException("storage full, the dump may be cut short")
+                return file.readText()
             } finally {
                 file.delete()
             }
@@ -277,6 +392,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
             return if (ok && !reader.isAlive) text else null
         }
 
+        /** [values] as numbers, or null if any doesn't fit an Int: the line is skipped then. */
+        private fun ints(vararg values: String): List<Int>? = values.map { it.toIntOrNull() ?: return null }
+
+        /** A line for the log: whitespace squeezed, at most [MAX_NOTE] characters. */
+        private fun shorten(line: String): String = line.trim().replace(WHITESPACE, " ").take(MAX_NOTE)
+
         /**
          * Players, parsed from AudioPlaybackConfiguration#toString (same format on Android 14-16):
          * `AudioPlaybackConfiguration piid:.. deviceIds:[..] type:.. u/pid:UID/PID state:started
@@ -288,15 +409,28 @@ class AudioDump private constructor(private val raw: String, val source: String)
                 val ids = UID_PID.find(line) ?: return@mapNotNull null
                 Player(
                     piid = PIID.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1,
-                    uid = ids.groupValues[1].toInt(),
+                    uid = ids.groupValues[1].toIntOrNull() ?: return@mapNotNull null,
                     pid = ids.groupValues[2].toIntOrNull() ?: -1,
                     state = STATE.find(line)?.groupValues?.get(1) ?: "unknown",
-                    usage = USAGE.find(line)?.groupValues?.get(1) ?: "?",
+                    usage = USAGE.find(line)?.groupValues?.get(1) ?: UNREADABLE_USAGE,
                     sessionId = SESSION.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0,
                     muted = MUTED.find(line)?.groupValues?.get(1)?.trim() ?: "",
                 )
             }
             .toList()
+
+        /**
+         * The first line of AudioService's player list (PlaybackActivityMonitor#dump), or else any
+         * AudioPlaybackConfiguration line, for when none of them could be read. "no player list"
+         * when the list isn't there at all; null when it is there and empty.
+         */
+        private fun unreadPlayer(raw: String): String? {
+            val lines = raw.lines()
+            val header = lines.indexOfFirst { it.trim() == "players:" }
+            val first = lines.getOrNull(header + 1)?.takeIf { header >= 0 && it.isNotBlank() }
+                ?: lines.firstOrNull { it.contains("AudioPlaybackConfiguration") }
+            return first?.let(::shorten) ?: if (header < 0) "no player list" else null
+        }
 
         /**
          * Playback tracks from AudioFlinger's thread dump, with states mapped to AudioService's
@@ -316,23 +450,24 @@ class AudioDump private constructor(private val raw: String, val source: String)
                 val g = TRACK.find(line)?.groupValues
                 if (g == null) {
                     val m = MMAP_TRACK.find(line)?.groupValues ?: continue
-                    val mmapUsage = m[5].toIntOrNull(16) ?: -1
+                    val (pid, uid, session, port) = ints(m[1], m[2], m[3], m[4]) ?: continue
                     tracks += Player(
-                        piid = m[4].toInt(),
-                        uid = m[2].toInt(),
-                        pid = m[1].toInt(),
+                        piid = port,
+                        uid = uid,
+                        pid = pid,
                         state = "started", // only active low-latency tracks are listed
-                        usage = USAGE_NAMES[mmapUsage] ?: "USAGE_$mmapUsage",
-                        sessionId = m[3].toInt(),
+                        usage = usageName(m[5].toIntOrNull(16)),
+                        sessionId = session,
                         muted = if (m[6] == "true") "portMute" else "",
                     )
                     continue
                 }
-                val usage = g[8].trim().split(WHITESPACE).getOrNull(usageOffset)?.toIntOrNull(16) ?: -1
+                val (id, pid, uid, session) = ints(g[1], g[3], g[4], g[5]) ?: continue
+                val usage = g[8].trim().split(WHITESPACE).getOrNull(usageOffset)?.toIntOrNull(16)
                 tracks += Player(
-                    piid = g[1].toInt(),
-                    uid = g[4].toInt(),
-                    pid = g[3].toInt(),
+                    piid = id,
+                    uid = uid,
+                    pid = pid,
                     state = when (g[7].first()) {
                         'A', 'R', '1', '2' -> "started"
                         'P', 'p' -> "paused"
@@ -340,12 +475,40 @@ class AudioDump private constructor(private val raw: String, val source: String)
                         'I' -> "idle"
                         else -> "stopped"
                     },
-                    usage = USAGE_NAMES[usage] ?: "USAGE_$usage",
-                    sessionId = g[5].toInt(),
+                    usage = usageName(usage),
+                    sessionId = session,
                     muted = "",
                 )
             }
             return tracks
+        }
+
+        /** AudioAttributes' name for an audio_usage_t value; null (unreadable) is [UNREADABLE_USAGE]. */
+        private fun usageName(value: Int?): String =
+            if (value == null) UNREADABLE_USAGE else USAGE_NAMES[value] ?: "USAGE_$value"
+
+        /**
+         * The first track of a playback thread, for when [audioFlingerTracks] read none; "no playback
+         * threads" when the dump has none at all. Record threads count their tracks the same way, so
+         * only counts under an "Output thread" header are used, and the closed threads AudioFlinger
+         * still lists for a while have "- " in front of every line, so they don't count either.
+         */
+        private fun unreadTrack(raw: String): String? {
+            val lines = raw.lines()
+            var output = false
+            var anyOutput = false
+            for ((i, line) in lines.withIndex()) {
+                when {
+                    line.startsWith("Output thread ") -> {
+                        output = true
+                        anyOutput = true
+                    }
+                    line.startsWith("Input thread ") -> output = false
+                    // The count is followed by the column header, then the first track.
+                    output && TRACK_COUNT.containsMatchIn(line) -> return shorten(lines.getOrNull(i + 2) ?: line)
+                }
+            }
+            return if (anyOutput) null else "no playback threads"
         }
     }
 }
