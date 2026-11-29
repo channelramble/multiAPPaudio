@@ -895,10 +895,10 @@ class AudioControlService : Service() {
      * a sign the car went quiet ([symptomReport]). Each [kind] of report is kept apart, so
      * everyday earbud connections can't push the car's out. Service thread only.
      */
-    private fun scheduleAutoReports(reason: String, kind: String, delaysMs: LongArray) {
+    private fun scheduleAutoReports(reason: String, kind: String, delaysMs: LongArray, stillDue: () -> Boolean = { true }) {
         if (!Config.of(this).autoReports || !AudioDump.hasPermission(this)) return
         for (delay in delaysMs) {
-            handler.postDelayed({ live("auto report") { autoReport(reason, kind) } }, delay)
+            handler.postDelayed({ live("auto report") { if (stillDue()) autoReport(reason, kind) } }, delay)
         }
     }
 
@@ -910,7 +910,15 @@ class AudioControlService : Service() {
      */
     private fun symptomReport(what: String) {
         if (!car.isConnected || !symptomsReported.add(what)) return
-        scheduleAutoReports("${car.description}: $what", REPORT_CAR, SYMPTOM_REPORT_DELAYS_MS)
+        val connection = carConnectedAt
+        scheduleAutoReports("${car.description}: $what", REPORT_CAR, SYMPTOM_REPORT_DELAYS_MS) {
+            // Android Auto takes focus on its way out while the car still counts as connected (a
+            // disconnect is only taken once read twice): the end of a drive isn't a car gone quiet.
+            val sameDrive = car.isConnected && carConnectedAt == connection
+            // Should it stay connected after all, a later sign of the same kind is still reported.
+            if (sameDrive && car.isDoubting) symptomsReported.remove(what)
+            sameDrive && !car.isDoubting
+        }
     }
 
     private fun autoReport(reason: String, kind: String) {

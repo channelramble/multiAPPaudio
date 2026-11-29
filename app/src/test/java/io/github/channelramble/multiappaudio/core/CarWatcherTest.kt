@@ -184,6 +184,25 @@ class CarWatcherTest {
     }
 
     @Test
+    fun saysWhileItDoubtsTheConnection() {
+        connected()
+        assertFalse(car.isDoubting)
+        platform.broadcast()
+        platform.answer(NOT_CONNECTED)
+        assertTrue("still connected, but probably leaving", car.isConnected && car.isDoubting)
+        platform.after(SECOND_LOOK_MS)
+        platform.answer(PROJECTION)
+        assertFalse("the provider had restarted", car.isDoubting)
+        platform.after(60_000)
+        platform.broadcast()
+        platform.answer(NOT_CONNECTED)
+        platform.after(SECOND_LOOK_MS)
+        platform.answer(NOT_CONNECTED)
+        assertFalse(car.isConnected)
+        assertFalse(car.isDoubting)
+    }
+
+    @Test
     fun checksNowAndThenOnlyWhileConnected() {
         connected()
         val before = platform.readsAsked

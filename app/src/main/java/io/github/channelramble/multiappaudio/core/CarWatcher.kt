@@ -85,6 +85,12 @@ class CarWatcher(
     /** Whether it is watching at all (see [start]). */
     val isRunning: Boolean get() = started
 
+    /**
+     * Android Auto has said once that it isn't connected, and the next read decides (see the class
+     * comment): most likely the phone is leaving the car, though it still counts as connected.
+     */
+    val isDoubting: Boolean get() = doubting
+
     val description: String
         get() = when {
             projection -> "Android Auto connected"
