@@ -4,6 +4,8 @@ import android.media.AudioManager
 import io.github.channelramble.multiappaudio.MainStatus.Level
 import io.github.channelramble.multiappaudio.MainStatus.NOT_WATCHED
 import io.github.channelramble.multiappaudio.MainStatus.Notifications
+import io.github.channelramble.multiappaudio.core.AppVolumes.Block
+import io.github.channelramble.multiappaudio.core.Blocked
 import io.github.channelramble.multiappaudio.core.EventLog
 import io.github.channelramble.multiappaudio.core.FocusProxy
 import org.junit.Assert.assertEquals
@@ -67,6 +69,44 @@ class MainStatusTest {
             "Needs setup: app detection",
             MainStatus.volume(false, hasDump = false, canRead = false, blocked = emptyList(), levels = emptyList()).text,
         )
+    }
+
+    private fun detail(
+        blocked: List<Pair<String, Block?>> = emptyList(),
+        unreadable: String? = null,
+        changed: Boolean = true,
+        running: Boolean = true,
+        appliedNow: List<String> = emptyList(),
+    ) = MainStatus.volumeDetail(true, unreadable, blocked, changed, running, appliedNow)
+
+    @Test
+    fun aBlockedAppGetsThePanelsAdviceForItsCause() {
+        // A game playing only through SoundPool: nothing refuses anything, and no retry can help.
+        val soundPool = listOf("Pocket Racing" to Block.NO_SESSION)
+        assertEquals(Blocked.advice(soundPool), detail(soundPool))
+        assertTrue(detail(soundPool).contains("own volume setting"))
+        // The helper takes an equalizer's control back once only, then leaves it alone.
+        val equalizer = listOf("YouTube" to Block.TAKEN_OVER)
+        assertEquals(Blocked.advice(equalizer), detail(equalizer))
+        assertTrue(detail(equalizer).contains("Turn its effect off for YouTube"))
+        for (cause in listOf(Block.REFUSED, Block.TAKEN_OVER, Block.NO_SESSION, null)) {
+            val apps = listOf("Asphalt" to cause, "Calm" to cause)
+            assertEquals(Blocked.advice(apps), detail(apps))
+            assertFalse(detail(apps).contains("keeps trying"))
+        }
+        // Several causes at once: each named with its own apps, as in the panel.
+        val mixed = listOf("Spotify" to null, "Calm" to Block.NO_SESSION, "Asphalt" to Block.REFUSED)
+        assertEquals(Blocked.advice(mixed), detail(mixed))
+    }
+
+    @Test
+    fun theDetailLineSaysWhatComesFirst() {
+        assertEquals("Run the Setup command for app detection first.", MainStatus.volumeDetail(false, null, emptyList(), true, true, emptyList()))
+        assertEquals("Can't read which apps are playing: no player list", detail(listOf("Calm" to Block.NO_SESSION), unreadable = "no player list"))
+        assertEquals("No app is turned up or down right now.", detail(changed = false))
+        assertEquals("Helper starting…", detail(running = false))
+        assertEquals("Waiting for those apps to play.", detail())
+        assertEquals("Applied now to Spotify, YouTube.", detail(appliedNow = listOf("Spotify", "YouTube")))
     }
 
     // ------------------------------------------------------------------ Android Auto deciding focus

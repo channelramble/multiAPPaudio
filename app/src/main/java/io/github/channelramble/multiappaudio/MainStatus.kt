@@ -1,6 +1,8 @@
 package io.github.channelramble.multiappaudio
 
+import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.Blocked
 
 /**
  * The main screen's status lines, worked out from plain values so they can be tested without a
@@ -98,7 +100,7 @@ object MainStatus {
 
     /**
      * The App volume card's status line. [canRead]: the helper's last look at the players worked
-     * (null while it isn't running). [blocked]: apps whose audio refuses the volume effect right
+     * (null while it isn't running). [blocked]: apps whose level isn't reaching their audio right
      * now, by name. [levels]: the apps turned up or down, as shown ("YouTube 40%"); empty if none.
      * Levels only show as applied while the helper can see and adjust the apps.
      */
@@ -111,6 +113,30 @@ object MainStatus {
             levels.isEmpty() -> Status(Level.OFF, "All apps at 100%")
             else -> Status(Level.OK, levels.joinToString(" · "))
         }
+
+    /**
+     * The App volume card's detail line, under Read more. [unreadable]: why the helper can't see
+     * which apps play, null while it can. [blocked]: the apps showing "Can't adjust", by name, with
+     * why (ActiveApps.App.blockReason): the same advice as the panel's, since each cause needs a
+     * different fix and some none the helper can make. [changed]: some app is turned up or down.
+     * [running]: the helper runs. [appliedNow]: the turned apps playing with their level on, by name.
+     */
+    fun volumeDetail(
+        hasDump: Boolean,
+        unreadable: String?,
+        blocked: List<Pair<String, AppVolumes.Block?>>,
+        changed: Boolean,
+        running: Boolean,
+        appliedNow: List<String>,
+    ): String = when {
+        !hasDump -> "Run the Setup command for app detection first."
+        unreadable != null -> "Can't read which apps are playing: $unreadable"
+        blocked.isNotEmpty() -> Blocked.advice(blocked).orEmpty()
+        !changed -> "No app is turned up or down right now."
+        !running -> "Helper starting…"
+        appliedNow.isEmpty() -> "Waiting for those apps to play."
+        else -> "Applied now to ${appliedNow.joinToString(", ")}."
+    }
 
     /** An app Motorola's Multi-volume turned down: its [name], its [level] there (0..1), and how long ago, if known. */
     data class TurnedDown(val name: String, val level: Float, val ageMs: Long?)

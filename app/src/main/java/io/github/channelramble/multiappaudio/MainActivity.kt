@@ -784,8 +784,8 @@ class MainActivity : Activity() {
 
             val changed = config.volumes.filterValues { it != 0f }
             val playing = service?.mixerApps.orEmpty()
-            // Apps whose audio refuses the effect right now, or whose effect another app controls.
-            val blocked = playing.filter { it.blocked }.map { it.pkg }
+            // Apps showing "Can't adjust": their level isn't reaching their audio right now (see Blocked).
+            val blocked = playing.filter { it.blocked }
             // Only live effects: one kept for an app's next player isn't applied to anything.
             val appliedNow = playing.filter { it.state == ActiveApps.State.PLAYING && !it.blocked && it.pkg in changed }.map { it.pkg }
             setStatus(
@@ -794,23 +794,22 @@ class MainActivity : Activity() {
                     silentOutput = service?.silentOutput == true,
                     hasDump = hasDump,
                     canRead = service?.canReadPlayers,
-                    blocked = blocked.map(::label).sorted(),
+                    blocked = blocked.map { label(it.pkg) }.sorted(),
                     levels = changed.entries.sortedBy { label(it.key).lowercase() }.map {
                         "${label(it.key)} ${MixerNotification.percentText(AppVolumes.dbToPercent(it.value))}"
                     },
                 ),
             )
             volumeDetail.update(
-                when {
-                    !hasDump -> "Run the Setup command for app detection first."
-                    service?.canReadPlayers == false -> "Can't read which apps are playing: ${AudioDump.lastFailure ?: "unknown"}"
-                    blocked.isNotEmpty() -> "${names(blocked)} won't take the volume effect right now: it's refused " +
-                        "(as some low-latency game audio does), or another app controls it. The helper keeps trying."
-                    changed.isEmpty() -> "No app is turned up or down right now."
-                    service == null -> "Helper starting…"
-                    appliedNow.isEmpty() -> "Waiting for those apps to play."
-                    else -> "Applied now to ${names(appliedNow)}."
-                }
+                MainStatus.volumeDetail(
+                    hasDump = hasDump,
+                    unreadable = if (service?.canReadPlayers == false) AudioDump.lastFailure ?: "unknown" else null,
+                    // In the same order as the panel's list, so both say the same.
+                    blocked = blocked.map { label(it.pkg) to it.blockReason },
+                    changed = changed.isNotEmpty(),
+                    running = service != null,
+                    appliedNow = appliedNow.map(::label).sorted(),
+                )
             )
             // Only what Multi-volume does can be read, not its switch (see MultiVolume).
             multiVolumeBox.visibility = if (hasMultiVolume) View.VISIBLE else View.GONE
