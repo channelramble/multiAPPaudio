@@ -114,8 +114,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-// DocsTest checks the README, the release notes and the files below against the code: a change to
-// them alone must re-run it, not count as up to date.
+// Files tests read from the source tree, which isn't on their classpath: DocsTest checks the
+// README, the release notes and the others below against the code, and ScreenWindowsTest the
+// themes (a style's items don't change R.jar). A change to one of them alone must re-run the
+// tests, not count as up to date.
 tasks.withType<Test>().configureEach {
     inputs.files(
         rootProject.file("README.md"),
@@ -123,7 +125,8 @@ tasks.withType<Test>().configureEach {
         rootProject.file("docs/RESEARCH.md"),
         rootProject.file(".github/workflows/release.yml"),
         rootProject.file("app/build.gradle.kts"),
+        rootProject.file("app/src/main/res/values/themes.xml"),
     )
-        .withPropertyName("docs")
+        .withPropertyName("filesReadByTests")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
