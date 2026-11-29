@@ -155,6 +155,18 @@ class MixerNotification(private val context: Context, private val labels: AppLab
 
         fun percent(volumes: Map<String, Float>, pkg: String) = AppVolumes.dbToPercent(volumes[pkg] ?: 0f)
 
+        /**
+         * What [build] shows from the same values, as one string: the notification is posted again
+         * only when it changes (see NotificationPacer). [label] gives the names, which change with
+         * the phone's language or an app's update while nothing else does.
+         */
+        fun key(
+            apps: List<ActiveApps.App>, volumes: Map<String, Float>, hasDump: Boolean, readable: Boolean, maxPercent: Int,
+            silentOutput: Boolean, label: (String) -> String,
+        ): String = "apps|$hasDump|$readable|$maxPercent|$silentOutput|" + apps.joinToString {
+            "${it.pkg}:${label(it.pkg)}:${it.state}:${it.blocked}:${it.blockReason}:${it.muted}:${percent(volumes, it.pkg)}"
+        }
+
         fun percentText(percent: Int) = if (percent == 0) "Muted" else "$percent%"
 
         /**

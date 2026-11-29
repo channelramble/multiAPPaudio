@@ -33,8 +33,11 @@ import android.media.AudioManager
  *   car's choice: then another app stopping, or a prompt or notification sound ending, is no
  *   reason any more, only a pass-through app starting anew or a new connection. An app letting go
  *   looks the same unless a look catches the stack empty in between (Android Auto then releases
- *   the car, and takes focus again when the car answers), so then too a fresh start is needed.
- * * Never during a call or while ringing; what it was about to do waits for the call to end.
+ *   the car, and takes focus again when the car answers), so then too a fresh start is needed,
+ *   except from Android 16, where the focus event log tells the two apart ([carTookFocus]).
+ * * Never during a call or while ringing; what it was about to do waits for the call to end. A
+ *   pass-through app paused for the call and played again as it ends ([PassThroughPauses]) hasn't
+ *   started anew: after the car's choice that play leaves the car alone.
  * * After the pass-through app stops it keeps focus for [HOLD_AFTER_STOP_MS], so a pause or the
  *   next video doesn't send the car away and back.
  * * At most [MAX_ASKS] requests in [ASK_WINDOW_MS], whatever happens, so it can never loop.
@@ -76,7 +79,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         val focusAt: Long = 0L,
         /**
          * From the same dump as [holder]: whether Android Auto's latest request took focus from an
-         * app (see [androidAutoTookFocus]); null when that can't be told.
+         * app (see [carTookFocus]); null when that can't be told.
          */
         val carTookFocus: Boolean? = null,
     )
@@ -128,6 +131,14 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
     /** The car switched to another source (see the class comment); a fresh start or connection clears it. */
     private var carChoseSource = false
 
+    /**
+     * Whether the last [update] was in a call, when the last call ended, and whether the
+     * pass-through app stopped during it after the car's choice (see [resumedAfterCall]).
+     */
+    private var inCall = false
+    private var callEndedAt = Long.MIN_VALUE / 2
+    private var stoppedInCallUnheard = false
+
     /** The last [Inputs.holder] taken in (null: unknown), and when it was read. */
     private var lastHolder: Holder? = null
     private var focusReadAt = 0L
@@ -151,6 +162,8 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         }
         car = i.car
         projecting = i.projecting
+        if (inCall && !i.inCall) callEndedAt = now
+        inCall = i.inCall
         readFocus(i, now)
         val want = enabled && i.car && if (i.multiFocus) i.anyPlaying else i.passThroughPlaying
         val wasWanted = wanted
@@ -162,7 +175,10 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         if (!want) {
             // What it was about to do is kept: a blip shorter than START_GAP_MS doesn't drop it,
             // and a longer stop is a fresh start next time anyway.
-            if (wasWanted) lastWantedAt = now
+            if (wasWanted) {
+                lastWantedAt = now
+                stoppedInCallUnheard = i.inCall && carChoseSource
+            }
             if (!asked) {
                 holding = false
                 releaseAt = 0L
@@ -195,9 +211,13 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
             if (pending == null) pending = Reason.MULTI
         } else {
             if (!wasWanted && (!startedThisSession || now - lastWantedAt >= START_GAP_MS)) {
-                pending = Reason.START
-                // Pressing play anew takes the car back from its own source, as any app's play would.
-                carChoseSource = false
+                if (resumedAfterCall(now)) {
+                    note("a pass-through app plays again after the call, but the car chose its own source: leaving it")
+                } else {
+                    pending = Reason.START
+                    // Pressing play anew takes the car back from its own source, as any app's play would.
+                    carChoseSource = false
+                }
             }
             if (othersHad && !i.othersHaveCar && pending == null) {
                 if (carChoseSource) note("another app stopped, but the car chose its own source: leaving it")
@@ -267,6 +287,15 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
             else -> Unit
         }
     }
+
+    /**
+     * Whether a pass-through app playing again at [now] is the play PassThroughPauses gives the
+     * apps it paused for a call, shortly after it ends, while the car still plays the source it
+     * chose. That play is the helper's, not the driver pressing play: a normal app in its place
+     * would have lost focus to the car for good, and nothing would play it again.
+     */
+    private fun resumedAfterCall(now: Long): Boolean =
+        stoppedInCallUnheard && carChoseSource && !inCall && now - callEndedAt < CALL_RESUME_MS
 
     /** Logs [why] unless it was the last thing noted, so a repeated decision isn't logged each scan. */
     private fun note(why: String) {
@@ -383,6 +412,15 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
         /** How long to keep focus after the pass-through app stops. */
         const val HOLD_AFTER_STOP_MS = 12_000L
 
+        /**
+         * How long after a call ends a pass-through app that stopped during it and plays again is
+         * PassThroughPauses' play: its delay, and a start gap more for the play to show.
+         */
+        const val CALL_RESUME_MS = PassThroughPauses.RESUME_DELAY_MS + START_GAP_MS
+
+        /** The API level from which FocusRequester logs focus losses (Android 16), see [carTookFocus]. */
+        const val LOSSES_LOGGED_SDK = 36
+
         const val MAX_ASKS = 4
         const val ASK_WINDOW_MS = 60_000L
 
@@ -406,6 +444,7 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
          * True: the car took its audio (the driver picked another source; or Android Auto's grab
          * as the drive ends). False: the request took nothing, so nobody held focus any more and
          * Android Auto only took it back after releasing the car. Null: no such request in the log.
+         * Only a log with losses in it can say true: see [carTookFocus].
          */
         fun androidAutoTookFocus(events: List<AudioDump.FocusEvent>): Boolean? {
             val last = events.indexOfLast {
@@ -419,6 +458,16 @@ class FocusProxy(private val gate: Gate, private val log: EventLog) {
             }
             return false
         }
+
+        /**
+         * [androidAutoTookFocus] where the log can tell, on Android [sdk], for [Inputs.carTookFocus].
+         * FocusRequester logs losses from Android 16 (and 15 QPR2, which shares 15's API level).
+         * Before that the log has requests and abandons only, so every request of Android Auto's
+         * would seem to take nothing and the car's choice would never count: unknown there, and
+         * the stack alone decides (Android Auto after an app, outside the connect grace).
+         */
+        fun carTookFocus(events: List<AudioDump.FocusEvent>, sdk: Int): Boolean? =
+            if (sdk < LOSSES_LOGGED_SDK) null else androidAutoTookFocus(events)
 
         /**
          * Whether Android's multi-app audio mode is really in effect, from [dump], for

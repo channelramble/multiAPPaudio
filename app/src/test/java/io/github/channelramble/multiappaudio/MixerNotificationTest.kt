@@ -6,6 +6,7 @@ import io.github.channelramble.multiappaudio.core.ActiveApps.State.PLAYING
 import io.github.channelramble.multiappaudio.core.ActiveApps.State.STOPPED
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class MixerNotificationTest {
@@ -75,6 +76,17 @@ class MixerNotificationTest {
         assertEquals("Tap for sliders", MixerNotification.hint(silentOutput = false, more = 0))
         assertEquals("+1 more · Tap for sliders", MixerNotification.hint(silentOutput = false, more = 1))
         assertEquals("${MixerNotification.SILENT_OUTPUT}\nTap for sliders", MixerNotification.hint(silentOutput = true, more = 0))
+    }
+
+    @Test
+    fun aNameChangingAloneIsANewNotification() {
+        // The phone's language changes: "Clock" becomes "Reloj", and nothing else does.
+        val apps = listOf(App("com.android.deskclock", PLAYING), App("yt", PAUSED))
+        fun key(clock: String) = MixerNotification.key(
+            apps, emptyMap(), hasDump = true, readable = true, maxPercent = 100, silentOutput = false,
+        ) { if (it == "yt") "YouTube" else clock }
+        assertEquals(key("Clock"), key("Clock"))
+        assertNotEquals(key("Clock"), key("Reloj"))
     }
 
     @Test
