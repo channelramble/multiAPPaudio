@@ -52,6 +52,27 @@ class ReportRedactorTest {
         |      queueTitle=null, size=0
     """.trimMargin()
 
+    // The part of bluetooth_manager the Bluetooth app writes: AVRCP's players, LE Audio's media
+    // control and the hands-free records. The dial and key records are made up in their format.
+    private val bluetoothApp = """
+        |  <Active>   Media Player 3: com.google.android.youtube
+        |    MediaController (com.google.android.youtube@f204e93) BLACK FRIDAY 2024, PlainrockVlogs, PlainrockVlogs
+        |    Current Data:
+        |      Song: { mediaId="currsong" title="BLACK FRIDAY 2024" artist="PlainrockVlogs" album="PlainrockVlogs" genre="" duration=2785000 trackPosition=1/1 image=<Image source=2> }
+        |      Queue: size=20
+        |        { mediaId="NowPlayingId859" title="Goes Around" artist="Desired State" album="Goes Around / Here and Now" genre="" duration=412107 trackPosition=1/20 image=<Image source=2> }
+        |    MediaController (com.example.player@1a2b3c4) null
+        |  11-28 22:20:10.323 updateTrackTitleChar: title= ''
+        |  11-28 22:41:50.704 updatePlayerNameChar: name= 'YouTube Music'
+        |  11-28 22:41:50.729 updateTrackTitleChar: title= 'BLACK FRIDAY 2024'
+        |  11-28 22:41:50.704 onCurrentPlayerStateUpdated metadata: title= 'Goes Around', duration= 412107
+        |       rec[1]: time=11-29 00:51:42.473 processed=Connected org=Connected dest=<null> what=101(0x65) STACK_EVENT: arg1=0, arg2=0, obj=EVENT_TYPE_UNKNOWN_AT[15], valInt=0, valInt2=0, valString=+CSCS="8859-1", valObject=null, device=XX:XX:XX:XX:31:6B
+        |       rec[4]: time=11-29 00:51:42.500 processed=Connected org=Connected dest=<null> what=101(0x65) STACK_EVENT: arg1=0, arg2=0, obj=EVENT_TYPE_UNKNOWN_AT[15], valInt=0, valInt2=0, valString=+XAPL=7108-0003-0103,8, valObject=null, device=XX:XX:XX:XX:31:6B
+        |       rec[6]: time=11-29 00:51:45.120 processed=Connected org=Connected dest=<null> what=101(0x65) STACK_EVENT: arg1=0, arg2=0, obj=EVENT_TYPE_DIAL_CALL[7], valInt=0, valInt2=0, valString=5550100,,1234#, valObject=null, device=XX:XX:XX:XX:31:6B
+        |       rec[7]: time=11-29 00:51:45.130 processed=Connected org=Connected dest=<null> what=101(0x65) STACK_EVENT: arg1=0, arg2=0, obj=EVENT_TYPE_DIAL_CALL[7], valInt=0, valInt2=0, valString=null, valObject=null, device=XX:XX:XX:XX:31:6B
+        |       rec[8]: time=11-29 00:52:10.220 processed=Connected org=Connected dest=<null> what=101(0x65) STACK_EVENT: arg1=0, arg2=0, obj=EVENT_TYPE_SEND_DTMF[8], valInt=52, valInt2=0, valString=null, valObject=null, device=XX:XX:XX:XX:31:6B
+    """.trimMargin()
+
     private val names = ReportRedactor.namesIn(bluetoothManager) + ReportRedactor.namesIn(audio)
     private val redactor = ReportRedactor(names, keep = listOf("motorola razr fold 2026", "motorola"))
 
@@ -121,6 +142,58 @@ class ReportRedactorTest {
         assertTrue(out, out.contains("queueTitle=(hidden), size=20"))
         assertTrue(out, out.contains("queueTitle=null, size=0"))
         assertTrue(out, out.contains("metadata: null"))
+    }
+
+    @Test
+    fun hidesWhatWasPlayingInTheBluetoothDump() {
+        val out = redactor.redact(bluetoothApp)
+        for (title in listOf("BLACK FRIDAY", "PlainrockVlogs", "Goes Around", "Desired State", "Here and Now")) {
+            assertFalse(title, out.contains(title))
+        }
+        assertTrue(out, out.contains("MediaController (com.google.android.youtube@f204e93) (hidden)\n"))
+        assertTrue(
+            out,
+            out.contains(
+                """Song: { mediaId="currsong" title="(hidden)" artist="(hidden)" album="(hidden)" genre="" duration=2785000 trackPosition=1/1 image=<Image source=2> }"""
+            ),
+        )
+        assertTrue(out, out.contains("""{ mediaId="NowPlayingId859" title="(hidden)" artist="(hidden)" album="(hidden)" genre="" duration=412107"""))
+        assertTrue(out, out.contains("Queue: size=20"))
+        // What says which app had the media buttons stays, and so does a player without a title.
+        assertTrue(out, out.contains("Media Player 3: com.google.android.youtube"))
+        assertTrue(out, out.contains("MediaController (com.example.player@1a2b3c4) null"))
+        assertTrue(out, out.contains("updatePlayerNameChar: name= 'YouTube Music'"))
+        assertTrue(out, out.contains("updateTrackTitleChar: title= ''\n"))
+        assertTrue(out, out.contains("updateTrackTitleChar: title= '(hidden)'\n"))
+        assertTrue(out, out.contains("onCurrentPlayerStateUpdated metadata: title= '(hidden)', duration= 412107"))
+    }
+
+    @Test
+    fun quotesAndApostrophesInATitleDontLetItsEndThrough() {
+        val r = ReportRedactor(emptyList())
+        assertEquals(
+            """{ mediaId="NowPlayingId7" title="(hidden)" artist="(hidden)" album="(hidden)" genre="" duration=0 trackPosition=8/20 image=null }""",
+            r.redact("""{ mediaId="NowPlayingId7" title="Say "Hi" Twice" artist=""Odd" Band" album="Live at "The Venue"" genre="" duration=0 trackPosition=8/20 image=null }"""),
+        )
+        assertEquals("updateTrackTitleChar: title= '(hidden)'", r.redact("updateTrackTitleChar: title= 'Don't Look Back'"))
+        assertEquals(
+            "onCurrentPlayerStateUpdated metadata: title= '(hidden)', duration= 145681",
+            r.redact("onCurrentPlayerStateUpdated metadata: title= 'Rock 'n' Roll', duration= 145681"),
+        )
+    }
+
+    @Test
+    fun hidesWhatWasDialedFromTheCar() {
+        val out = redactor.redact(bluetoothApp)
+        fun record(n: Int) = out.lines().single { it.contains("rec[$n]:") }
+        assertTrue(record(6), record(6).endsWith("EVENT_TYPE_DIAL_CALL[7], valInt=0, valInt2=0, valString=(hidden), valObject=null, device=XX:XX:XX:XX:31:6B"))
+        assertFalse(out, out.contains("5550100") || out.contains("1234#"))
+        // A record without a number stays as it is; the keys pressed during a call are hidden.
+        assertTrue(record(7), record(7).contains("EVENT_TYPE_DIAL_CALL[7], valInt=0, valInt2=0, valString=null, valObject=null"))
+        assertTrue(record(8), record(8).contains("EVENT_TYPE_SEND_DTMF[8], valInt=(hidden), valInt2=0, valString=null"))
+        // What the car asks for otherwise stays: it says what kind of hands-free it is.
+        assertTrue(record(1), record(1).contains("""valString=+CSCS="8859-1", valObject=null"""))
+        assertTrue(record(4), record(4).contains("valString=+XAPL=7108-0003-0103,8, valObject=null"))
     }
 
     @Test

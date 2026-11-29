@@ -37,6 +37,13 @@ object SavedReports {
         return File(dir, name).takeIf { it.isFile }
     }
 
-    /** Deletes every report in [dir]; returns how many went. */
-    fun deleteAll(dir: File?): Int = list(dir).count { it.delete() }
+    /**
+     * Deletes every report in [dir]; returns how many went. What a cut-short save left (nearly a
+     * whole report, not listed) goes too, whatever its age: the user asked for all of them to go.
+     */
+    fun deleteAll(dir: File?): Int {
+        val gone = list(dir).count { it.delete() }
+        if (dir != null) ProblemReport.dropUnfinished(dir, before = Long.MAX_VALUE)
+        return gone
+    }
 }

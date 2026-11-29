@@ -213,10 +213,20 @@ class AudioDump private constructor(private val raw: String, val source: String)
             1002 to "USAGE_VEHICLE_STATUS", 1003 to "USAGE_ANNOUNCEMENT", 1004 to "USAGE_SPEAKER_CLEANUP",
         )
 
+        /** How long the rest may take after the call returns: a part another process writes ([HANDED_ON]) comes then. */
         private const val PIPE_READ_TIMEOUT_MS = 5_000L
 
         /** Below this much free space the pipe, which needs none, is tried before a file. */
         private const val MIN_FREE_FOR_FILE = 16L * 1024 * 1024
+
+        /**
+         * Services that hand the dump on to another process, which writes its part after the call
+         * has returned. bluetooth_manager prints its own status, then passes the rest to the
+         * Bluetooth app with a one-way dumpAsync: every device, its profiles and the volume it
+         * remembers for each. A file is read and deleted before that part comes; a pipe's
+         * end-of-file waits until every writer has closed it, as adb's dumpsys does.
+         */
+        private val HANDED_ON = setOf("bluetooth_manager")
 
         /**
          * Less than this left after a dump means the disk filled up while the service wrote. Its
@@ -313,13 +323,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         /**
          * [service]'s dump through a file or, if the system can't write into this app's storage, a
-         * pipe. The pipe goes first for a service whose dump last came through it, so a scan doesn't
-         * waste a whole dump on the file each time, and while storage is low.
+         * pipe. When the pipe goes first, see [pipeFirst].
          */
         private fun receive(context: Context, service: String, args: Array<String>): Received {
             val file = "file" to { dumpToFile(context, service, args) }
             val pipe = "pipe" to { dumpToPipe(service, args) }
-            val pipeFirst = service in viaPipe || context.cacheDir.usableSpace < MIN_FREE_FOR_FILE
+            val pipeFirst = pipeFirst(service, service in viaPipe, context.cacheDir.usableSpace)
             val got = firstUsable(service, if (pipeFirst) listOf(pipe, file) else listOf(file, pipe))
             if (got.refused && service == AUDIO_SERVICE && args.isEmpty()) audioServiceRefused = true
             when (got.how) {
@@ -328,6 +337,15 @@ class AudioDump private constructor(private val raw: String, val source: String)
             }
             return got
         }
+
+        /**
+         * Whether [receive] tries the pipe before a file: for a service that hands part of its dump
+         * to another process ([HANDED_ON]), for one whose dump last came through the pipe
+         * ([lastViaPipe]), so a scan doesn't waste a whole dump on the file each time, and while
+         * storage is low ([freeBytes]).
+         */
+        internal fun pipeFirst(service: String, lastViaPipe: Boolean, freeBytes: Long): Boolean =
+            service in HANDED_ON || lastViaPipe || freeBytes < MIN_FREE_FOR_FILE
 
         /**
          * Tries [methods] (a name and the call) in order until one gives a usable dump of [service].

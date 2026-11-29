@@ -2,6 +2,7 @@ package io.github.channelramble.multiappaudio.core
 
 import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -401,6 +402,18 @@ class AudioDumpTest {
         assertEquals("pipe", got.how)
         assertEquals("Output thread 0x1, name AudioOut_D, tid 1, type 0 (MIXER):\n", got.text)
         assertEquals(false, got.refused)
+    }
+
+    @Test
+    fun bluetoothManagerComesThroughThePipe() {
+        // The Bluetooth app writes most of it after the call returns, when a file was already read.
+        val plenty = Long.MAX_VALUE
+        assertTrue(AudioDump.pipeFirst("bluetooth_manager", lastViaPipe = false, freeBytes = plenty))
+        // The scans still try a file first, unless the pipe worked last time or storage is low.
+        assertFalse(AudioDump.pipeFirst(AudioDump.AUDIO_SERVICE, lastViaPipe = false, freeBytes = plenty))
+        assertFalse(AudioDump.pipeFirst(AudioDump.AUDIO_FLINGER, lastViaPipe = false, freeBytes = 1L shl 30))
+        assertTrue(AudioDump.pipeFirst(AudioDump.AUDIO_FLINGER, lastViaPipe = true, freeBytes = plenty))
+        assertTrue(AudioDump.pipeFirst(AudioDump.AUDIO_SERVICE, lastViaPipe = false, freeBytes = 1_000_000))
     }
 
     @Test
