@@ -48,6 +48,12 @@ adb reboot
 After the reboot, pull down the notification shade and start something playing. That's the whole
 setup. The next section explains each line, and the app's **Setup** card shows what's granted.
 
+**Motorola phones:** turn off Motorola's own **Multi-volume** first (in Settings, search for
+"Multi-volume"). It also sets a volume per app, and this app can't control it or read its
+settings, so the two clash: levels multiply, and with it on apps can go silent over Bluetooth and
+Android Auto. Leave out the `multi_audio_focus_enabled` line too; it does nothing on a Motorola
+([why](#things-to-know)).
+
 **Windows:** in PowerShell, type `curl.exe` instead of `curl`. Or download
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
 in a browser and run the rest from the same folder.
@@ -110,6 +116,15 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 
 ## Things to know
 
+* **Motorola phones: turn off Multi-volume.** Motorola ships its own per-app volume, called
+  Multi-volume (in Settings, search for it). It works inside the audio system, underneath this
+  app, and Motorola keeps it closed: another app can't change it or read its settings. With both
+  on, an app's volume is the two multiplied, neither screen shows the other's part, and apps can
+  go silent over Bluetooth and Android Auto. Turn Multi-volume off and set app volumes here.
+* **Motorola phones don't use multi-app audio mode.** Motorola's software only applies it while
+  Smart Connect shows a desktop on another screen, so on the phone itself the setting does
+  nothing. Per-app volume works, and pass-through apps still play alongside everything else,
+  which gets you the same result one app at a time.
 * **Some apps can't be adjusted.** Games with low-latency audio can't take the volume effect. If
   an app shows **Can't adjust**, close and reopen it.
 * **Music stays quieter after a navigation prompt.** This is an Android 16/17 bug in multi-app
