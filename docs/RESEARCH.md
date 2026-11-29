@@ -303,12 +303,38 @@ leaves it there, so it can't fight the driver switching to another source.
 when YouTube played alone, gave it back when YouTube paused or car mode ended, and took it again
 when YouTube resumed. A specialUse foreground service is allowed to: `TAKE_AUDIO_FOCUS` defaults
 to `foreground`, which `AppOpsUidStateTrackerImpl#evalMode` allows up to `UID_STATE_FOREGROUND`.
-**[not yet tried in the car.]**
+
+**[observed]** In the car (2026-11-29): test build v0.6.0-rc8 on the razr fold, wired Android Auto
+to the Uconnect head unit. The driver reported that it works perfectly: YouTube on its own is
+heard in the car. That build predates the later rules (the settle after another app stops, the
+start gap, the hold after a stop, no requests in a call, at most four a minute), which haven't
+been in a car yet. Not tried: wireless Android Auto, a second car, or a phone with multi-app
+audio mode live.
+
+**[source] [observed]** The helper's requests pass only because audio hardening isn't fully on.
+`HardeningEnforcer#blockFocusMethod` (android16-release) first notes `OP_CONTROL_AUDIO`, which
+needs `PROCESS_CAPABILITY_FOREGROUND_AUDIO_CONTROL`. `OomAdjuster` gives a foreground service that
+capability only if it was allowed to start "while in use" (`isFgsAllowedWiu_forCapabilities`),
+which a service started from boot or after an app update isn't. It then notes
+`OP_TAKE_AUDIO_FOCUS`, which is allowed, so the request goes through, but AudioService logs it as
+`AudioHardening focus request for req 1 would be ignored for io.github.channelramble.multiappaudio
+... level: full` (seen twice in the razr's `dumpsys audio`, 2026-11-29). Full hardening is only
+a debugging switch in android16-release (`mShouldEnableAllHardening`, which `cmd audio
+set-enable-hardening enable` turns on); with it, the same request fails with
+`AUDIOFOCUS_REQUEST_FAILED` and pass-through apps play into a silent car again. **[inferred]** A
+later Android, or a higher `targetSdk`, may well enforce it for real, so keep `targetSdk` at 36
+until the helper can also ask from a context that has the capability (an activity, or a tap on
+its notification), and expect a future Android to need a change here.
 
 **Reports.** The app's problem reports include the telling lines of Android Auto's log, and full
 reports its whole service dump. Dumping another app's service needs `PACKAGE_USAGE_STATS` besides
 `DUMP` (`ActivityManagerService#doDump` -> `DumpUtils.checkDumpAndUsageStatsPermission`); it is a
-development permission, granted once with `pm grant`.
+development permission, granted once with `pm grant`. The dumps name people's devices: the
+Bluetooth stack's own dump lists full addresses and names (its volume memory, the bonded
+devices), and Android Auto's car record has the car's Bluetooth address and a vehicle id. Since
+reports go into public issues, the app masks every address to its last two bytes, as Android's
+own logs do, and takes out device names, the vehicle id and media titles
+(`core/ReportRedactor.kt`).
 
 **[observed]** The same evening's Bluetooth silence had nothing to do with focus. The Bluetooth
 stack's `AvrcpVolumeManager` keeps a volume per device (`dumpsys bluetooth_manager`, "Device
@@ -376,6 +402,16 @@ the app keeps playing silently.
     session for hours after the last player went away (`AppVolumes.KEEP_MS`), and the next track
     has its level from the first sample. Versions up to 0.5.0 released the effect as soon as the
     player left the dump, then waited for the next scan to attach a new one.
+  * **[source]** A kept effect stays enabled, and an enabled `DynamicsProcessing` keeps every app
+    off compressed offload up to Android 16 QPR1. Its descriptor doesn't set
+    `EFFECT_FLAG_OFFLOAD_SUPPORTED`, and `EffectDescriptorCollection::isNonOffloadableEffectEnabled`
+    looks at enabled music effects on any session: `AudioPolicyManager::isOffloadSupported` and
+    `openDirectOutput` refuse offload while one exists ("This may prevent offloading in rare
+    situations where effects are left active by apps in the background"). Music then decodes on
+    the CPU instead of the DSP, which costs some battery in long screen-off listening. 16 QPR2
+    scopes the check to the track's own session (and the output mix), so there only the adjusted
+    app is affected. Also, while it's enabled, AudioFlinger suspends global (output mix) effects
+    on that output (`ThreadBase::checkSuspendOnEffectEnabled`), as for any equalizer app.
   * A player is listed from the moment it's created (`state:idle` in `dumpsys audio`, a stopped
     track in AudioFlinger), so a scan that runs before it starts attaches in time. Nothing tells
     an app that a player was created, though: `PlaybackActivityMonitor#trackPlayer` dispatches
@@ -411,7 +447,10 @@ the app keeps playing silently.
     `ro.audio.relative_volume=true`).
   * **[observed]** `dumpsys media.audio_flinger` shows how: its "App setParameters" log has
     entries from Multi-volume's uid such as `u1=10388;v1=1.0;` (app uid, level), sent when an
-    app starts playing and after each media volume change.
+    app starts playing and after each media volume change. Moving an app's slider in its own
+    screen sends `uid=10387;app_volume=0.25118938` (the app's saved level) for each step.
+    `uid=-1;app_volume=1.0` came twice just before; **[inferred]** -1 stands for every app, and
+    the app reads it that way.
   * **[observed]** It's closed to other apps. Its provider answers
     `SecurityException: … not allowed, unless system app`, binding its service needs
     `MEDIA_CONTENT_CONTROL`, and its switch is in none of the Settings tables. So this app can't
@@ -419,8 +458,14 @@ the app keeps playing silently.
   * What the app does instead (`core/MultiVolume.kt`): AudioFlinger's setParameters log only
     needs `DUMP`, which the app already has. It reads Multi-volume's entries from it: that it was
     setting levels, when, for which apps and to what. That is evidence of use, not the switch: no
-    entry only means nothing was set lately. **[not yet checked on a device]** whether
-    Multi-volume still sends anything once it's switched off.
+    entry only means nothing was set lately.
+  * **[observed]** When it was switched off (razr fold, 2026-11-28 22:23) its last entry was one
+    reset, `uid=10387;app_volume=1.0`, for the app it had turned down, and then nothing: no
+    `u1=`/`v1=` entry followed in the next three hours, through volume key presses and track
+    changes, which had each produced one before. So the app takes a reset as the app back at 100%, and a reset
+    after Multi-volume's last level as "maybe off". The log keeps old entries until the phone
+    restarts, and has no year (an entry dated after the dump's "Now" is from the year before),
+    so a level older than 30 minutes no longer counts as Multi-volume at work now.
   * The two work at different layers (Multi-volume inside the audio server, this app as an effect
     on the session), so with both set an app's volume is the product and neither UI shows the
     other's part. Hence the advice to turn Multi-volume off. Leaving app volumes to Multi-volume

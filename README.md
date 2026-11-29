@@ -67,6 +67,11 @@ Motorola ([why](#things-to-know)).
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
 in a browser and run the rest from the same folder.
 
+**Prefer a script?** [`adb/multiappaudio.sh`](adb/multiappaudio.sh) runs the same setup on macOS,
+Linux, or Git Bash on Windows: `setup-app`, then `passthrough com.google.android.youtube`, then
+`enable --reboot`. It reads back what it set, knows about Motorola phones, and asks which phone
+to use when more than one is connected.
+
 **Updating:** install the new APK the same way (`adb install -r MultiAppAudio.apk`), or open it on
 the phone. The setup commands don't need to be run again.
 
@@ -153,8 +158,9 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   **Android Auto > Read more** has the command to undo it for that app.
 * **In the car, if something's wrong, copy a report.** With usage access granted (the optional
   setup line), **Diagnostics > Copy report** includes Android Auto's own log of what it asked the
-  car for and what the car answered, and the app saves a full report by itself shortly after
-  Android Auto or a Bluetooth output connects.
+  car for and what the car answered. The app also saves a full report by itself shortly after
+  Android Auto or a Bluetooth output connects, and keeps the newest four from the car and two from
+  Bluetooth, in `Android/data/io.github.channelramble.multiappaudio/files/reports` on the phone.
 * **Unplugging ends Android Auto.** The sound then moves to the phone's Bluetooth output: the
   car's Bluetooth, or earbuds if they are connected too, at that device's own volume.
 * **Silence over a car's Bluetooth.** Android remembers a media volume for each Bluetooth device.
@@ -166,10 +172,19 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   when an app on the phone takes audio focus, and a pass-through app never does. On its own it
   would play into a car that isn't listening: the video runs, nothing is heard, and the car shows
   its volume but won't change it. So while Android Auto is connected and a pass-through app is
-  the only thing playing, this app asks for focus in its place (**Play pass-through apps in the
-  car on their own**, on by default). Android Auto's own log and code confirm both halves. If the
-  car takes its audio back (you switch to the radio, a call), the app leaves it; pause and play
-  the video to bring the sound back to the phone.
+  playing, with no other app or navigation prompt having the car, this app asks for focus in its
+  place (**Play pass-through apps in the car on their own**, on by default). Android Auto's own
+  log and code confirm both halves.
+  * After the app stops it holds on for 12 seconds, so a pause or the next video doesn't send
+    the car away and back.
+  * If the car takes its audio back (you pick the radio, a call), the app leaves it there. It
+    asks again only when a pass-through app starts anew (play after a pause of more than 3
+    seconds) or the app that had the car stops. It never asks during a call, and at most four
+    times a minute.
+  * So far it has been tried in one car, a Uconnect head unit over wired Android Auto, with one
+    phone, a Motorola razr fold 2026 (Android 16). Not yet with wireless Android Auto, or on a
+    phone with multi-app audio mode on, such as a Pixel. If your car misbehaves, turn the switch
+    off and send a report.
 * **Which apps the Android Auto fix covers.** On Android 16 it only applies to apps targeting
   Android 15 or newer; on Android 17 it covers almost everything. Also worth doing once: in
   Android Auto's settings, turn off starting media automatically, and in YouTube Music, turn off
@@ -178,10 +193,15 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   notification access in Settings. Sideloaded apps may first need **Allow restricted settings**
   on the app's info page.
 
-Tested on a Pixel 10 Pro Fold (Android 17), a Motorola razr fold (Android 16, per-app volume
-only) and on the Android 14 and 17 emulators. If something
-doesn't behave, send **Diagnostics > Copy report** in an
-[issue](https://github.com/channelramble/multiAPPaudio/issues).
+0.6.0 was tested on a Motorola razr fold 2026 (Android 16): per-app volume, pass-through and the
+car helper, in one car over wired Android Auto. Earlier versions were also tested on a Pixel 10
+Pro Fold (Android 17) and on the Android 14 and 17 emulators. If something doesn't behave, send
+**Diagnostics > Copy report** in an [issue](https://github.com/channelramble/multiAPPaudio/issues).
+
+**Issues are public, so read a report before you post it.** It shows which apps played and when,
+call and car connection times, and your audio devices by type; a full report also has Android's
+own audio, media and Bluetooth state. The app takes Bluetooth addresses (all but the last two
+bytes), device names and the titles of what was playing out of every report.
 
 ## Uninstall
 
@@ -225,9 +245,20 @@ workflow refuses to publish an APK signed with any other key. To check a downloa
 
 The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEARCH.md).
 
-**Building from source:** `./gradlew assembleRelease` with JDK 17 or 21 and the Android SDK;
-`./gradlew testDebugUnitTest` runs the tests. `app/` is a plain Android app with no dependencies
-(JUnit for the tests only):
+**Building from source** (JDK 17 or 21 and the Android SDK): `./gradlew assembleDebug` builds
+`app/build/outputs/apk/debug/app-debug.apk`. It installs beside the release as **MAA dev**, its own
+package (`io.github.channelramble.multiappaudio.dev`), so it needs its own setup commands; it shows
+them with its package name. Set up one of the two at a time: both would adjust the same apps.
+`./gradlew testDebugUnitTest` runs the tests.
+
+`./gradlew assembleRelease` on its own leaves the APK unsigned, and Android won't install that. To
+sign it with your own key, set `MMA_KEYSTORE` (the path of a PKCS12 keystore),
+`MMA_KEYSTORE_PASSWORD`, `MMA_KEY_ALIAS` and `MMA_KEY_PASSWORD`. A build signed with another key
+can't install over the published release: uninstall that first
+(`adb uninstall io.github.channelramble.multiappaudio`), which also drops its grants, so run the
+setup commands again afterwards.
+
+`app/` is a plain Android app with no dependencies (JUnit for the tests only):
 
 * `core/AudioDump.kt` reads the audio stream list (`dumpsys audio`, or `media.audio_flinger` on
   Android 17).
@@ -239,5 +270,8 @@ The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEA
 * `MixerNotification.kt`, `MixerActivity.kt` and `MixerTileService.kt` are the App volume
   notification, slider panel and Quick Settings tile.
 * `core/CarWatcher.kt`, `core/SessionWatcher.kt` and `core/AutoSwitchGuard.kt` are the Android
-  Auto and call helpers.
+  Auto and call helpers; `core/FocusProxy.kt` asks the car for audio on a pass-through app's
+  behalf.
+* `core/ProblemReport.kt` writes the problem reports, and `core/ReportRedactor.kt` takes Bluetooth
+  addresses and device names out of them.
 * `AudioControlService.kt` is the foreground service that hosts all of the above.
