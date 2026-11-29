@@ -2,11 +2,17 @@
 
 Sources: AOSP `frameworks/base` for Android 16 QPR1 (`aosp-mirror` main), Android 16 QPR2
 (LineageOS 23.2), Android 17 (LineageOS 24.0), crDroid 16.0, and the Android 16/17 framework jars
-(hidden APIs included). Paths below are relative to `frameworks/base`.
+(hidden APIs included); AOSP release branches (android12-release to android17-release) where a
+claim names one; Android Auto 18.1's APK; and dumps and logs from a Motorola razr fold 2026. Paths
+below are relative to `frameworks/base`, except AudioFlinger's and the audio policy's, which are in
+`frameworks/av`.
 
 Each claim is tagged:
 * **[source]** Read directly in AOSP code.
 * **[inferred]** Deduced from code plus observed behaviour, not confirmed on a device.
+* **[observed]** Seen on a device: its dumps, its logs, or what it did.
+* **[reported]** What a user saw, with no log to confirm it.
+* **[open]** Not worked out yet.
 
 The project is **ADB-only**: every system-level change is a one-time `adb shell` command that
 Android persists, and the companion app only uses permissions granted once over ADB. Mechanisms
@@ -120,8 +126,11 @@ Turning that flag on from the shell is uncertain:
   `Flags.checkRootAndReadOnly()`).
 * Newer builds limit which namespaces the shell may write (`protect_device_config_flags`).
 
-The README and `adb/multiappaudio.sh fix-flag on` offer the command. If it's refused, nothing is
-changed.
+The app (**Multi-app audio > Read more**), the README and `adb/multiappaudio.sh fix-flag on` offer
+the command, each with its undo (`device_config clear_override media_audio
+android.media.audio.audio_focus_desktop`, `fix-flag off`); either takes a restart. The override is
+sticky, and the flag is meant for desktops, so the undo matters if focus behaves worse with it. If
+the command is refused, nothing is changed.
 
 ### 2.2 Repairing it needs a live shell process (not used here)
 
@@ -165,14 +174,20 @@ With an external focus policy installed, every request is handed to that policy,
 alone. `mMultiAudioFocusEnabled` is never consulted.
 
 **[inferred]** Android Auto (`com.google.android.projection.gearhead`) must keep phone-side focus
-in sync with the car's head unit, so it installs such a policy while projecting. This matches:
+in sync with the car's head unit, and one way to do that is to install such a policy while
+projecting. That would match:
 
 * multi-app audio not working under Android Auto on the Galaxy, and
 * Android Auto deciding which app keeps playing (the YouTube → YouTube Music swap).
 
-To check on your phone: while connected, the app's Android Auto card shows
-*External focus policy installed: true*. You can also run `adb shell dumpsys audio | grep -i
-"focus policy"`.
+**[observed]** It doesn't always work that way. On the razr fold 2026 with a Uconnect head unit
+there was no external focus policy (section 4.1): Android Auto held ordinary `GAIN` focus and
+followed the focus stack as a focus listener. So which of the two it does depends on the phone and
+the car (or Android Auto's version), and the policy above is still only inferred.
+
+To check on your phone: while connected, the app's **Android Auto > Read more** shows "Android
+Auto deciding audio focus right now: yes" (or "no"; on Android 17, which doesn't let apps read
+this, "unknown"). You can also run `adb shell dumpsys audio | grep -i "focus policy"`.
 
 ### 3.1 Focus isolation (Android 17; needs a live shell process, not used here)
 
@@ -289,6 +304,18 @@ cuts both ways.
 **[observed]** Each session ended with the cable: "Critical error 3 detail: 52 msg: io error",
 then the USB connection reported disconnected about three seconds later.
 
+**[observed]** On the way out Android Auto takes the phone's audio focus once more: its log says
+`CAR.AUDIO.AFM : Request android audio focus on exit` at all four disconnects, and at 22:43:08.532
+`dumpsys audio` shows its `GAIN` request (usage media). That pauses every app that follows focus,
+but not a pass-through app: a report taken 22 s after the 22:43 disconnect still had YouTube
+playing, into the car's Bluetooth, while YouTube Music and Apple Music were paused. So when the car
+watcher goes from connected to not connected, the helper pauses the pass-through apps whose media
+session is playing (`core/PassThroughPauses.kt`; **Pause pass-through apps when Android Auto
+disconnects**, on by default, needs media control). The watcher only takes a disconnect once
+Android Auto's provider has said so twice, 3 s apart (`core/CarWatcher.kt`): right after its
+process restarts, the provider says "not connected" until Android Auto has told it again, and that
+must not pause YouTube mid-drive.
+
 **What the app does (`core/FocusProxy.kt`).** While Android Auto is connected and a pass-through
 app is playing with no other app having the car, the helper requests `AUDIOFOCUS_GAIN` (usage
 media) itself, which Android Auto forwards to the car as `AUDIO_FOCUS_GAIN`. "Another app has the
@@ -311,20 +338,32 @@ start gap, the hold after a stop, no requests in a call, at most four a minute),
 been in a car yet. Not tried: wireless Android Auto, a second car, or a phone with multi-app
 audio mode live.
 
-**[source] [observed]** The helper's requests pass only because audio hardening isn't fully on.
-`HardeningEnforcer#blockFocusMethod` (android16-release) first notes `OP_CONTROL_AUDIO`, which
-needs `PROCESS_CAPABILITY_FOREGROUND_AUDIO_CONTROL`. `OomAdjuster` gives a foreground service that
-capability only if it was allowed to start "while in use" (`isFgsAllowedWiu_forCapabilities`),
-which a service started from boot or after an app update isn't. It then notes
-`OP_TAKE_AUDIO_FOCUS`, which is allowed, so the request goes through, but AudioService logs it as
-`AudioHardening focus request for req 1 would be ignored for io.github.channelramble.multiappaudio
-... level: full` (seen twice in the razr's `dumpsys audio`, 2026-11-29). Full hardening is only
-a debugging switch in android16-release (`mShouldEnableAllHardening`, which `cmd audio
-set-enable-hardening enable` turns on); with it, the same request fails with
-`AUDIOFOCUS_REQUEST_FAILED` and pass-through apps play into a silent car again. **[inferred]** A
-later Android, or a higher `targetSdk`, may well enforce it for real, so keep `targetSdk` at 36
-until the helper can also ask from a context that has the capability (an activity, or a tap on
-its notification), and expect a future Android to need a change here.
+**[source] [observed]** The `TAKE_AUDIO_FOCUS` app-op is one check; Android's audio hardening is
+another, and it can refuse the helper's requests. `HardeningEnforcer#blockFocusMethod` also notes
+`OP_CONTROL_AUDIO`, which a process passes only with `PROCESS_CAPABILITY_FOREGROUND_AUDIO_CONTROL`.
+`OomAdjuster` gives a foreground service that capability only if it was allowed "while in use"
+(`isFgsAllowedWiu_forCapabilities`), and a start from `BOOT_COMPLETED`, from `MY_PACKAGE_REPLACED`
+or from the notification listener's bind isn't. A `startForegroundService` from a visible activity
+is, and `ActiveServices#setFgsRestrictionLocked` keeps that for the rest of the service's life:
+opening the app once gives the running helper the capability until it stops. Without it, the
+request is one that "full" hardening refuses:
+
+* Android 16 (android16-release) refuses it only with full hardening on, which there is a
+  debugging switch (`mShouldEnableAllHardening`, turned on by `adb shell cmd audio
+  set-enable-hardening enable`). Otherwise the request goes through, and AudioService logs
+  `AudioHardening focus request for req 1 would be ignored for io.github.channelramble.multiappaudio
+  ... level: full` (seen twice in the razr's `dumpsys audio`, 2026-11-29).
+* Android 17 (android17-release) refuses it for an app that targets API 37 or newer
+  (`isPreCinnamonBun`), isn't privileged and doesn't hold `BLUETOOTH_CONNECT`, while its
+  `hardening_strict` flag is on. This app targets 36, so there too it is only logged.
+
+Refused, the request returns `AUDIOFOCUS_REQUEST_FAILED`, and pass-through apps play into a silent
+car again. The helper then checks `OP_CONTROL_AUDIO` for itself, says once in its log what helps
+(open the app, then pause and play), shows the refusal in what the screen reads
+(`Snapshot.proxyRefused`) and saves a car report. The focus helper doesn't retry on its own; it
+asks again at its next fresh reason. Keep `targetSdk` at 36 until the helper can also ask from a
+context that has the capability (an activity, or a tap on its notification), and try
+`cmd audio set-enable-hardening enable` before raising it.
 
 **Reports.** The app's problem reports include the telling lines of Android Auto's log, and full
 reports its whole service dump. Dumping another app's service needs `PACKAGE_USAGE_STATS` besides
@@ -335,6 +374,19 @@ devices), and Android Auto's car record has the car's Bluetooth address and a ve
 reports go into public issues, the app masks every address to its last two bytes, as Android's
 own logs do, and takes out device names, the vehicle id and media titles
 (`core/ReportRedactor.kt`).
+
+Automatic reports are taken where nobody has a hand free: 20 s and 75 s after Android Auto
+connects, and, once per connection for each, 5 s after a sign that the car went quiet (the phone's
+media volume at 0, the helper losing its focus more than 15 s into the connection while a
+pass-through app plays, or Android refusing its request). The pass-through app often starts
+minutes after connecting, which the first two miss. A Bluetooth output gets one 20 s after it
+connects, and none while Android Auto is connected, since the car's own Bluetooth connects too.
+Two reports are at least 10 s apart. Each kind keeps its own newest few
+(`ProblemReport.saveAutomatic`: four from the car, two from Bluetooth), so earbuds connecting at
+home can't push a drive's reports out. They stay in the app's own folder, which Android 11+ hides
+from file managers, so the app lists, opens and shares them itself (`SavedReports`, through its own
+read-only `ReportsProvider`), and Auto Backup and device transfer leave them out
+(`res/xml/data_extraction_rules.xml`, `backup_rules.xml`).
 
 **[observed]** The same evening's Bluetooth silence had nothing to do with focus. The Bluetooth
 stack's `AvrcpVolumeManager` keeps a volume per device (`dumpsys bluetooth_manager`, "Device
@@ -399,19 +451,29 @@ the app keeps playing silently.
     session was waiting for a track to be created") before the track can play.
   * Players come and go while an app keeps its session id: ExoPlayer generates one id per player
     instance and reuses it for every AudioTrack it creates. So the app holds its effect on a
-    session for hours after the last player went away (`AppVolumes.KEEP_MS`), and the next track
-    has its level from the first sample. Versions up to 0.5.0 released the effect as soon as the
-    player left the dump, then waited for the next scan to attach a new one.
+    session for three minutes after the last player went away (`AppVolumes.KEEP_MS`), enough for
+    a track change, a seek or a stall, and the next track has its level from the first sample.
+    Each app keeps four such effects at most (`MAX_KEPT_PER_APP`), so an app that plays each sound
+    on a new session can only push out its own. Versions up to 0.5.0 released the effect as soon
+    as the player left the dump, then waited for the next scan to attach a new one; the 0.6.0 test
+    builds up to rc8 kept it for six hours, which the next point rules out.
   * **[source]** A kept effect stays enabled, and an enabled `DynamicsProcessing` keeps every app
     off compressed offload up to Android 16 QPR1. Its descriptor doesn't set
     `EFFECT_FLAG_OFFLOAD_SUPPORTED`, and `EffectDescriptorCollection::isNonOffloadableEffectEnabled`
-    looks at enabled music effects on any session: `AudioPolicyManager::isOffloadSupported` and
-    `openDirectOutput` refuse offload while one exists ("This may prevent offloading in rare
-    situations where effects are left active by apps in the background"). Music then decodes on
-    the CPU instead of the DSP, which costs some battery in long screen-off listening. 16 QPR2
-    scopes the check to the track's own session (and the output mix), so there only the adjusted
-    app is affected. Also, while it's enabled, AudioFlinger suspends global (output mix) effects
-    on that output (`ThreadBase::checkSuspendOnEffectEnabled`), as for any equalizer app.
+    looks at enabled music effects on any session (it has no session filter in android12-release
+    to android16-qpr1-release): `AudioPolicyManager::isOffloadSupported` and `openDirectOutput`
+    refuse offload while one exists ("This may prevent offloading in rare situations where effects
+    are left active by apps in the background"). Music then decodes on the CPU instead of the DSP,
+    which costs some battery in long screen-off listening. 16 QPR2 scopes the check to the track's
+    own session (and the output mix), so there only the adjusted app is affected. Hence the short
+    keep: an effect stays enabled while its app has a player, even an idle or paused one (turning
+    it off then would start playback at 100%), and for `KEEP_MS` after.
+  * **[source]** Also, while it's enabled, AudioFlinger suspends the global (output mix) effects on
+    that output (`ThreadBase::checkSuspendOnEffectEnabled`: "This gives the priority to well
+    behaved effect control panels and applications not using global effects"), as for any
+    equalizer app. **[observed]** Not every one: on the razr fold 2026, Dolby's `DAP` on session 0
+    stayed enabled and not suspended next to our enabled effect on session 401 (and another app's
+    Loudness Enhancer). **[inferred]** That build exempts it.
   * A player is listed from the moment it's created (`state:idle` in `dumpsys audio`, a stopped
     track in AudioFlinger), so a scan that runs before it starts attaches in time. Nothing tells
     an app that a player was created, though: `PlaybackActivityMonitor#trackPlayer` dispatches
@@ -427,8 +489,12 @@ the app keeps playing silently.
   * Volume changes on an adjusted app are stepped by the effect instead of ramped by the mixer.
   * The effect's state matters on every output. When a session moves to another output (Bluetooth,
     Android Auto's capture mix) its chain is moved and reconfigured (`setCommon`), which doesn't
-    rebuild the engine. The app therefore re-checks every effect after the outputs change and
-    every ten seconds, and sets the gain again if the engine reports something else.
+    rebuild the engine. The app therefore reads every effect's gain back after the outputs change
+    or control of an effect changes hands, and otherwise at each scan for any effect not checked
+    in the last 10 s (`AppVolumes.CHECK_MS`), and sets the gain again if the engine reports
+    something else. With no other event, scans come every 30 s while something plays (or played
+    in the last minute) and every 5 minutes otherwise, so that is how often a quiet effect is
+    checked.
 * **[observed]** On the Motorola razr fold 2026 (Qualcomm, Dolby) the audio server itself adds two
   effects to every playing music session: `Qti-MusicVolumeListener` and Dolby's `Music Volume
   Listener`, both "volume: requires indication". They come and go with playback; ours stays (the
@@ -475,14 +541,39 @@ the app keeps playing silently.
     this app at the time, and the logs from then had been overwritten before they were read. Its
     per-output levels (`device_type`) and its Auto mute are the candidates.
 * Limitations:
+  * An app's level only reaches its own audio (`core/AppAudio.kt`, one rule for the engine and the
+    App volume list): the usages media, game, navigation guidance, assistant and unknown. A
+    session that also carries a call, a ringtone, an alarm, a notification, an accessibility or
+    sonification sound, or a system usage gets no effect, and loses one it had: an app's level
+    must never silence its ringtone or the other side of a call. A usage the dump couldn't read
+    counts as app audio, so a format change can't hide every app.
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
-    boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the
-    other app's session, still at its last gain, until that app releases its audio. The restarted
-    helper takes the pinned effect over. Right after a restart that can briefly fail
-    (`INVALID_OPERATION` from `createEffect`), so failed sessions are retried with backoff.
-  * Some low-latency (AAudio MMAP) game audio can't take effects.
-  * Another equalizer app on the same session competes for control of the effect. The app requests
-    top priority and logs if it loses control.
+    boot. **[source]** If the process dies without releasing them (Force stop, Stop in Quick
+    Settings' active apps, Clear storage, a crash, an update), AudioFlinger keeps each effect on
+    the other app's session, enabled and at its last gain, until that app releases its audio: an
+    effect created on a session some process holds is pinned (`AudioFlinger::createEffect`), and
+    `~EffectHandle` disconnects without unpinning. The restarted helper finds them in `dumpsys
+    media.audio_flinger`: a `DynamicsProcessing` effect with "0 Clients" (a live app's effect
+    always has one) is a leftover (`core/LeftoverEffects.kt`). Once such a session shows a player,
+    an adjusted app's effect is taken over at its level, and any other is taken over at 100% and
+    released, which removes it (`AppVolumes.adoptLeftovers`). Right after a restart a takeover can
+    briefly fail (`INVALID_OPERATION` from `createEffect`), so failed sessions are retried with
+    backoff.
+  * Some low-latency (AAudio MMAP) game audio can't take effects (`checkEffectCompatibility_l`).
+    Up to Android 16, SoundPool's tracks list no session of their own, so an app that plays only
+    through it can't be adjusted either. Both show as "Can't adjust".
+  * **[source]** Another app's `DynamicsProcessing` on the same session shares its engine, and of
+    equal priorities the newest handle controls it (`EffectBase::addHandle`). The app asks for top
+    priority. If an equalizer app that does too attaches later, the app attaches again once, which
+    takes control back (and rebuilds the engine without that equalizer's settings). If the
+    equalizer takes it again, the app leaves it and shows "Can't adjust", so the two never fight
+    over it.
+  * **[source]** A kept effect can't follow its session onto every output.
+    `AudioFlinger::createTrack` moves the session's chain to the new track's thread but ignores
+    what `moveEffectChain_ll` returns. Where software effects aren't allowed
+    (`checkEffectCompatibility_l`: a DIRECT output, such as hi-res PCM on some phones, or a fast
+    track), the chain stays behind and the track plays at full volume, while the effect still
+    reads back its gain. Not caught yet: it would take AudioFlinger's dump read thread by thread.
 
 ## 6. Set and forget: what persists
 
@@ -514,7 +605,17 @@ it's there:
 
 The companion app's service restarts itself on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`. It is a
 `specialUse` foreground service, a type Android 15+ still allows to start from boot. Nothing ever
-has to be re-run over ADB.
+has to be re-run over ADB. Started that way, from the background, it can't take audio focus under
+full audio hardening until the app has been opened (section 4.1).
+
+A foreground service has to show a notification. Here it is the App volume controls; with **Keep
+the App volume notification** off, the helper runs only while something needs it (app levels, the
+Android Auto or call helpers) and shows a plain "Helper running for …" one on its own "Background
+helper" channel, which still warns of a media volume at 0. **[source]** That channel is created at
+`IMPORTANCE_MIN`, but `NotificationManagerService` raises a foreground service's channel from min
+to low unless the user has set it, so it shows like the App volume one. Either way the playback
+callback stays registered while the helper runs, so the list of playing apps, and the media volume
+warning that depends on it, can't go stale.
 
 ## 7. What each approach can reach
 
@@ -524,7 +625,7 @@ has to be re-run over ADB.
 | Pass-through (never take focus) | shell (`MANAGE_APP_OPS_MODES`) | ADB command |
 | Mute an app | shell (`MANAGE_APP_OPS_MODES`) | ADB command |
 | Per-app volume levels | `DUMP` (grantable) + `MODIFY_AUDIO_SETTINGS` (normal) | App |
-| Pause/resume around calls, auto-switch guard | notification access (grantable) | App |
+| Pause/resume around calls, pause on leaving the car, auto-switch guard | notification access (grantable) | App |
 | Android Auto detection | none (Android Auto's public car-connection provider, car mode) | App |
 | Diagnostics (`dumpsys audio`) | `DUMP` | App |
 | Clear stuck ducks after navigation prompts | `QUERY_AUDIO_STATE` (shell-only) | Not possible |

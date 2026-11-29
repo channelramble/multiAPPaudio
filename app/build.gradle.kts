@@ -43,6 +43,11 @@ android {
     defaultConfig {
         applicationId = "io.github.channelramble.multiappaudio"
         minSdk = 31
+        // Not 37 yet. From 37, Android 17's audio hardening refuses the car helper's focus
+        // requests while the helper runs from a background start (after a restart or an update),
+        // until the app is opened (HardeningEnforcer in android17-release: isPreCinnamonBun; see
+        // docs/RESEARCH.md 4.1). Try `adb shell cmd audio set-enable-hardening enable` before
+        // raising it.
         targetSdk = 36
         versionName = tagVersion ?: ("$baseVersion-dev" + (System.getenv("GITHUB_SHA")?.take(7)?.let { "+$it" } ?: ""))
         versionCode = versionCodeOf(tagVersion ?: "$baseVersion-dev")
