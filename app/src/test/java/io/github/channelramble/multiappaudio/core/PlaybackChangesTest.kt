@@ -92,6 +92,22 @@ class PlaybackChangesTest {
     }
 
     @Test
+    fun saysWhenAQuietSoundStartsButNotWhenItStops() {
+        update(media("1"))
+        assertFalse(changes.quietStarted)
+        after(5_000)
+        // An alarm on the same app's session: worth a look while that session has a level.
+        assertEquals(QUIET, update(media("1"), Player("2", AudioAttributes.USAGE_ALARM)))
+        assertTrue(changes.quietStarted)
+        after(100)
+        assertEquals(NONE, update(media("1"), Player("2", AudioAttributes.USAGE_ALARM)))
+        assertFalse("its own follow-ups", changes.quietStarted)
+        after(30_000)
+        assertEquals(QUIET, update(media("1")))
+        assertFalse("it stopping", changes.quietStarted)
+    }
+
+    @Test
     fun aMediaChangeCountsEvenWithAQuietOne() {
         assertEquals(MEDIA, update(media("1"), notification("2")))
     }

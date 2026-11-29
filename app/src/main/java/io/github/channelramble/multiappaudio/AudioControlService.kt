@@ -229,6 +229,8 @@ class AudioControlService : Service() {
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // Every stream reports its own new output; only media's can bring a different volume.
+            if (intent.action == STREAM_DEVICES_CHANGED && intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
             handler.post { live("volume changed") { publishApps() } }
         }
     }
@@ -258,6 +260,8 @@ class AudioControlService : Service() {
      */
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = live("outputs") {
+            // The media volume is the new output's own (see silentOutput), even with no level set.
+            publishApps()
             outputsChanged()
             // Registering reports the devices already there; only a new one is worth a report.
             val initial = !devicesSeen
@@ -267,7 +271,10 @@ class AudioControlService : Service() {
             }
         }
 
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = live("outputs") { outputsChanged() }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = live("outputs") {
+            publishApps()
+            outputsChanged()
+        }
     }
 
     // Registered with an executor that already runs on the service thread.
@@ -371,7 +378,14 @@ class AudioControlService : Service() {
         trimOldReports()
         handler.postDelayed(periodic, PERIODIC_MS)
         handler.postDelayed(verifyTick, AppVolumes.CHECK_MS)
-        registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), Context.RECEIVER_EXPORTED)
+        // A new output brings the media volume Android remembers for it, and no volume change is
+        // sent for that (the device callback isn't always on): the media volume warning needs
+        // both. Only Android sends these.
+        val volume = IntentFilter().apply {
+            addAction(VOLUME_CHANGED)
+            addAction(STREAM_DEVICES_CHANGED)
+        }
+        registerReceiver(volumeReceiver, volume, Context.RECEIVER_EXPORTED)
         // Only Android sends these. Unregistered in onDestroy, like the one above.
         val packages = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -740,8 +754,14 @@ class AudioControlService : Service() {
             PlaybackChanges.Change.MEDIA -> requestScans(*if (levels) PLAYBACK_SCANS_MS else LIST_SCANS_MS, important = important)
             // A navigation prompt or the assistant can have a level too: one look, right away.
             PlaybackChanges.Change.OTHER -> requestScans(*if (levels) FIRST_LOOK_MS else LIST_SCANS_MS, important = important)
-            // A notification sound holds focus, and the car helper must not cut it off.
-            PlaybackChanges.Change.QUIET -> if (forCar) requestScans(*LIST_SCANS_MS, important = true)
+            // A notification sound holds focus, and the car helper must not cut it off. An alarm
+            // or ringtone can also start on a session that carries an app's level, and only a scan
+            // sees that and takes the level off (AppVolumes.sync): one look as one starts, while
+            // any level is on a session.
+            PlaybackChanges.Change.QUIET -> when {
+                forCar -> requestScans(*LIST_SCANS_MS, important = true)
+                playback.quietStarted && volumes.attachedCount() > 0 -> requestScans(*FIRST_LOOK_MS)
+            }
             // Maybe a player being set up: one look puts its level in place before it starts.
             PlaybackChanges.Change.HIDDEN -> if (levels) requestScans(*FIRST_LOOK_MS)
             PlaybackChanges.Change.NONE -> Unit
@@ -979,6 +999,11 @@ class AudioControlService : Service() {
         }
         // A level can't change the media volume or what plays, and that scan reads them again.
         publishApps(readMediaVolume = false)
+        // The levels just reset (or capped) may have been all it ran for, as reconcile() checks.
+        if (!panelOpen && !cfg.needsService(this)) {
+            log.add("service", "nothing to do, stopping")
+            stopSelf()
+        }
     }
 
     /** The apps with a level other than 100%. */
@@ -1185,6 +1210,12 @@ class AudioControlService : Service() {
 
         /** AudioManager.VOLUME_CHANGED_ACTION: sent by the system on every stream volume change. */
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+
+        /** AudioManager.STREAM_DEVICES_CHANGED_ACTION (hidden, protected): a stream moved to other outputs. */
+        private const val STREAM_DEVICES_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
+
+        /** AudioManager.EXTRA_VOLUME_STREAM_TYPE (hidden): which stream it was. */
+        private const val EXTRA_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val NOTIFICATION_ID = 1
 
         /** Scans after a media player started or stopped while a level is set: now, then as the next player appears. */
