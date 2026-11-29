@@ -335,9 +335,14 @@ When the app that had the car lets go first, Android Auto releases the car and, 
 answer, takes focus again, and that request takes focus from nobody. Only the first is the car's
 choice: then no app stopping and no prompt ending is a reason any more, only a pass-through app
 starting anew or a new connection (Android Auto starting while car mode is on counts as one).
-Where the log can't be read (Android 17 locks the dump; the log keeps only the last 50 events),
-Android Auto taking focus after an app had it, more than 15 s into a connection, counts as the
-car's choice. Multi-app audio mode counts only where Android applies it
+Where the stack shows Android Auto's focus but the log no longer has its request (the log keeps
+only the last 50 events), Android Auto taking focus after an app had it, more than 15 s into a
+connection, counts as the car's choice. Android 17, which doesn't let apps see who has audio
+focus (it locks AudioService's dump, section 5), shows neither the stack nor the log, so there
+the helper can't tell the car taking focus from another app taking it. After the driver picks
+the radio, an app or a navigation prompt that stops playing is still a reason to ask, and the
+request takes the car back from the radio. Notification sounds don't count there: only players
+are seen, and theirs aren't app audio. Multi-app audio mode counts only where Android applies it
 (`FocusProxy.multiFocusLive`: not on Motorola, not with an external focus policy, not while a
 media app holds plain focus in the ordinary stack).
 

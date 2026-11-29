@@ -11,8 +11,10 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 - **The car helper is more careful** than in rc8, the build tried in the car. It waits until
   another app has really stopped, holds the car for 12 seconds after YouTube stops, never asks
   during a call, and asks at most four times a minute. Switching the car to the radio sticks, even
-  when a notification or a navigation prompt ends afterwards. It also notices a video that was
-  already playing by the time it saw YouTube's media session.
+  when a notification or a navigation prompt ends afterwards. Not on Android 17, which doesn't let
+  apps see who has audio focus: there a navigation prompt or another app stopping still brings
+  the car back to the phone. It also notices a video that was already playing by the time it saw
+  YouTube's media session.
 - **An app's level is only for its media.** Its calls, ringtones, alarms and notifications are
   left alone.
 - **A new look**, and the App volume panel drops down from the top. Unmute brings an app back to
@@ -60,9 +62,11 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   silent car (with the car's volume display stuck). Android Auto's own log confirmed it. While
   Android Auto is connected, the app now asks in YouTube's place when it plays and no other app or
   navigation prompt has the car, and once you switch the car to another source it leaves it
-  there. This is new, and so far it has been tried in one car (a Uconnect head unit, wired
-  Android Auto) with one phone (a Motorola razr fold 2026). It's on by default; **Android Auto >
-  Play pass-through apps in the car on their own** turns it off.
+  there. On Android 17, which doesn't let apps see who has audio focus, a navigation prompt or
+  another app stopping afterwards still brings the car back to the phone. This is new, and so far
+  it has been tried in one car (a Uconnect head unit, wired Android Auto) with one phone (a
+  Motorola razr fold 2026). It's on by default; **Android Auto > Play pass-through apps in the
+  car on their own** turns it off.
 - **Pass-through apps pause when Android Auto disconnects**, as every other app does when the
   phone leaves the car. **Android Auto > Pause pass-through apps when Android Auto disconnects**,
   on by default.
