@@ -16,7 +16,8 @@ import io.github.channelramble.multiappaudio.core.AppVolumes
 /**
  * The helper's foreground notification, which doubles as the quick volume control. Collapsed, it
  * lists what's playing with each app's level; expanded, each app gets - / + buttons; tapping it
- * opens the slider panel ([MixerActivity]).
+ * opens the slider panel ([MixerActivity]). With the App volume notification switched off it is a
+ * plain one instead ([buildHelper]): a running helper must show a notification.
  */
 class MixerNotification(private val context: Context, private val labels: AppLabels) {
 
@@ -27,6 +28,13 @@ class MixerNotification(private val context: Context, private val labels: AppLab
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.mixer_title), NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Per-app volume controls. Also keeps the per-app volume and Android Auto helpers running."
+                setShowBadge(false)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(HELPER_CHANNEL, "Background helper", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Shown instead of the App volume controls when they're switched off and a helper still runs " +
+                    "(app levels, Android Auto, calls)."
                 setShowBadge(false)
             }
         )
@@ -44,14 +52,15 @@ class MixerNotification(private val context: Context, private val labels: AppLab
         apps: List<ActiveApps.App>, volumes: Map<String, Float>, hasDump: Boolean, readable: Boolean, maxPercent: Int,
         silentOutput: Boolean = false,
     ): Notification {
-        val shown = apps.take(MAX_ROWS)
+        val shown = rows(apps)
+        val more = apps.size - shown.size
         val summary = when {
             !hasDump -> "Grant DUMP over ADB to see which apps are playing"
             !readable -> "Can't see which apps are playing. Open the app for details"
             shown.isEmpty() -> "Nothing playing right now"
             // The phone's own media volume, which a car without volume sync never raises for you.
             silentOutput -> SILENT_OUTPUT
-            else -> shown.joinToString(" · ") { "${labels.label(it.pkg)} ${percentText(percent(volumes, it.pkg))}" }
+            else -> summary(shown, more) { "${labels.label(it)} ${percentText(percent(volumes, it))}" }
         }
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_mixer)
@@ -65,12 +74,32 @@ class MixerNotification(private val context: Context, private val labels: AppLab
         if (shown.isNotEmpty()) {
             // Only the expanded view is custom; collapsed keeps the standard title + summary.
             builder.setStyle(Notification.DecoratedCustomViewStyle())
-                .setCustomBigContentView(expanded(shown, volumes, maxPercent))
+                .setCustomBigContentView(expanded(shown, volumes, maxPercent, hint(silentOutput, more)))
         }
         return builder.build()
     }
 
-    private fun expanded(apps: List<ActiveApps.App>, volumes: Map<String, Float>, maxPercent: Int): RemoteViews {
+    /**
+     * The notification while the App volume notification is switched off but a helper still
+     * needs to run. [text] says which helpers (see [helperText]), or warns of a silent output.
+     * No list and no buttons, so nothing in it can go stale. Tapping it opens the app.
+     */
+    fun buildHelper(text: String): Notification = Notification.Builder(context, HELPER_CHANNEL)
+        .setSmallIcon(R.drawable.ic_mixer)
+        .setContentTitle(context.getString(R.string.app_name))
+        .setContentText(text)
+        .setContentIntent(
+            PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        )
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setShowWhen(false)
+        .build()
+
+    private fun expanded(apps: List<ActiveApps.App>, volumes: Map<String, Float>, maxPercent: Int, hint: String): RemoteViews {
         val root = RemoteViews(context.packageName, R.layout.mixer_notification)
         for (app in apps) {
             val name = labels.label(app.pkg)
@@ -93,7 +122,7 @@ class MixerNotification(private val context: Context, private val labels: AppLab
             row.setFloat(R.id.up, "setAlpha", if (percent < maxPercent) 1f else DISABLED_ALPHA)
             root.addView(R.id.rows, row)
         }
-        root.setTextViewText(R.id.hint, "Tap for sliders")
+        root.setTextViewText(R.id.hint, hint)
         return root
     }
 
@@ -110,15 +139,52 @@ class MixerNotification(private val context: Context, private val labels: AppLab
 
     companion object {
         const val CHANNEL = "app_volume"
+        const val HELPER_CHANNEL = "helper_running"
         const val SILENT_OUTPUT = "Phone media volume is at 0 on this output. Turn it up on the phone"
         private const val OLD_CHANNEL = "helper"
-        private const val MAX_ROWS = 3
+        const val MAX_ROWS = 3
         private const val ICON_DP = 28
         private const val DISABLED_ALPHA = 0.38f
 
         fun percent(volumes: Map<String, Float>, pkg: String) = AppVolumes.dbToPercent(volumes[pkg] ?: 0f)
 
         fun percentText(percent: Int) = if (percent == 0) "Muted" else "$percent%"
+
+        /**
+         * The apps that get a row: all of them while they fit; otherwise the playing ones first,
+         * then the paused, then the stopped. They keep the list's own order, so rows don't jump.
+         */
+        fun rows(apps: List<ActiveApps.App>, max: Int = MAX_ROWS): List<ActiveApps.App> {
+            if (apps.size <= max) return apps
+            val chosen = apps.sortedBy {
+                when (it.state) {
+                    ActiveApps.State.PLAYING -> 0
+                    ActiveApps.State.PAUSED -> 1
+                    ActiveApps.State.STOPPED -> 2
+                }
+            }.take(max).map { it.pkg }.toSet()
+            return apps.filter { it.pkg in chosen }
+        }
+
+        /** The collapsed text: each shown app with its level ([text]), and how many more there are. */
+        fun summary(shown: List<ActiveApps.App>, more: Int, text: (String) -> String): String =
+            shown.joinToString(" · ") { text(it.pkg) } + if (more > 0) " · +$more more" else ""
+
+        /** The line under the expanded rows: the media volume warning first, it explains a silence. */
+        fun hint(silentOutput: Boolean, more: Int): String {
+            val tap = (if (more > 0) "+$more more · " else "") + "Tap for sliders"
+            return if (silentOutput) "$SILENT_OUTPUT\n$tap" else tap
+        }
+
+        /** What [buildHelper] says is running: [levels] app levels, the [car] helpers, the [calls] helpers. */
+        fun helperText(levels: Boolean, car: Boolean, calls: Boolean): String {
+            val parts = listOfNotNull("app levels".takeIf { levels }, "Android Auto".takeIf { car }, "calls".takeIf { calls })
+            return when (parts.size) {
+                0 -> "Helper running"
+                1 -> "Helper running for ${parts[0]}"
+                else -> "Helper running for ${parts.dropLast(1).joinToString(", ")} and ${parts.last()}"
+            }
+        }
 
         fun openPanel(context: Context): PendingIntent = PendingIntent.getActivity(
             context, 0,

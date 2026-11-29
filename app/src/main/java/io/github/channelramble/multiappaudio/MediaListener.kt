@@ -11,4 +11,13 @@ class MediaListener : NotificationListenerService() {
     override fun onListenerConnected() {
         AudioControlService.refresh(this)
     }
+
+    /**
+     * Android unbinds the listener when notification access is taken away. The helper must then
+     * stop following media sessions (it couldn't hear of new ones) and drop the features that
+     * need them, so it looks again at what it may still do.
+     */
+    override fun onListenerDisconnected() {
+        AudioControlService.accessChanged(this)
+    }
 }
