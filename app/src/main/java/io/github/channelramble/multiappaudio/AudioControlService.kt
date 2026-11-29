@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.session.PlaybackState
@@ -25,6 +27,7 @@ import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
 import io.github.channelramble.multiappaudio.core.CarWatcher
 import io.github.channelramble.multiappaudio.core.EventLog
+import io.github.channelramble.multiappaudio.core.FocusProxy
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.core.SessionWatcher
 import io.github.channelramble.multiappaudio.core.packagesForUid
@@ -50,6 +53,8 @@ class AudioControlService : Service() {
         val sessions: List<String> = emptyList(),
         val volumes: List<String> = emptyList(),
         val guardFixes: Int = 0,
+        /** What the Android Auto focus helper is doing (see FocusProxy). */
+        val proxy: String = "off",
         /** Where the last player scan came from and how long it took, e.g. "audio, 38 ms". */
         val scan: String = "none yet",
     )
@@ -61,6 +66,31 @@ class AudioControlService : Service() {
     private lateinit var sessions: SessionWatcher
     private lateinit var guard: AutoSwitchGuard
     private lateinit var car: CarWatcher
+    private lateinit var proxy: FocusProxy
+    private var proxyRequest: AudioFocusRequest? = null
+
+    /** The helper's own audio focus request, made on a pass-through app's behalf. */
+    private val proxyGate = object : FocusProxy.Gate {
+        override fun request(): Int {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener({ change -> log.guard("proxy focus") { proxy.onFocusChange(change) } }, handler)
+                .build()
+            proxyRequest = request
+            return audioManager.requestAudioFocus(request)
+        }
+
+        override fun abandon() {
+            proxyRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            proxyRequest = null
+        }
+    }
     private lateinit var labels: AppLabels
     private lateinit var activeApps: ActiveApps
     private lateinit var notification: MixerNotification
@@ -166,7 +196,10 @@ class AudioControlService : Service() {
         sessions = SessionWatcher(this, Config.listenerComponent(this), handler, log,
             object : SessionWatcher.Listener {
                 // guard is assigned right below; callbacks only arrive later on the handler thread.
-                override fun onStateChanged(pkg: String, old: Int, new: Int) = guard.onStateChanged(pkg, old, new)
+                override fun onStateChanged(pkg: String, old: Int, new: Int) {
+                    guard.onStateChanged(pkg, old, new)
+                    updateProxy()
+                }
 
                 // An adjusted app is loading or changing track: its next player is about to
                 // appear, so keep looking until it does.
@@ -175,8 +208,10 @@ class AudioControlService : Service() {
                 }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
+        proxy = FocusProxy(proxyGate, log)
         car = CarWatcher(this, handler, log) { connected ->
             guard.active = connected
+            updateProxy()
             if (connected) scheduleAutoReports("Android Auto connected")
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
@@ -194,6 +229,7 @@ class AudioControlService : Service() {
         handler.post {
             handler.removeCallbacksAndMessages(null)
             volumes.releaseAll()
+            proxy.release()
             sessions.stop()
             car.stop()
             if (playbackCallbackRegistered) audioManager.unregisterAudioPlaybackCallback(playbackCallback)
@@ -221,9 +257,9 @@ class AudioControlService : Service() {
         updatePlaybackCallback(cfg)
 
         val access = Config.hasNotificationAccess(this)
-        val callHelpers = access && (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall)
+        val callHelpers = access && (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall)
         updateSessionWatcher(cfg)
-        if ((callHelpers && cfg.aaGuard) || cfg.autoReports) car.start() else car.stop()
+        if ((access && (cfg.aaGuard || cfg.aaProxy)) || cfg.autoReports) car.start() else car.stop()
 
         if (callHelpers && !modeListenerRegistered) {
             audioManager.addOnModeChangedListener({ r -> handler.post(r) }, modeListener)
@@ -238,8 +274,25 @@ class AudioControlService : Service() {
         guard.windowMs = cfg.guardWindowSeconds * 1000L
         guard.protectedPackages = cfg.passThroughPackages
         guard.active = car.isConnected
+        updateProxy()
         requestScans(0)
         publishApps()
+    }
+
+    /**
+     * Feeds the Android Auto focus helper what it decides on: whether the car is connected, and
+     * which of the playing apps are pass-through. Service thread only.
+     */
+    private fun updateProxy() {
+        val cfg = Config.of(this)
+        proxy.enabled = cfg.aaProxy && sessions.isRunning
+        val passThrough = cfg.passThroughPackages
+        val playing = sessions.playingPackages()
+        proxy.update(
+            car = car.isConnected,
+            passThroughPlaying = playing.any { it in passThrough },
+            othersPlaying = playing.any { it !in passThrough && it != packageName },
+        )
     }
 
     /**
@@ -248,7 +301,7 @@ class AudioControlService : Service() {
      */
     private fun updateSessionWatcher(cfg: Config) {
         val want = Config.hasNotificationAccess(this) &&
-            (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.volumes.values.any { it != 0f })
+            (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.volumes.values.any { it != 0f })
         if (want) sessions.start() else sessions.stop()
     }
 
@@ -503,6 +556,7 @@ class AudioControlService : Service() {
         sessions = sessions.summary().toList(),
         volumes = volumes.summary(),
         guardFixes = guard.totalFixes,
+        proxy = proxy.describe(),
         scan = lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet",
     )
 

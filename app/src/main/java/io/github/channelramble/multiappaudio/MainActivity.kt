@@ -128,6 +128,7 @@ class MainActivity : Activity() {
     private lateinit var passThroughStale: CommandBlock
     private lateinit var aaDetail: TextView
     private lateinit var guardSwitch: Switch
+    private lateinit var proxySwitch: Switch
     private lateinit var callSwitch: Switch
     private lateinit var muteStatus: TextView
     private lateinit var muteOn: CommandBlock
@@ -359,6 +360,11 @@ class MainActivity : Activity() {
             passThroughStale = CommandBlock(
                 "No longer chosen here, but still set in Android. To give these apps audio focus back:"
             ).also { addView(it.view) }
+            proxySwitch = switch("Play pass-through apps in the car on their own", config.aaProxy) { on ->
+                config.aaProxy = on
+                AudioControlService.refresh(this@MainActivity)
+            }
+            addView(proxySwitch)
             guardSwitch = switch("Undo automatic source switches", config.aaGuard) { on ->
                 config.aaGuard = on
                 AudioControlService.refresh(this@MainActivity)
@@ -376,6 +382,15 @@ class MainActivity : Activity() {
                         "While projecting, Android Auto makes every audio focus decision itself: " +
                             "multi-app audio is bypassed, and it can pause YouTube to start YouTube Music. " +
                             "Pass-through apps never ask for audio focus, so Android Auto doesn't see them start."
+                    )
+                )
+                addView(
+                    detail(
+                        "Play pass-through apps in the car on their own (needs media control): Android " +
+                            "Auto only opens the car's audio when an app asks for audio focus, which a " +
+                            "pass-through app never does. So when one is playing in the car and nothing " +
+                            "else is, this app asks in its place. The pass-through app still can't be " +
+                            "paused or swapped out."
                     )
                 )
                 addView(
@@ -593,6 +608,7 @@ class MainActivity : Activity() {
                 else -> "unknown (Android 17 doesn't let apps see this)"
             }
             guardSwitch.isChecked = config.aaGuard
+            proxySwitch.isChecked = config.aaProxy
             callSwitch.isChecked = config.pauseOnCall
 
             val muted = config.mutedPackages.sorted()
@@ -621,6 +637,7 @@ class MainActivity : Activity() {
                 append("last scan: ${snap?.scan ?: "none yet"}\n")
                 append("media sessions: ${if (snap?.sessionsWatched == true) "watched" else "not watched"}\n")
                 append("guard fixes: ${snap?.guardFixes ?: 0}\n")
+                append("car focus helper: ${snap?.proxy ?: "off"}\n")
                 snap?.sessions?.forEach { append("  $it\n") }
                 snap?.volumes?.forEach { append("  $it\n") }
                 dump?.players?.filter { it.state == "started" }?.forEach { p ->

@@ -82,6 +82,14 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_GUARD, true)
         set(v) = prefs.edit().putBoolean(KEY_GUARD, v).apply()
 
+    /**
+     * While Android Auto is connected, take audio focus on behalf of a pass-through app that is
+     * playing on its own, so the car plays it (see FocusProxy).
+     */
+    var aaProxy: Boolean
+        get() = prefs.getBoolean(KEY_PROXY, true)
+        set(v) = prefs.edit().putBoolean(KEY_PROXY, v).apply()
+
     var pauseOnCall: Boolean
         get() = prefs.getBoolean(KEY_PAUSE_ON_CALL, true)
         set(v) = prefs.edit().putBoolean(KEY_PAUSE_ON_CALL, v).apply()
@@ -103,7 +111,7 @@ class Config(private val prefs: SharedPreferences) {
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
         if (volumeNotification || volumes.values.any { it != 0f }) return true
-        val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall
+        val sessionFeatures = aaGuard || aaProxy || pauseOnCall || resumeAfterCall
         return sessionFeatures && hasNotificationAccess(context)
     }
 
@@ -115,7 +123,7 @@ class Config(private val prefs: SharedPreferences) {
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
         }.ifEmpty { "none tracked" })
-        append("guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports")
+        append("proxy=$aaProxy guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports")
     }
 
     companion object {
@@ -130,6 +138,7 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_PASS_THROUGH_KNOWN = "pass_through_known"
         private const val KEY_MUTED_KNOWN = "muted_known"
         private const val KEY_GUARD = "aa_guard"
+        private const val KEY_PROXY = "aa_proxy"
         private const val KEY_PAUSE_ON_CALL = "pause_on_call"
         private const val KEY_RESUME_AFTER_CALL = "resume_after_call"
         private const val KEY_AUTO_REPORTS = "auto_reports"

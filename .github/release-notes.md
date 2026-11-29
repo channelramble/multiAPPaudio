@@ -9,6 +9,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   volume. The level now stays attached to the app's audio between tracks, goes on before a new
   player makes a sound whenever Android shows it in time, and is applied the instant playback
   changes instead of 0.3 seconds later.
+- **Pass-through apps are heard in the car on their own.** Android Auto only opens the car's
+  audio when an app asks for audio focus, which a pass-through app never does, so YouTube alone
+  played with no sound. The app now asks in its place while Android Auto is connected.
 - **Levels repair themselves.** Each one is checked against the audio engine and set again if a
   switch to Bluetooth or Android Auto, or an audio restart, reset it. One broken effect no longer
   stops the others from being applied.

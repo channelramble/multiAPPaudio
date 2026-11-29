@@ -237,12 +237,39 @@ What this project does about it:
    * Android Auto: turn off automatic media start/resume on connect.
    * YouTube Music: turn off letting external devices start playback.
 
-Still unknown, and the in-app log will show it on your first drive:
+### 4.1 What a drive showed
 
-* Whether Gearhead installs a full focus policy or only uses `AUDIOFOCUS_FLAG_LOCK`.
+**[observed]** Motorola razr fold 2026 (Android 16), Android Auto on a Uconnect head unit:
+
+* Android Auto installs no external focus policy. `dumpsys audio` says `No external focus policy`
+  while it's connected, and its registered audio policy has `is focus policy= false`.
+* It holds the phone's focus itself, as an ordinary request on top of the focus stack:
+  `pack: com.google.android.projection.gearhead … gain: GAIN -- flags: DELAY_OK … usage=USAGE_UNKNOWN`.
+  Connecting paused the app that had been playing (YouTube Music went `PLAYING -> PAUSED` 0.2 s
+  after the car connected).
+* YouTube, pass-through, kept playing through the connection and nothing was heard.
+
+**[inferred]** Android Auto holds phone focus for as long as the car hasn't given the phone its
+audio, and takes losing that focus to an app as the cue to ask the car. That fits everything above
+and the original complaint (YouTube taking focus made Android Auto start its own source). It also
+means a pass-through app, which never asks, can only be heard while some other app has the car.
+Section 3.2's "Android Auto never sees it" cuts both ways.
+
+**What the app does (`core/FocusProxy.kt`).** While Android Auto is connected and a pass-through
+app is playing with nothing else playing, the helper requests `AUDIOFOCUS_GAIN` (media usage)
+itself. A foreground service may: `TAKE_AUDIO_FOCUS` defaults to `foreground`, which
+`AppOpsUidStateTrackerImpl#evalMode` allows up to `UID_STATE_FOREGROUND`, and a foreground service
+is below that. It asks only on a fresh reason (the car connects, the pass-through app starts, the
+other app that had the car stops), never while another app is playing (that would pause it), and
+never again after losing focus until one of those happens. **[not yet tried in a car.]**
+
+Still unknown:
+
+* Whether the head unit starts its own media source when the helper takes focus, as it did when
+  YouTube took it.
 * Whether YouTube pauses itself when it detects car mode or projection.
-* Whether audio from an app that never took focus is streamed to the head unit when the car's
-  current source isn't Android Auto.
+* With multi-app audio on (other phones), a `GAIN` request sends no loss to Android Auto. Whether
+  it still hears about it some other way there.
 
 ## 5. Per-app volume and mute without root or Shizuku
 

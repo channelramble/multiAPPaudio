@@ -18,7 +18,8 @@ unlocks it, and from then on everything happens in the app.
 * **Several apps at once** (Samsung-style multi-app audio). Music and videos stop pausing each
   other. Calls, alarms and navigation prompts still interrupt.
 * **Android Auto fix.** Android Auto can't pause YouTube or swap in YouTube Music, and YouTube
-  plays alongside your other audio in the car. Pick more apps in the app.
+  plays alongside your other audio in the car, or on its own: the app asks the car for audio on
+  its behalf. Pick more apps in the app.
 * **Mute any app completely.** Pick the apps in the app.
 * **Pause and resume around calls.** Media picks up again when a call ends, which Android doesn't
   do on its own when several apps play at once.
@@ -114,8 +115,9 @@ so the next track starts at your level instead of at full volume.
   (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the App volume notification**, and **Reset all
   to 100%**.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
-* **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Undo
-  automatic source switches** and **Pause pass-through apps during calls**.
+* **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
+  pass-through apps in the car on their own**, **Undo automatic source switches** and **Pause
+  pass-through apps during calls**.
 * **Mute apps:** **Choose apps** to silence completely.
 * **Setup** and **Diagnostics:** what's granted, and **Copy report** if something doesn't work.
 
@@ -147,6 +149,12 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   fix, a flag you can try.
 * **A pass-through app won't start.** Some players refuse to start without audio focus. The app's
   **Android Auto > Read more** has the command to undo it for that app.
+* **A pass-through app playing alone in the car.** Android Auto only opens the car's audio when
+  an app asks for audio focus, and a pass-through app never asks. Left alone it would play with
+  no sound. So while Android Auto is connected and a pass-through app is the only thing playing,
+  this app asks for focus in its place (**Play pass-through apps in the car on their own**, on by
+  default, needs media control). If you switch the car to another source while it's playing, the
+  car may come back to the phone once; pause the app to stop that.
 * **Which apps the Android Auto fix covers.** On Android 16 it only applies to apps targeting
   Android 15 or newer; on Android 17 it covers almost everything. Also worth doing once: in
   Android Auto's settings, turn off starting media automatically, and in YouTube Music, turn off
