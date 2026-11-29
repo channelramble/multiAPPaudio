@@ -53,7 +53,11 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_PANEL_AT_TOP, true)
         set(v) = prefs.edit().putBoolean(KEY_PANEL_AT_TOP, v).apply()
 
-    /** Keep the helper, and with it the App volume notification, running even when idle. */
+    /**
+     * Show the App volume notification (what's playing, with - / +), and keep the helper running
+     * for it even when idle. Off: the helper runs only while something else needs it (app levels,
+     * the Android Auto or call helpers), with a plain notification that says so instead.
+     */
     var volumeNotification: Boolean
         get() = prefs.getBoolean(KEY_VOLUME_NOTIFICATION, true)
         set(v) = prefs.edit().putBoolean(KEY_VOLUME_NOTIFICATION, v).apply()
@@ -113,13 +117,41 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_AUTO_REPORTS, true)
         set(v) = prefs.edit().putBoolean(KEY_AUTO_REPORTS, v).apply()
 
+    /**
+     * Pause pass-through apps when Android Auto disconnects. Android Auto takes audio focus as the
+     * phone leaves the car, which pauses every other app; a pass-through app would play on out of
+     * the phone.
+     */
+    var pauseOnCarExit: Boolean
+        get() = prefs.getBoolean(KEY_PAUSE_ON_CAR_EXIT, true)
+        set(v) = prefs.edit().putBoolean(KEY_PAUSE_ON_CAR_EXIT, v).apply()
+
+    /**
+     * Why the helper couldn't start the last time it tried in the background (after a restart or
+     * an update), as a sentence for the main screen ("The helper couldn't start after a restart
+     * (time, exception)"); null once such a start has worked since. Opening the app starts it,
+     * which would hide the problem, so the main screen reads this instead.
+     */
+    var startFailure: String?
+        get() = prefs.getString(KEY_START_FAILURE, null)
+        set(v) = prefs.edit().putString(KEY_START_FAILURE, v).apply()
+
+    /**
+     * Android's boot count (Settings.Global.BOOT_COUNT) when the app last heard the phone had
+     * started, -1 if never. Behind the current count, the start broadcast never came (battery
+     * restrictions, an OEM's app sleeping), so nothing started the helper after that restart.
+     */
+    var lastBootSeen: Int
+        get() = prefs.getInt(KEY_LAST_BOOT_SEEN, -1)
+        set(v) = prefs.edit().putInt(KEY_LAST_BOOT_SEEN, v).apply()
+
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
         if (volumeNotification || volumes.values.any { it != 0f }) return true
         // The Android Auto focus helper needs no notification access: it can tell what plays
         // from the audio scans alone.
         if (aaProxy && passThroughPackages.isNotEmpty()) return true
-        val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall
+        val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall || pauseOnCarExit
         return sessionFeatures && hasNotificationAccess(context)
     }
 
@@ -131,7 +163,7 @@ class Config(private val prefs: SharedPreferences) {
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
         }.ifEmpty { "none tracked" })
-        append("proxy=$aaProxy guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports")
+        append("proxy=$aaProxy guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports pauseOnCarExit=$pauseOnCarExit")
     }
 
     companion object {
@@ -151,6 +183,9 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_PAUSE_ON_CALL = "pause_on_call"
         private const val KEY_RESUME_AFTER_CALL = "resume_after_call"
         private const val KEY_AUTO_REPORTS = "auto_reports"
+        private const val KEY_PAUSE_ON_CAR_EXIT = "pause_on_car_exit"
+        private const val KEY_START_FAILURE = "start_failure"
+        private const val KEY_LAST_BOOT_SEEN = "last_boot_seen"
 
         const val YOUTUBE = "com.google.android.youtube"
         val DEFAULT_PASS_THROUGH = setOf(YOUTUBE)

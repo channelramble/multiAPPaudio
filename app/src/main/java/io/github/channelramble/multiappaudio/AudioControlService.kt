@@ -1,5 +1,7 @@
 package io.github.channelramble.multiappaudio
 
+import android.app.AppOpsManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -15,11 +17,11 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
-import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.ActiveApps
@@ -31,19 +33,28 @@ import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
 import io.github.channelramble.multiappaudio.core.CarWatcher
 import io.github.channelramble.multiappaudio.core.EventLog
 import io.github.channelramble.multiappaudio.core.FocusProxy
+import io.github.channelramble.multiappaudio.core.FocusRequests
+import io.github.channelramble.multiappaudio.core.NotificationPacer
+import io.github.channelramble.multiappaudio.core.PassThroughPauses
 import io.github.channelramble.multiappaudio.core.PlaybackChanges
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.core.ScanScheduler
 import io.github.channelramble.multiappaudio.core.SessionWatcher
 import io.github.channelramble.multiappaudio.core.packagesForUid
+import java.text.DateFormat
+import java.util.Date
 import kotlin.concurrent.thread
 
 /**
  * Background service for the features that need a live process: per-app volume effects, the
- * App volume notification, the Android Auto auto-switch guard, and pause/resume around calls. It
- * starts at boot by itself and stops itself when none of those features is in use. Everything else
- * (multi-app audio, pass-through, mute) is a persisted system setting applied once over ADB and
- * needs no process at all.
+ * App volume notification, the Android Auto focus helper and auto-switch guard, and pausing
+ * pass-through apps for calls and when Android Auto disconnects. It starts at boot by itself and
+ * stops itself when none of those features is in use. Everything else (multi-app audio,
+ * pass-through, mute) is a persisted system setting applied once over ADB and needs no process at
+ * all.
+ *
+ * Once [onDestroy] has run nothing acts for this instance any more: every callback and timer
+ * checks [stopping], and the cleanup drops what's left on the service thread.
  */
 class AudioControlService : Service() {
 
@@ -60,6 +71,13 @@ class AudioControlService : Service() {
         val silentOutput: Boolean = false,
         /** What the Android Auto focus helper is doing (see FocusProxy). */
         val proxy: String = "off",
+        /**
+         * Why Android refused the focus helper's last request for audio focus, and what helps, or
+         * null when it wasn't refused. FocusProxy then waits for a new reason to ask (it never
+         * retries on its own), so [proxy] alone can't tell this from the car having taken its
+         * audio back.
+         */
+        val proxyRefused: String? = null,
         /**
          * Where the last player scan came from and how long it took, e.g. "audio, 38 ms", and
          * whether scans are slowed down or one is stuck.
@@ -83,37 +101,39 @@ class AudioControlService : Service() {
     private lateinit var guard: AutoSwitchGuard
     private lateinit var car: CarWatcher
     private lateinit var proxy: FocusProxy
-    private var proxyRequest: AudioFocusRequest? = null
+    private lateinit var pauses: PassThroughPauses
 
-    /** The helper's own audio focus request, made on a pass-through app's behalf. */
-    private val proxyGate = object : FocusProxy.Gate {
-        override fun request(): Int {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener({ change ->
-                    log.guard("proxy focus") {
-                        val now = SystemClock.elapsedRealtime()
-                        proxy.onFocusChange(change, now)?.let { at -> scheduleProxy(at, now) }
-                        // Who took it decides what comes next; have a fresh look.
-                        if (change == AudioManager.AUDIOFOCUS_LOSS) requestScans(0, important = true)
-                    }
-                }, handler)
-                .build()
-            proxyRequest = request
-            return audioManager.requestAudioFocus(request)
-        }
+    /** The helper's own audio focus request, made on a pass-through app's behalf (see FocusRequests). */
+    private val focusRequests = FocusRequests(
+        object : FocusRequests.Audio {
+            override fun request(listener: (Int) -> Unit): Pair<Any, Int> {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener({ change -> listener(change) }, handler)
+                    .build()
+                val result = audioManager.requestAudioFocus(request)
+                proxyRefused = if (result == AudioManager.AUDIOFOCUS_REQUEST_FAILED) refusal() else null
+                return request to result
+            }
 
-        override fun abandon() {
-            proxyRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            proxyRequest = null
-        }
-    }
+            override fun abandon(request: Any) {
+                audioManager.abandonAudioFocusRequest(request as AudioFocusRequest)
+            }
+        },
+    ) { change -> live("proxy focus") { onProxyFocusChange(change) } }
+
+    /** See Snapshot.proxyRefused. */
+    private var proxyRefused: String? = null
+    private var explainedRefusal = false
+
+    /** Whether a pass-through app was playing at the last [updateProxy]. */
+    private var passThroughPlaying = false
     private lateinit var labels: AppLabels
     private lateinit var activeApps: ActiveApps
     private lateinit var notification: MixerNotification
@@ -130,7 +150,11 @@ class AudioControlService : Service() {
     private var awaitedScan = 0
     private var warnedSlowScan = false
 
-    /** Set as the service cleans up: a dump finishing after that must not attach anything again. */
+    /**
+     * Set by [onDestroy]: a dump finishing after that must not attach anything again, a queued
+     * notification update must not post it again, and no callback may pause, play or ask for focus.
+     */
+    @Volatile
     private var stopping = false
 
     /** What the playback callback showed last, to tell which changes are worth a scan. */
@@ -145,9 +169,14 @@ class AudioControlService : Service() {
     /** False until the device callback has delivered the outputs that were already connected. */
     private var devicesSeen = false
     private var lastAutoReportAt = 0L
+
+    /** What the car callback said last, and since when (elapsedRealtime) it has said connected. */
+    private var carWasConnected = false
+    private var carConnectedAt = 0L
+
+    /** The problems already reported during this car connection (see [symptomReport]). */
+    private val symptomsReported = HashSet<String>()
     private var lastMode = AudioManager.MODE_NORMAL
-    private val playingAtCallStart = HashSet<String>()
-    private val pausedByUs = HashSet<String>()
     private var lastDump: AudioDump? = null
     private var lastDumpAt = 0L
 
@@ -155,7 +184,9 @@ class AudioControlService : Service() {
     private var refusing: Map<String, Boolean> = emptyMap()
     private var refusingAt = 0L
     private var warnedNoDump = false
-    private var lastNotificationKey: String? = null
+
+    /** Keeps notification updates under Android's rate limit, the last one always landing. */
+    private val pacer = NotificationPacer()
 
     /** The apps playing right now (see ActiveApps), in display order; published from the service thread. */
     @Volatile
@@ -174,7 +205,7 @@ class AudioControlService : Service() {
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            handler.post { log.guard("volume changed") { publishApps() } }
+            handler.post { live("volume changed") { publishApps() } }
         }
     }
 
@@ -186,7 +217,7 @@ class AudioControlService : Service() {
     /** Some player changed; [onPlaybackChanged] decides whether that's worth a look. */
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            log.guard("playback changed") { onPlaybackChanged(configs.orEmpty()) }
+            live("playback changed") { onPlaybackChanged(configs.orEmpty()) }
         }
     }
 
@@ -195,45 +226,53 @@ class AudioControlService : Service() {
      * to the new output and may rebuild its engine there, so check every level afterwards.
      */
     private val deviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = live("outputs") {
             outputsChanged()
             // Registering reports the devices already there; only a new one is worth a report.
             val initial = !devicesSeen
             devicesSeen = true
             if (!initial && addedDevices.orEmpty().any { it.isSink && it.type in BLUETOOTH_OUTPUTS }) {
-                scheduleAutoReports("Bluetooth output connected")
+                scheduleAutoReports("Bluetooth output connected", REPORT_BLUETOOTH, BLUETOOTH_REPORT_DELAYS_MS)
             }
         }
 
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = outputsChanged()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = live("outputs") { outputsChanged() }
     }
 
     // Registered with an executor that already runs on the service thread.
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
-        log.guard("audio mode") { onAudioModeChanged(mode) }
+        live("audio mode") { onAudioModeChanged(mode) }
     }
 
-    private val scanTick = Runnable { log.guard("rescan") { startScan() } }
+    private val scanTick = Runnable { live("rescan") { startScan() } }
 
-    private val scanWatchdog = Runnable { log.guard("rescan") { scanTimedOut() } }
+    private val scanWatchdog = Runnable { live("rescan") { scanTimedOut() } }
 
     /** Runs the car helper again when it asked to be (a settle, a hold, a retry). */
-    private val proxyTick = Runnable { log.guard("proxy") { updateProxy() } }
+    private val proxyTick = Runnable { live("proxy") { updateProxy() } }
 
-    private val applyVolumes = Runnable { log.guard("apply volumes") { applyVolumesFromConfig() } }
+    private val applyVolumes = Runnable { live("apply volumes") { applyVolumesFromConfig() } }
 
-    private val retryRescan = Runnable { log.guard("retry") { requestScans(0) } }
+    private val retryRescan = Runnable { live("retry") { requestScans(0) } }
 
-    private val notificationUpdate = Runnable { log.guard("notification") { postNotification() } }
+    private val notificationUpdate = Runnable { live("notification") { postNotification(confirm = false) } }
+
+    /** Posts the notification once more after a quick run of updates (see NotificationPacer). */
+    private val confirmNotification = Runnable { live("notification") { postNotification(confirm = true) } }
 
     /** Drops apps that stopped playing a moment ago from the list. */
-    private val expireApps = Runnable { log.guard("expire apps") { publishApps() } }
+    private val expireApps = Runnable { live("expire apps") { publishApps() } }
 
     private val periodic = object : Runnable {
         override fun run() {
-            log.guard("periodic") { periodicCheck() }
-            handler.postDelayed(this, PERIODIC_MS)
+            live("periodic") { periodicCheck() }
+            if (!stopping) handler.postDelayed(this, PERIODIC_MS)
         }
+    }
+
+    /** Runs a callback from Android or a timer unless this helper is stopping, logging instead of crashing. */
+    private inline fun live(where: String, block: () -> Unit) {
+        if (!stopping) log.guard(where, block)
     }
 
     override fun onCreate() {
@@ -249,28 +288,44 @@ class AudioControlService : Service() {
         volumes = AppVolumes({ uid -> packageManager.packagesForUid(uid) }, log) { verifySoon() }
         activeApps = ActiveApps({ uid -> packageManager.packagesForUid(uid) }, packageName)
         sessions = SessionWatcher(this, Config.listenerComponent(this), handler, log,
+            // Each on its own, so one going wrong can't hold up the others, or reconcile() when
+            // the watcher starts there.
             object : SessionWatcher.Listener {
-                // guard is assigned right below; callbacks only arrive later on the handler thread.
-                override fun onStateChanged(pkg: String, old: Int, new: Int) {
+                // guard is assigned right below; the watcher only starts later, in reconcile().
+                override fun onStateChanged(pkg: String, old: Int, new: Int) = live("session state") {
                     guard.onStateChanged(pkg, old, new)
                     updateProxy()
                 }
 
                 // An adjusted app is loading or changing track: its next player is about to
                 // appear, so keep looking until it does.
-                override fun onActivity(pkg: String) {
+                override fun onActivity(pkg: String) = live("session cue") {
                     if (volumes.isAdjusted(pkg)) requestScans(*SESSION_SCANS_MS, important = true)
                 }
+
+                // A session found playing, or one gone, is news for the car helper either way.
+                // Asking again changes nothing unless it has a fresh reason (FocusProxy).
+                override fun onSessionsChanged() = live("sessions") { updateProxy() }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
-        proxy = FocusProxy(proxyGate, log)
-        car = CarWatcher(this, handler, log) { connected ->
-            guard.active = connected
-            updateProxy()
-            // Who holds focus right now decides whether the helper has to speak up.
-            requestScans(*CAR_SCANS_MS, important = true)
-            if (connected) scheduleAutoReports("Android Auto connected")
-        }
+        proxy = FocusProxy(focusRequests, log)
+        pauses = PassThroughPauses(
+            object : PassThroughPauses.Gate {
+                override fun playingPackages() = if (sessions.isRunning) sessions.playingPackages() else emptySet()
+                override fun stateOf(pkg: String) = sessions.stateOf(pkg)
+                override fun pause(pkg: String, why: String) = !stopping && sessions.pause(pkg, why)
+                override fun play(pkg: String, why: String) = !stopping && sessions.play(pkg, why)
+                override fun schedule(task: Runnable, delayMs: Long) {
+                    handler.postDelayed(task, delayMs)
+                }
+
+                override fun cancel(task: Runnable) = handler.removeCallbacks(task)
+            },
+            log,
+        )
+        // The application's context: its receiver is then this watcher's to unregister (see
+        // onDestroy), not one Android finds "leaked" by a service that has gone.
+        car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         handler.postDelayed(periodic, PERIODIC_MS)
         registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), Context.RECEIVER_EXPORTED)
@@ -278,29 +333,46 @@ class AudioControlService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        handler.post { log.guard("reconcile") { reconcile() } }
+        requestReconcile()
         return START_STICKY
     }
 
     override fun onDestroy() {
         instance = null
+        // From here on nothing acts for this instance: whatever is queued on the service thread
+        // checks this, and an update already due can't post the notification again after Android
+        // has taken it down with the service.
+        stopping = true
+        handler.removeCallbacks(notificationUpdate)
+        handler.removeCallbacks(confirmNotification)
+        // Registered with this service's context, which Android tears down as soon as onDestroy
+        // returns: it would report the receiver leaked and unregister it ahead of the cleanup.
+        runCatching { unregisterReceiver(volumeReceiver) }
         handler.post {
-            stopping = true
             handler.removeCallbacksAndMessages(null)
+            pauses.release()
             volumes.releaseAll()
             proxy.release()
-            runCatching { unregisterReceiver(volumeReceiver) }
             sessions.stop()
             car.stop()
             if (playbackCallbackRegistered) audioManager.unregisterAudioPlaybackCallback(playbackCallback)
             if (deviceCallbackRegistered) audioManager.unregisterAudioDeviceCallback(deviceCallback)
             if (modeListenerRegistered) audioManager.removeOnModeChangedListener(modeListener)
             log.add("service", "stopped")
+            // An update that slipped past [stopping] would leave an ordinary App volume notification
+            // behind, outliving the helper. Android ignores this for a running helper's own
+            // notification, so one that has started again meanwhile keeps its.
+            runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
             // A dump still running finishes on its own; its result has nowhere to go.
             dumpThread.quitSafely()
             thread.quitSafely()
         }
         super.onDestroy()
+    }
+
+    /** Looks again at what's needed (settings, notification access). Safe from any thread. */
+    fun requestReconcile() {
+        handler.post { live("reconcile") { reconcile() } }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -322,7 +394,13 @@ class AudioControlService : Service() {
         // The car helper needs to know about calls even without notification access.
         val callHelpers = cfg.aaProxy || access && (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall)
         updateSessionWatcher(cfg)
-        if (cfg.aaProxy || (access && cfg.aaGuard) || cfg.autoReports) car.start() else car.stop()
+        if (cfg.aaProxy || access && (cfg.aaGuard || cfg.pauseOnCarExit) || cfg.autoReports) {
+            car.start()
+        } else {
+            car.stop()
+            // Not watching isn't the car leaving: nothing is paused, and the next connection is new.
+            carWasConnected = false
+        }
 
         if (callHelpers && !modeListenerRegistered) {
             audioManager.addOnModeChangedListener({ r -> handler.post(r) }, modeListener)
@@ -340,7 +418,32 @@ class AudioControlService : Service() {
         updateProxy()
         requestScans(0, important = true)
         publishApps()
+        refreshSnapshot()
     }
+
+    /**
+     * Android Auto connected or disconnected (or car mode, see CarWatcher). Leaving the car pauses
+     * the pass-through apps, which Android Auto's own focus grab on the way out can't reach.
+     */
+    private fun onCarChanged(connected: Boolean) {
+        val was = carWasConnected
+        carWasConnected = connected
+        guard.active = connected
+        updateProxy()
+        // Who holds focus right now decides whether the helper has to speak up.
+        requestScans(*CAR_SCANS_MS, important = true)
+        if (connected && !was) {
+            carConnectedAt = SystemClock.elapsedRealtime()
+            symptomsReported.clear()
+            scheduleAutoReports("Android Auto connected", REPORT_CAR, AUTO_REPORT_DELAYS_MS)
+        } else if (!connected && was) {
+            pauses.carDisconnected(pauseSettings(Config.of(this)))
+        }
+        refreshSnapshot()
+    }
+
+    private fun pauseSettings(cfg: Config) =
+        PassThroughPauses.Settings(cfg.passThroughPackages, cfg.pauseOnCall, cfg.resumeAfterCall, cfg.pauseOnCarExit)
 
     /**
      * Feeds the Android Auto focus helper what it decides on: whether the car is connected, which
@@ -349,6 +452,7 @@ class AudioControlService : Service() {
      * thread only.
      */
     private fun updateProxy() {
+        if (stopping) return
         val cfg = Config.of(this)
         proxy.enabled = cfg.aaProxy
         val now = SystemClock.elapsedRealtime()
@@ -359,6 +463,7 @@ class AudioControlService : Service() {
         val playing = (sessionPlaying + activeApps.playingNow()) - setOf(packageName, ProblemReport.ANDROID_AUTO)
         val holder = focusHolder(now)
         val passThroughPlaying = playing.any { it in refused }
+        this.passThroughPlaying = passThroughPlaying
         val inputs = FocusProxy.Inputs(
             car = connected,
             passThroughPlaying = passThroughPlaying,
@@ -381,6 +486,51 @@ class AudioControlService : Service() {
     private fun scheduleProxy(at: Long, now: Long) {
         handler.removeCallbacks(proxyTick)
         handler.postDelayed(proxyTick, (at - now).coerceAtLeast(0))
+    }
+
+    /** A focus change for the helper's current request (see FocusRequests). */
+    private fun onProxyFocusChange(change: Int) {
+        val now = SystemClock.elapsedRealtime()
+        proxy.onFocusChange(change, now)?.let { at -> scheduleProxy(at, now) }
+        if (change == AudioManager.AUDIOFOCUS_LOSS) {
+            // Who took it decides what comes next; have a fresh look.
+            requestScans(0, important = true)
+            // Android Auto's own grab as it connects is expected; later, the car may go quiet.
+            if (passThroughPlaying && now - carConnectedAt > FocusProxy.CONNECT_GRACE_MS) {
+                symptomReport("the car helper lost audio focus")
+            }
+        }
+    }
+
+    /**
+     * Why Android refused the helper's focus request, for the snapshot; the first time, also why
+     * and what helps, in the log. Android's audio hardening, where it's fully on (Android 17 for
+     * apps built for it, or `cmd audio set-enable-hardening enable`), lets only an app the user is
+     * using take focus, and a helper started in the background (after a restart or an update)
+     * only counts as one once the app has been opened: starting it from the screen gives the
+     * running helper that standing for as long as it runs.
+     */
+    private fun refusal(): String {
+        val inUse = runCatching {
+            getSystemService(AppOpsManager::class.java)
+                .unsafeCheckOpNoThrow(OP_CONTROL_AUDIO, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
+        }.getOrNull()
+        val why = if (inUse == false) REFUSED_IN_BACKGROUND else REFUSED
+        if (!explainedRefusal) {
+            explainedRefusal = true
+            log.add(
+                "proxy",
+                if (inUse == false) {
+                    "Android refused the car helper's request for audio focus: its audio hardening only lets an app " +
+                        "in use take focus, and the helper was started in the background. Open Multi-App Audio once, " +
+                        "then pause and play the video"
+                } else {
+                    "Android refused the car helper's request for audio focus; it asks again when a pass-through app next starts"
+                },
+            )
+        }
+        symptomReport("Android refused the car helper's request for audio focus")
+        return why
     }
 
     /**
@@ -430,21 +580,23 @@ class AudioControlService : Service() {
      */
     private fun updateSessionWatcher(cfg: Config) {
         val want = Config.hasNotificationAccess(this) &&
-            (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.volumes.values.any { it != 0f })
+            (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.pauseOnCarExit ||
+                cfg.volumes.values.any { it != 0f })
         if (want) sessions.start() else sessions.stop()
     }
 
-    /** Playback changes drive per-app volume and keep the App volume list current. */
+    /**
+     * Playback changes drive per-app volume and keep the list of playing apps current. Whatever
+     * the helper runs for, something reads that list (the notification, the panel, the media
+     * volume warning, the car helper), so the callback is on whenever it runs: a list left to
+     * itself went stale, and then warned that the media volume was 0 with nothing playing.
+     */
     private fun updatePlaybackCallback(cfg: Config) {
-        val want = cfg.volumes.values.any { it != 0f } || cfg.volumeNotification || cfg.aaProxy || panelOpen
-        if (want && !playbackCallbackRegistered) {
+        if (!playbackCallbackRegistered) {
             // The first callback is then compared with what plays now, not with the last time.
             playback.reset(audioManager.activePlaybackConfigurations.map(::playerOf))
             audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             playbackCallbackRegistered = true
-        } else if (!want && playbackCallbackRegistered) {
-            audioManager.unregisterAudioPlaybackCallback(playbackCallback)
-            playbackCallbackRegistered = false
         }
         val wantDevices = cfg.volumes.values.any { it != 0f } || cfg.autoReports
         if (wantDevices && !deviceCallbackRegistered) {
@@ -496,6 +648,14 @@ class AudioControlService : Service() {
      * got past it.
      */
     private fun periodicCheck() {
+        // Losing notification access can come without a word (see MediaListener): sessions it
+        // can no longer follow mustn't be acted on.
+        if (sessions.isRunning && !Config.hasNotificationAccess(this)) {
+            log.add("session", "media control was turned off")
+            reconcile()
+        }
+        // A safety net for a cue that was missed: the car helper only acts on a fresh reason.
+        updateProxy()
         if (!volumes.hasTargets()) {
             publishApps()
             return
@@ -592,19 +752,34 @@ class AudioControlService : Service() {
     }
 
     /**
-     * Saves the audio state a little after a car or Bluetooth output connected, once things have
-     * settled and something is probably playing. Service thread only.
+     * Saves the audio state [delaysMs] after something happened ([reason]), once things have
+     * settled and something is probably playing: Android Auto or a Bluetooth output connecting, or
+     * a sign the car went quiet ([symptomReport]). Each [kind] of report is kept apart, so
+     * everyday earbud connections can't push the car's out. Service thread only.
      */
-    private fun scheduleAutoReports(reason: String) {
+    private fun scheduleAutoReports(reason: String, kind: String, delaysMs: LongArray) {
         if (!Config.of(this).autoReports || !AudioDump.hasPermission(this)) return
-        for (delay in AUTO_REPORT_DELAYS_MS) {
-            handler.postDelayed({ log.guard("auto report") { autoReport(reason) } }, delay)
+        for (delay in delaysMs) {
+            handler.postDelayed({ live("auto report") { autoReport(reason, kind) } }, delay)
         }
     }
 
-    private fun autoReport(reason: String) {
+    /**
+     * A report at the moment the car may have gone quiet: [what] happened while Android Auto is
+     * connected (the media volume at 0, the car helper losing or being refused focus while a
+     * pass-through app plays). The reports taken after connecting often miss it, since that app
+     * tends to start minutes later. Once per connection for each kind of problem.
+     */
+    private fun symptomReport(what: String) {
+        if (!car.isConnected || !symptomsReported.add(what)) return
+        scheduleAutoReports("Android Auto connected: $what", REPORT_CAR, SYMPTOM_REPORT_DELAYS_MS)
+    }
+
+    private fun autoReport(reason: String, kind: String) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastAutoReportAt < AUTO_REPORT_GAP_MS || !Config.of(this).autoReports) return
+        // In the car its Bluetooth connects too; the car's own reports cover that.
+        if (kind == REPORT_BLUETOOTH && car.isConnected) return
         lastAutoReportAt = now
         val settings = Config.of(this).describe(this)
         val helper = buildSnapshot().toString()
@@ -623,7 +798,7 @@ class AudioControlService : Service() {
 
     /** Refreshes the player list now, e.g. when the panel opens. Safe from any thread. */
     fun requestRescan() {
-        handler.post { log.guard("rescan") { requestScans(0, important = true) } }
+        handler.post { live("rescan") { requestScans(0, important = true) } }
     }
 
     /**
@@ -662,6 +837,7 @@ class AudioControlService : Service() {
     }
 
     private fun publishApps() {
+        if (stopping) return
         val now = SystemClock.elapsedRealtime()
         val blocked = volumes.blockedPackages()
         mixerApps = activeApps.list(now, labels::label).map { if (it.pkg in blocked) it.copy(blocked = true) else it }
@@ -670,25 +846,53 @@ class AudioControlService : Service() {
         if (silent != silentOutput) {
             silentOutput = silent
             log.add("volume", if (silent) "the phone's media volume is 0 on this output while apps are playing" else "the phone's media volume is back up")
+            if (silent) symptomReport("the phone's media volume is 0")
         }
         handler.removeCallbacks(expireApps)
         activeApps.nextExpiry()?.let { handler.postDelayed(expireApps, (it - now).coerceAtLeast(0)) }
         handler.removeCallbacks(notificationUpdate)
-        handler.postDelayed(notificationUpdate, NOTIFICATION_DEBOUNCE_MS)
+        handler.postDelayed(notificationUpdate, pacer.delayFor(now))
     }
 
-    private fun postNotification() {
+    /**
+     * Posts the notification if it changed, or once more if [confirm] (see NotificationPacer).
+     * With the App volume notification switched off it's the plain helper one, which has no list
+     * to go stale but still warns of a media volume at 0.
+     */
+    private fun postNotification(confirm: Boolean) {
+        if (stopping) return
         val cfg = Config.of(this)
-        val volumesNow = cfg.volumes
-        val maxPercent = cfg.maxPercent
-        val hasDump = AudioDump.hasPermission(this)
-        val key = "$hasDump|$canReadPlayers|$maxPercent|$silentOutput|" + mixerApps.joinToString {
-            "${it.pkg}:${it.state}:${it.blocked}:${MixerNotification.percent(volumesNow, it.pkg)}"
+        val key: String
+        val build: () -> Notification
+        if (cfg.volumeNotification) {
+            val volumesNow = cfg.volumes
+            val maxPercent = cfg.maxPercent
+            val hasDump = AudioDump.hasPermission(this)
+            key = "apps|$hasDump|$canReadPlayers|$maxPercent|$silentOutput|" + mixerApps.joinToString {
+                "${it.pkg}:${it.state}:${it.blocked}:${MixerNotification.percent(volumesNow, it.pkg)}"
+            }
+            build = { notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput) }
+        } else {
+            // No controls, but a silence nothing else would explain is still worth saying.
+            val text = if (silentOutput) MixerNotification.SILENT_OUTPUT else helperText(cfg)
+            key = "helper|$text"
+            build = { notification.buildHelper(text) }
         }
-        if (key == lastNotificationKey) return
-        lastNotificationKey = key
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput))
+        if (!pacer.shouldPost(key, confirm)) return
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build())
+        val now = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(confirmNotification)
+        pacer.posted(key, now, confirm)?.let { at -> handler.postDelayed(confirmNotification, at - now) }
+    }
+
+    /** What the plain helper notification says is running (see MixerNotification.helperText). */
+    private fun helperText(cfg: Config): String {
+        val access = Config.hasNotificationAccess(this)
+        return MixerNotification.helperText(
+            levels = cfg.volumes.values.any { it != 0f },
+            car = cfg.aaProxy && cfg.passThroughPackages.isNotEmpty() || access && (cfg.aaGuard || cfg.pauseOnCarExit),
+            calls = access && (cfg.pauseOnCall || cfg.resumeAfterCall),
+        )
     }
 
     /** Takes in what a scan read; [dump] is null when it couldn't be read. */
@@ -706,6 +910,7 @@ class AudioControlService : Service() {
                 }
             }
             publishApps()
+            refreshSnapshot()
             return
         }
         warnedNoDump = false
@@ -713,47 +918,36 @@ class AudioControlService : Service() {
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
         updateProxy()
         publishApps()
+        refreshSnapshot()
     }
 
     /**
      * Calls. Pass-through apps never receive focus losses, so they'd keep playing through a call:
-     * pause them and resume them afterwards. With multi-app audio on, Android also never hands focus
-     * back to paused apps after a call (an AOSP bug), so resume what was playing before it started.
+     * pause them and resume them afterwards (see PassThroughPauses).
      */
     private fun onAudioModeChanged(mode: Int) {
         if (mode == lastMode) return
         updateProxy()
-        val cfg = Config.of(this)
         val callStarting = lastMode == AudioManager.MODE_NORMAL && mode != AudioManager.MODE_NORMAL
         val callEnded = lastMode != AudioManager.MODE_NORMAL && mode == AudioManager.MODE_NORMAL
         lastMode = mode
         if (callStarting) {
             log.add("call", "call/ringing started")
-            playingAtCallStart.clear()
-            if (sessions.isRunning) playingAtCallStart += sessions.playingPackages()
-            if (cfg.pauseOnCall) {
-                for (pkg in cfg.passThroughPackages.intersect(playingAtCallStart)) {
-                    if (sessions.pause(pkg, "call started")) pausedByUs += pkg
-                }
-            }
+            pauses.callStarted(pauseSettings(Config.of(this)), car.isConnected)
         } else if (callEnded) {
             log.add("call", "call ended")
             val multiFocusOn = Settings.System.getInt(contentResolver, MULTI_FOCUS_SETTING, 0) == 1
-            val toResume = HashSet(pausedByUs)
-            if (cfg.resumeAfterCall && multiFocusOn) toResume += playingAtCallStart
-            pausedByUs.clear()
-            playingAtCallStart.clear()
-            handler.postDelayed({
-                log.guard("resume after call") {
-                    toResume.filter { sessions.stateOf(it) == PlaybackState.STATE_PAUSED }
-                        .forEach { sessions.play(it, "call ended") }
-                }
-            }, RESUME_AFTER_CALL_MS)
+            pauses.callEnded(pauseSettings(Config.of(this)), car.isConnected, multiFocusOn)
         }
     }
 
     @Volatile
     private var cachedSnapshot = Snapshot()
+
+    /** Rebuilds what the UI reads next, so its first look after a change is current. Service thread only. */
+    private fun refreshSnapshot() {
+        cachedSnapshot = buildSnapshot()
+    }
 
     /**
      * Called from the UI thread. Never blocks: returns the last snapshot and asks the service thread
@@ -775,6 +969,7 @@ class AudioControlService : Service() {
         guardFixes = guard.totalFixes,
         silentOutput = silentOutput,
         proxy = proxy.describe(),
+        proxyRefused = proxyRefused,
         scan = (lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet") + when {
             scans.isRunning && awaitedScan == 0 -> ", the last one hasn't come back"
             scans.isSlowedDown -> ", slowed down while playback keeps changing"
@@ -785,7 +980,11 @@ class AudioControlService : Service() {
     private fun startInForeground() {
         notification.createChannel()
         val cfg = Config.of(this)
-        val first = notification.build(emptyList(), cfg.volumes, AudioDump.hasPermission(this), readable = true, cfg.maxPercent)
+        val first = if (cfg.volumeNotification) {
+            notification.build(emptyList(), cfg.volumes, AudioDump.hasPermission(this), readable = true, cfg.maxPercent)
+        } else {
+            notification.buildHelper(helperText(cfg))
+        }
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -799,7 +998,6 @@ class AudioControlService : Service() {
         /** AudioManager.VOLUME_CHANGED_ACTION: sent by the system on every stream volume change. */
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val NOTIFICATION_ID = 1
-        private const val NOTIFICATION_DEBOUNCE_MS = 150L
 
         /** Scans after a media player started or stopped while a level is set: now, then as the next player appears. */
         private val PLAYBACK_SCANS_MS = longArrayOf(0, 120, 400, 1_200)
@@ -834,7 +1032,19 @@ class AudioControlService : Service() {
         private const val FOCUS_POLL_MS = 4_000L
         private const val REFUSING_REFRESH_MS = 60_000L
 
+        /**
+         * Kinds of automatic report, each with its own few kept (ProblemReport.TRIGGER_CAR and
+         * TRIGGER_BLUETOOTH).
+         */
+        private const val REPORT_CAR = "car"
+        private const val REPORT_BLUETOOTH = "bt"
+
+        /** After Android Auto connects: once settled, and once something has probably started playing. */
         private val AUTO_REPORT_DELAYS_MS = longArrayOf(20_000, 75_000)
+        private val BLUETOOTH_REPORT_DELAYS_MS = longArrayOf(20_000)
+
+        /** After a sign the car went quiet: long enough to show what came of it. */
+        private val SYMPTOM_REPORT_DELAYS_MS = longArrayOf(5_000)
         private const val AUTO_REPORT_GAP_MS = 10_000L
         private val BLUETOOTH_OUTPUTS = setOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -847,7 +1057,15 @@ class AudioControlService : Service() {
         /** It scans while something plays or played this recently, and otherwise once every [IDLE_CHECK_MS]. */
         private const val RECENT_PLAYBACK_MS = 60_000L
         private const val IDLE_CHECK_MS = 5 * 60_000L
-        private const val RESUME_AFTER_CALL_MS = 1_500L
+
+        /**
+         * AppOpsManager.OPSTR_CONTROL_AUDIO (hidden): allowed while Android counts the app as in
+         * use, which its audio hardening asks of a focus request (HardeningEnforcer).
+         */
+        private const val OP_CONTROL_AUDIO = "android:control_audio"
+        private const val REFUSED_IN_BACKGROUND =
+            "Android refused it: the helper was started in the background. Open the app once, then pause and play"
+        private const val REFUSED = "Android refused its request for audio focus"
 
         val log = EventLog()
 
@@ -859,21 +1077,37 @@ class AudioControlService : Service() {
         @Volatile
         var panelOpen = false
 
-        /** Starts the service if some feature needs it, stops it otherwise. Safe to call anytime. */
-        fun refresh(context: Context) {
+        /**
+         * Starts the service if some feature needs it, stops it otherwise. Safe to call anytime.
+         * [background]: started without the app on screen ("after a restart", "after an
+         * update"); whether that worked is kept in Config.startFailure for the main screen.
+         */
+        fun refresh(context: Context, background: String? = null) {
             restoreTile(context)
             val intent = Intent(context, AudioControlService::class.java)
+            val cfg = Config.of(context)
             try {
-                if (Config.of(context).needsService(context) || panelOpen) {
+                if (cfg.needsService(context) || panelOpen) {
                     context.startForegroundService(intent)
                 } else {
                     context.stopService(intent)
                 }
+                // A start from the background that worked, or wasn't needed, clears an old failure.
+                if (background != null && cfg.startFailure != null) cfg.startFailure = null
             } catch (t: Throwable) {
-                // e.g. ForegroundServiceStartNotAllowedException when called from the background;
-                // boot, app update and opening the app all start it from an allowed state.
-                log.add("service", "couldn't start now: ${t.javaClass.simpleName}")
+                // e.g. ForegroundServiceStartNotAllowedException when the app's battery use is
+                // restricted. Opening the app starts it again, which would hide this, so it's kept.
+                log.add("service", "couldn't start ${background ?: "now"}: ${t.javaClass.simpleName}")
+                if (background != null) {
+                    val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date())
+                    cfg.startFailure = "The helper couldn't start $background ($time, ${t.javaClass.simpleName})"
+                }
             }
+        }
+
+        /** Notification access may have been granted or taken away (see MediaListener). Safe from any thread. */
+        fun accessChanged(context: Context) {
+            instance?.requestReconcile() ?: refresh(context)
         }
 
         /**
