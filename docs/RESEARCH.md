@@ -263,6 +263,16 @@ is below that. It asks only on a fresh reason (the car connects, the pass-throug
 other app that had the car stops), never while another app is playing (that would pause it), and
 never again after losing focus until one of those happens. **[not yet tried in a car.]**
 
+**[observed]** The same evening's Bluetooth silence had nothing to do with focus. The Bluetooth
+stack's `AvrcpVolumeManager` keeps a volume per device (`dumpsys bluetooth_manager`, "Device
+Volume Memory Map") and had `Uconnect : 0`. The head unit doesn't support absolute volume
+(`avrcpSupportsAbsoluteVolume … support=false`), so each time it became the active A2DP device
+AudioService applied index 0 (`onSetBtActiveDevice dev:0x80 volIdx:0`), the resulting
+`VOLUME_CHANGED` was stored again as 0, and the car's own knob could never change it. A set of
+earbuds that was also in range took over as the active device every time the car's A2DP dropped,
+at its own remembered volume. The app can't write that memory; it reports when the phone's media
+volume is 0 while apps are playing (`AudioControlService.silentOutput`).
+
 Still unknown:
 
 * Whether the head unit starts its own media source when the helper takes focus, as it did when

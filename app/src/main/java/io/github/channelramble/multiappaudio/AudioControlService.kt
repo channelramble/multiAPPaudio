@@ -2,9 +2,11 @@ package io.github.channelramble.multiappaudio
 
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -53,6 +55,7 @@ class AudioControlService : Service() {
         val sessions: List<String> = emptyList(),
         val volumes: List<String> = emptyList(),
         val guardFixes: Int = 0,
+        val silentOutput: Boolean = false,
         /** What the Android Auto focus helper is doing (see FocusProxy). */
         val proxy: String = "off",
         /** Where the last player scan came from and how long it took, e.g. "audio, 38 ms". */
@@ -124,6 +127,22 @@ class AudioControlService : Service() {
     @Volatile
     var mixerApps: List<ActiveApps.App> = emptyList()
         private set
+
+    /**
+     * Something is playing while the phone's media volume for the current output is 0 or muted,
+     * so nothing can be heard whatever each app's level is. Android remembers a media volume per
+     * Bluetooth device, and for one without volume sync (many cars) the car's own knob never
+     * changes it: once it is 0 it stays 0, and every connection plays silence.
+     */
+    @Volatile
+    var silentOutput = false
+        private set
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            handler.post { log.guard("volume changed") { publishApps() } }
+        }
+    }
 
     /** False while `dumpsys audio` can't be read, so nothing can be detected or adjusted. */
     @Volatile
@@ -216,6 +235,7 @@ class AudioControlService : Service() {
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         handler.postDelayed(periodic, PERIODIC_MS)
+        registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), Context.RECEIVER_EXPORTED)
         instance = this // last: callers use the handler and helpers set up above
     }
 
@@ -230,6 +250,7 @@ class AudioControlService : Service() {
             handler.removeCallbacksAndMessages(null)
             volumes.releaseAll()
             proxy.release()
+            runCatching { unregisterReceiver(volumeReceiver) }
             sessions.stop()
             car.stop()
             if (playbackCallbackRegistered) audioManager.unregisterAudioPlaybackCallback(playbackCallback)
@@ -457,6 +478,12 @@ class AudioControlService : Service() {
         val now = SystemClock.elapsedRealtime()
         val blocked = volumes.blockedPackages()
         mixerApps = activeApps.list(now, labels::label).map { if (it.pkg in blocked) it.copy(blocked = true) else it }
+        val silent = mixerApps.any { it.state == ActiveApps.State.PLAYING } &&
+            (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 || audioManager.isStreamMute(AudioManager.STREAM_MUSIC))
+        if (silent != silentOutput) {
+            silentOutput = silent
+            log.add("volume", if (silent) "the phone's media volume is 0 on this output while apps are playing" else "the phone's media volume is back up")
+        }
         handler.removeCallbacks(expireApps)
         activeApps.nextExpiry()?.let { handler.postDelayed(expireApps, (it - now).coerceAtLeast(0)) }
         handler.removeCallbacks(notificationUpdate)
@@ -468,13 +495,13 @@ class AudioControlService : Service() {
         val volumesNow = cfg.volumes
         val maxPercent = cfg.maxPercent
         val hasDump = AudioDump.hasPermission(this)
-        val key = "$hasDump|$canReadPlayers|$maxPercent|" + mixerApps.joinToString {
+        val key = "$hasDump|$canReadPlayers|$maxPercent|$silentOutput|" + mixerApps.joinToString {
             "${it.pkg}:${it.state}:${it.blocked}:${MixerNotification.percent(volumesNow, it.pkg)}"
         }
         if (key == lastNotificationKey) return
         lastNotificationKey = key
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent))
+            .notify(NOTIFICATION_ID, notification.build(mixerApps, volumesNow, hasDump, canReadPlayers, maxPercent, silentOutput))
     }
 
     private fun rescanNow() {
@@ -556,6 +583,7 @@ class AudioControlService : Service() {
         sessions = sessions.summary().toList(),
         volumes = volumes.summary(),
         guardFixes = guard.totalFixes,
+        silentOutput = silentOutput,
         proxy = proxy.describe(),
         scan = lastDump?.let { "${it.source}, ${AudioDump.lastCaptureMs} ms" } ?: "none yet",
     )
@@ -573,6 +601,9 @@ class AudioControlService : Service() {
 
     companion object {
         const val MULTI_FOCUS_SETTING = "multi_audio_focus_enabled"
+
+        /** AudioManager.VOLUME_CHANGED_ACTION: sent by the system on every stream volume change. */
+        private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_DEBOUNCE_MS = 150L
 

@@ -12,6 +12,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 - **Pass-through apps are heard in the car on their own.** Android Auto only opens the car's
   audio when an app asks for audio focus, which a pass-through app never does, so YouTube alone
   played with no sound. The app now asks in its place while Android Auto is connected.
+- **Says when the phone's own media volume is the problem.** If apps are playing while the
+  phone's media volume for the current output is 0 (a car's Bluetooth can get stuck there), the
+  notification and the app say so.
 - **Levels repair themselves.** Each one is checked against the audio engine and set again if a
   switch to Bluetooth or Android Auto, or an audio restart, reset it. One broken effect no longer
   stops the others from being applied.

@@ -512,6 +512,7 @@ class MainActivity : Activity() {
             val changed = config.volumes.filterValues { it != 0f }
             val applied = snap?.volumes.orEmpty()
             when {
+                service?.silentOutput == true -> setStatus(volumeStatus, Level.WARN, MixerNotification.SILENT_OUTPUT)
                 !hasDump -> setStatus(volumeStatus, Level.WARN, "Needs setup: app detection")
                 changed.isEmpty() -> setStatus(volumeStatus, Level.OFF, "All apps at 100%")
                 else -> setStatus(

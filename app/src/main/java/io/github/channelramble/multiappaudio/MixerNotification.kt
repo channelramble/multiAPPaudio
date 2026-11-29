@@ -42,12 +42,15 @@ class MixerNotification(private val context: Context, private val labels: AppLab
      */
     fun build(
         apps: List<ActiveApps.App>, volumes: Map<String, Float>, hasDump: Boolean, readable: Boolean, maxPercent: Int,
+        silentOutput: Boolean = false,
     ): Notification {
         val shown = apps.take(MAX_ROWS)
         val summary = when {
             !hasDump -> "Grant DUMP over ADB to see which apps are playing"
             !readable -> "Can't see which apps are playing. Open the app for details"
             shown.isEmpty() -> "Nothing playing right now"
+            // The phone's own media volume, which a car without volume sync never raises for you.
+            silentOutput -> SILENT_OUTPUT
             else -> shown.joinToString(" · ") { "${labels.label(it.pkg)} ${percentText(percent(volumes, it.pkg))}" }
         }
         val builder = Notification.Builder(context, CHANNEL)
@@ -107,6 +110,7 @@ class MixerNotification(private val context: Context, private val labels: AppLab
 
     companion object {
         const val CHANNEL = "app_volume"
+        const val SILENT_OUTPUT = "Phone media volume is at 0 on this output. Turn it up on the phone"
         private const val OLD_CHANNEL = "helper"
         private const val MAX_ROWS = 3
         private const val ICON_DP = 28

@@ -149,6 +149,11 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   fix, a flag you can try.
 * **A pass-through app won't start.** Some players refuse to start without audio focus. The app's
   **Android Auto > Read more** has the command to undo it for that app.
+* **Silence over a car's Bluetooth.** Android remembers a media volume for each Bluetooth device.
+  A car that doesn't sync volume with the phone never changes it from its own knob, so if it is
+  ever saved as 0, every connection plays silence. The App volume notification says when the
+  phone's media volume is at 0 while apps are playing. Turn it up on the phone while connected to
+  the car and it's remembered.
 * **A pass-through app playing alone in the car.** Android Auto only opens the car's audio when
   an app asks for audio focus, and a pass-through app never asks. Left alone it would play with
   no sound. So while Android Auto is connected and a pass-through app is the only thing playing,
