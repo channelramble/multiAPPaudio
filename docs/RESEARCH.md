@@ -490,11 +490,9 @@ the app keeps playing silently.
   * The effect's state matters on every output. When a session moves to another output (Bluetooth,
     Android Auto's capture mix) its chain is moved and reconfigured (`setCommon`), which doesn't
     rebuild the engine. The app therefore reads every effect's gain back after the outputs change
-    or control of an effect changes hands, and otherwise at each scan for any effect not checked
-    in the last 10 s (`AppVolumes.CHECK_MS`), and sets the gain again if the engine reports
-    something else. With no other event, scans come every 30 s while something plays (or played
-    in the last minute) and every 5 minutes otherwise, so that is how often a quiet effect is
-    checked.
+    or control of an effect changes hands, every 10 s (`AppVolumes.CHECK_MS`) for each playing
+    adjusted app without a dump (`AppVolumes.verifyAll`), and at each scan for any effect not
+    checked in the last 10 s, and sets the gain again if the engine reports something else.
 * **[observed]** On the Motorola razr fold 2026 (Qualcomm, Dolby) the audio server itself adds two
   effects to every playing music session: `Qti-MusicVolumeListener` and Dolby's `Music Volume
   Listener`, both "volume: requires indication". They come and go with playback; ours stays (the
@@ -556,7 +554,8 @@ the app keeps playing silently.
     media.audio_flinger`: a `DynamicsProcessing` effect with "0 Clients" (a live app's effect
     always has one) is a leftover (`core/LeftoverEffects.kt`). Once such a session shows a player,
     an adjusted app's effect is taken over at its level, and any other is taken over at 100% and
-    released, which removes it (`AppVolumes.adoptLeftovers`). Right after a restart a takeover can
+    released, which removes it (`AppVolumes.adoptLeftovers`, run once each time the helper starts,
+    before its first scan attaches anything). Right after a restart a takeover can
     briefly fail (`INVALID_OPERATION` from `createEffect`), so failed sessions are retried with
     backoff.
   * Some low-latency (AAudio MMAP) game audio can't take effects (`checkEffectCompatibility_l`).

@@ -1,9 +1,12 @@
 package io.github.channelramble.multiappaudio
 
+import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.PowerManager
+import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
@@ -206,7 +209,15 @@ class Config(private val prefs: SharedPreferences) {
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
         }.ifEmpty { "none tracked" })
-        append("proxy=$aaProxy guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports pauseOnCarExit=$pauseOnCarExit")
+        appendLine("proxy=$aaProxy guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports pauseOnCarExit=$pauseOnCarExit")
+        // What can keep the helper from starting by itself, as the Setup card shows it.
+        val boots = runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+        val restricted = runCatching { context.getSystemService(ActivityManager::class.java).isBackgroundRestricted }.getOrNull()
+        val unoptimized = runCatching {
+            context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrNull()
+        append("background: startFailure=${startFailure ?: "none"} lastBootSeen=$lastBootSeen bootCount=$boots " +
+            "backgroundRestricted=$restricted ignoringBatteryOptimizations=$unoptimized")
     }
 
     companion object {

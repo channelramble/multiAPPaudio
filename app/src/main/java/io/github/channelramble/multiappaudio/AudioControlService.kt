@@ -525,6 +525,8 @@ class AudioControlService : Service() {
             scheduleAutoReports(car.description, REPORT_CAR, AUTO_REPORT_DELAYS_MS)
         } else if (!connected && was) {
             pauses.carDisconnected(pauseSettings(Config.of(this)))
+            // A refusal belongs to that drive; the next one starts with a clean card.
+            proxyRefused = null
         }
         refreshSnapshot()
     }

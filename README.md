@@ -207,8 +207,9 @@ helper** channel. It still says when the phone's media volume is 0.
   helper losing or being refused audio focus), and 20 seconds after a Bluetooth output connects,
   unless Android Auto is connected. It keeps the newest four from the car and two from Bluetooth, in
   `Android/data/io.github.channelramble.multiappaudio/files/reports` on the phone. Backups and
-  moving to a new phone leave them out. **Diagnostics > Saved reports** opens, shares or deletes
-  them, and turning the switch off offers to delete them too. To copy them to a computer:
+  moving to a new phone leave them out, and the helper deletes any older than two weeks.
+  **Diagnostics > Saved reports** opens, shares or deletes them, and turning the switch off offers
+  to delete them too. To copy them to a computer:
 
   ```sh
   adb pull /sdcard/Android/data/io.github.channelramble.multiappaudio/files/reports

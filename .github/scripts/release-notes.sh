@@ -12,7 +12,13 @@ if [ -z "$apk_sha" ] || [ -z "$cert" ]; then
 fi
 case "$tag" in *-*) test_build=true ;; *) test_build=false ;; esac
 
-notes="$(sed "s|{{TAG}}|$tag|g" .github/release-notes.md)"
+# A full release drops the part meant for testers, so it can't ship in the release notes by mistake.
+if [ "$test_build" = true ]; then
+  source_notes="$(cat .github/release-notes.md)"
+else
+  source_notes="$(sed '/<!-- Test builds only/,/<!-- End of the test-build part. -->/d' .github/release-notes.md)"
+fi
+notes="$(sed "s|{{TAG}}|$tag|g" <<< "$source_notes")"
 if grep -q '{{' <<< "$notes"; then
   echo "::error::A placeholder is left in .github/release-notes.md: $(grep -m1 '{{' <<< "$notes")" >&2
   exit 1

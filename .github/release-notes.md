@@ -2,7 +2,7 @@
 several apps play at the same time and stops Android Auto from pausing YouTube. For Pixels and
 other phones running stock Android 12 or newer. No root: a one-time setup over ADB unlocks it.
 
-<!-- Test builds only: take this part out, down to its end mark, before tagging v0.6.0. -->
+<!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### Since the 0.6.0-rc8 test build
 
 - **Pass-through apps pause when Android Auto disconnects**, as every other app does when the

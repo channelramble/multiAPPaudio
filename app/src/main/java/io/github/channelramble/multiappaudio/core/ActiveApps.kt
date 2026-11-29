@@ -14,7 +14,9 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
      * [blocked]: its level isn't reaching its audio right now, for the reason in [blockReason]
      * (see [AppVolumes.blockReasons]).
      * [muted]: Android silences it (the Mute apps command, or Do Not Disturb), so nothing it plays
-     * is heard whatever its level. Known where the dump reports it: `dumpsys audio`, Android 14-16.
+     * is heard whatever its level. From the dump where it reports it (`dumpsys audio`, Android
+     * 14-16); elsewhere (AudioFlinger on Android 17, AudioService before Android 14)
+     * AudioControlService sets it from the PLAY_AUDIO app-op of the apps chosen to be muted.
      */
     data class App(
         val pkg: String,

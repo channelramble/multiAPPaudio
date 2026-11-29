@@ -111,3 +111,11 @@ dependencies {
     // Tests only: the app itself still ships with no dependencies.
     testImplementation("junit:junit:4.13.2")
 }
+
+// DocsTest checks the README and the release notes against the code: a change to them alone must
+// re-run it, not count as up to date.
+tasks.withType<Test>().configureEach {
+    inputs.files(rootProject.file("README.md"), rootProject.file(".github/release-notes.md"))
+        .withPropertyName("docs")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
