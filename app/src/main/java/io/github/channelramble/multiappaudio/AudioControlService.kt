@@ -787,8 +787,9 @@ class AudioControlService : Service() {
         // The dumps take a moment; keep them off this thread so levels aren't held up.
         thread(name = "report") {
             log.guard("auto report") {
-                val summary = ProblemReport.summary(this, settings, helper, log.dump(), AudioDump.capture(this))
-                val file = ProblemReport.saveAutomatic(this, ProblemReport.full(this, reason, summary))
+                // read(), not capture(): the report's dump mustn't change what the screens show about the scans.
+                val summary = ProblemReport.summary(this, settings, helper, log.dump(), AudioDump.read(this))
+                val file = ProblemReport.saveAutomatic(this, ProblemReport.full(this, reason, summary), kind)
                 log.add("report", if (file != null) "saved ${file.name} ($reason)" else "couldn't save a report ($reason)")
             }
         }
@@ -1033,12 +1034,9 @@ class AudioControlService : Service() {
         private const val FOCUS_POLL_MS = 4_000L
         private const val REFUSING_REFRESH_MS = 60_000L
 
-        /**
-         * Kinds of automatic report, each with its own few kept (ProblemReport.TRIGGER_CAR and
-         * TRIGGER_BLUETOOTH).
-         */
-        private const val REPORT_CAR = "car"
-        private const val REPORT_BLUETOOTH = "bt"
+        /** Kinds of automatic report, each with its own few kept (see ProblemReport.saveAutomatic). */
+        private const val REPORT_CAR = ProblemReport.TRIGGER_CAR
+        private const val REPORT_BLUETOOTH = ProblemReport.TRIGGER_BLUETOOTH
 
         /** After Android Auto connects: once settled, and once something has probably started playing. */
         private val AUTO_REPORT_DELAYS_MS = longArrayOf(20_000, 75_000)

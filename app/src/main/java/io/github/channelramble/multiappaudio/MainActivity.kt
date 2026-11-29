@@ -867,8 +867,8 @@ class MainActivity : Activity() {
     private fun copyReport() {
         val app = applicationContext
         io.execute {
-            val report = shortReport(app)
-            ui.post { toClipboard(app, report, "Report copied to the clipboard.") }
+            val report = shortReport(app, forIssue = true)
+            ui.post { toClipboard(app, report, "Report copied. Read it before you post it: issues are public.") }
         }
     }
 
@@ -1392,9 +1392,11 @@ class MainActivity : Activity() {
         /** The instance on screen, unless it's closing: a dialog on a destroyed one crashes the app. */
         private fun live(): MainActivity? = shown.get()?.takeUnless { it.isFinishing || it.isDestroyed }
 
-        private fun shortReport(context: Context): String = ProblemReport.summary(
+        /** [forIssue]: cut to fit a GitHub issue, for Copy report; the saved full report keeps everything. */
+        private fun shortReport(context: Context, forIssue: Boolean = false): String = ProblemReport.summary(
             context, Config.of(context).describe(context), AudioControlService.instance?.describe() ?: "not running",
-            AudioControlService.log.dump(), AudioDump.capture(context),
+            // read(), not capture(): only the helper's own scans set what the screens show.
+            AudioControlService.log.dump(), AudioDump.read(context), forIssue,
         )
 
         private fun toClipboard(context: Context, text: String, message: String) {

@@ -98,8 +98,11 @@ object ProblemReport {
      * many) and fenced, so GitHub shows it as it is instead of as Markdown. Blocking.
      */
     fun summary(
-        context: Context, settings: String, helper: String, log: String, dump: AudioDump?, forIssue: Boolean = false,
+        context: Context, settings: String, helper: String, log: String, capture: AudioDump.Capture, forIssue: Boolean = false,
     ): String {
+        // The capture carries its own failure, so another thread's scan can't change what this says.
+        val dump = capture.dump
+        val failure = capture.problem
         val audio = context.getSystemService(AudioManager::class.java)
         val redactor = redactor(audio)
         val head = buildString {
@@ -110,15 +113,15 @@ object ProblemReport {
             appendLine(settings)
             appendLine("outputs: " + outputs(audio))
             appendLine("media volume: " + mediaVolume(audio))
-            appendLine("audio sessions: ${dump?.let { "readable (${it.source}, ${AudioDump.lastCaptureMs} ms)" } ?: AudioDump.lastFailure}")
+            appendLine("audio sessions: ${dump?.let { "readable (${it.source}, ${capture.ms} ms)" + (it.unparsed?.let { u -> ", players unreadable: $u" } ?: "") } ?: failure}")
             appendLine("helper: $helper")
             MultiVolume.read(context)?.let { appendLine("Motorola Multi-volume: " + describe(context, it)) }
         }
         val players = dump?.players?.map { p ->
             "${context.packageManager.packagesForUid(p.uid).firstOrNull() ?: "uid ${p.uid}"} $p"
-        } ?: listOf("(unavailable: ${AudioDump.lastFailure})")
+        } ?: listOf("(unavailable: $failure)")
         val sections = listOfNotNull(
-            Section("focus (dumpsys audio)", (dump?.focusSection() ?: "(unavailable: ${AudioDump.lastFailure})").lines(), maxChars = FOCUS_CHARS),
+            Section("focus (dumpsys audio)", (dump?.focusSection() ?: "(unavailable: $failure)").lines(), maxChars = FOCUS_CHARS),
             Section("players", players, maxChars = PLAYERS_CHARS),
             androidAutoAudio(context)?.let { lines ->
                 Section(
@@ -155,8 +158,9 @@ object ProblemReport {
             emptyList()
         }
         val dumps = calls.map { (title, call) ->
-            title to (AudioDump.raw(context, call.first, call.second)?.let(::capped)
-                ?: "(not readable: ${AudioDump.rawFailure(context, call.first, call.second)})")
+            // One dump each: readRaw says why it failed without reading it a second time.
+            val raw = AudioDump.readRaw(context, call.first, call.second)
+            title to (raw.text?.let(::capped) ?: "(not readable: ${raw.failure})")
         }
         val redactor = redactor(context.getSystemService(AudioManager::class.java), dumps.map { it.second })
         return buildString {
