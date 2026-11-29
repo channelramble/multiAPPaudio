@@ -723,7 +723,7 @@ class AudioControlService : Service() {
 
     private fun scanDone(seq: Int, result: Result<AudioDump?>, took: Long) {
         if (stopping) return
-        val attachedBefore = volumes.attachedCount()
+        val attachmentsBefore = volumes.attachments
         try {
             if (seq == awaitedScan) {
                 awaitedScan = 0
@@ -734,7 +734,8 @@ class AudioControlService : Service() {
             }
         } finally {
             // A scan that put a level on a new session is worth keeping up (see ScanScheduler).
-            scans.finished(took, foundNew = volumes.attachedCount() > attachedBefore)
+            // Counted, not compared by size: at AppVolumes.MAX_EFFECTS a new one evicts an old one.
+            scans.finished(took, foundNew = volumes.attachments != attachmentsBefore)
             armScan()
         }
     }

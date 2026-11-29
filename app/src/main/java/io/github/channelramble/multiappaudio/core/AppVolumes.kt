@@ -110,6 +110,13 @@ class AppVolumes(
 
     fun isAdjusted(pkg: String): Boolean = (targets[pkg] ?: 0f) != 0f
 
+    /**
+     * How many times an effect has been put on a session so far, to tell whether a [sync] found a
+     * new one. [attachedCount] can't: once [MAX_EFFECTS] are kept, a new one pushes the oldest out.
+     */
+    var attachments = 0L
+        private set
+
     /** Sessions with an effect on them, playing or parked. */
     fun attachedCount(): Int = attached.size
 
@@ -138,6 +145,7 @@ class AppVolumes(
                 throw t
             }
             attached[session] = Attached(pkg, effect, gain, now).also { it.checkedAt = now }
+            attachments++
             failures.remove(session)
             log.add("volume", "$pkg: attached to session $session at ${"%+.1f".format(gain)} dB")
         } catch (t: Throwable) {

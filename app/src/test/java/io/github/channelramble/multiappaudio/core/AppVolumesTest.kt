@@ -277,6 +277,24 @@ class AppVolumesTest {
     }
 
     @Test
+    fun eachNewSessionCountsEvenAtTheCap() {
+        // The scan scheduler asks whether a scan found a new session of an adjusted app. Comparing
+        // attachedCount() can't tell once the cap is reached: a new effect pushes the oldest out.
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        for (i in 0 until AppVolumes.MAX_EFFECTS + 5) {
+            val countBefore = volumes.attachedCount()
+            val before = volumes.attachments
+            volumes.sync(listOf(player(YOUTUBE_UID, 1_000 + i)), now = i * 1_000L)
+            assertEquals("session ${1_000 + i} is new", before + 1, volumes.attachments)
+            if (i >= AppVolumes.MAX_EFFECTS) assertEquals("the count alone stays put", countBefore, volumes.attachedCount())
+        }
+        // The same session seen again is nothing new, and neither is an app at 100%.
+        val before = volumes.attachments
+        volumes.sync(listOf(player(YOUTUBE_UID, 1_000 + AppVolumes.MAX_EFFECTS + 4), player(SPOTIFY_UID, 2_000)), now = 100_000)
+        assertEquals(before, volumes.attachments)
+    }
+
+    @Test
     fun coversAnAppsCopiesInOtherProfiles() {
         val workProfileUid = 10 * 100_000 + YOUTUBE_UID
         val withProfiles = AppVolumes({ uid -> packages[uid % 100_000].orEmpty() }, EventLog(), factory)
