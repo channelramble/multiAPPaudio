@@ -8,8 +8,8 @@ package io.github.channelramble.multiappaudio.core
  *   ("XX:XX:XX:XX:31:6B"), which is still enough to tell devices apart across a report.
  * * Bluetooth device names (a person's earbuds, their car) become [HIDDEN] wherever they appear.
  *   [names] are the ones Android lists right now; [namesIn] finds the rest in the system dumps.
- * * The car's id and Wi-Fi network name in Android Auto's dump, and the titles of what was
- *   playing in the media session dump.
+ * * The car's id and Wi-Fi network name in Android Auto's dump, the titles of what was playing
+ *   in the media session and Bluetooth dumps, and what was dialed from the car.
  *
  * [keep]: never hidden, such as the phone's model, which Android also uses as the name of the
  * built-in speaker. Generic names like "Car" or "Speaker" aren't hidden either: they say nothing
@@ -80,6 +80,19 @@ class ReportRedactor(names: Collection<String>, keep: Collection<String> = empty
             Regex("""(metadata: size=\d+, description=)[^\n]*""") to "$1(hidden)",
             // media_session: "queueTitle=<playlist>, size=20"
             Regex("""\b(queueTitle=)(?!null,)[^\n]*?(, size=\d+)""") to "$1(hidden)$2",
+            // bluetooth_manager, AVRCP's players: "MediaController (com.google.android.youtube@f204e93) <title>, <artist>, <album>"
+            Regex("""(?m)(MediaController \([^)\n]*\) )(?!null$)[^\n]+""") to "$1(hidden)",
+            // and their songs and queues: `{ mediaId="currsong" title="..." artist="..." album="..." genre="" duration=412107 ...`.
+            // A value ends where the next field starts: titles can have quotes in them.
+            Regex("""\b(title|artist|album)="[^\n]*?"(?= (?:artist|album|genre|duration)=)""") to "$1=\"(hidden)\"",
+            // bluetooth_manager, LE Audio's media control: "updateTrackTitleChar: title= '<title>'",
+            // "metadata: title= '<title>', duration= 412107". Again apostrophes can be part of a title.
+            Regex("""(?m)\b(title= ')[^\n]+?('(?:, duration= -?\d+)?)$""") to "$1(hidden)$2",
+            // bluetooth_manager, hands-free records: the number dialed from the car, and the keys
+            // pressed during a call (a PIN, say): "EVENT_TYPE_DIAL_CALL[7], valInt=0, valInt2=0,
+            // valString=<number>, valObject=null", "EVENT_TYPE_SEND_DTMF[8], valInt=<key>"
+            Regex("""(?m)(EVENT_TYPE_DIAL_CALL\[\d+\][^\n]*?\bvalString=)(?!null,)[^\n]*?(?=, valObject=|$)""") to "$1(hidden)",
+            Regex("""(EVENT_TYPE_SEND_DTMF\[\d+\], valInt=)-?\d+""") to "$1(hidden)",
         )
 
         /**
