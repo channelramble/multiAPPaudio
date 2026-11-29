@@ -37,6 +37,7 @@ curl -LO https://github.com/channelramble/multiAPPaudio/releases/latest/download
 adb install -r MultiAppAudio.apk
 
 # One-time setup for the app
+# On Android 12 the next line prints an error: ignore it
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.POST_NOTIFICATIONS
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.DUMP
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.PACKAGE_USAGE_STATS
@@ -79,11 +80,11 @@ the phone. The setup commands don't need to be run again.
 
 | Command | What it's for |
 |---|---|
-| `pm grant … android.permission.POST_NOTIFICATIONS` | Lets the App volume notification show. The app also asks for this the first time you open it. |
+| `pm grant … android.permission.POST_NOTIFICATIONS` | Lets the App volume notification show, on Android 13 and newer; the app also asks for this the first time you open it. Android 12 has no such permission (notifications need no grant there), so on 12 this line prints an error you can ignore. |
 | `pm grant … android.permission.DUMP` | Lets the app read Android's list of audio streams, so it knows which app is playing each one. Per-app volume needs it. |
 | `pm grant … android.permission.PACKAGE_USAGE_STATS` | Optional. Lets problem reports include Android Auto's own log of what it asked the car for. Android requires it, besides DUMP, to read another app's service state. |
 | `cmd notification allow_listener …` | Lets the app pause and resume media players, for the call and Android Auto helpers. It never reads your notifications. |
-| `cmd statusbar add-tile …` | Adds the **App volume** tile to Quick Settings. You can also add it from the app. |
+| `cmd statusbar add-tile …` | Adds the **App volume** tile to Quick Settings. You can also add it yourself in Quick Settings' edit screen, or from the app on Android 13 and newer. |
 | `cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS ignore` | The Android Auto fix for YouTube: it never takes audio focus, so it can't be paused or swapped out, and it plays alongside other apps. To skip it, leave the line out and untick YouTube under **Android Auto > Choose apps** in the app, which otherwise keeps asking for it. |
 | `settings put system multi_audio_focus_enabled 1` + a restart | Turns on Android's own multi-app audio mode, so media apps stop pausing each other. |
 
@@ -309,9 +310,9 @@ them with its package name. Set up one of the two at a time: both would adjust t
 `./gradlew testDebugUnitTest` runs the tests.
 
 `./gradlew assembleRelease` on its own leaves the APK unsigned, and Android won't install that. To
-sign it with your own key, set `MMA_KEYSTORE` (the path of a PKCS12 keystore),
-`MMA_KEYSTORE_PASSWORD`, `MMA_KEY_ALIAS` and `MMA_KEY_PASSWORD`. A build signed with another key
-can't install over the published release: uninstall that first
+sign it with your own key, set `MMA_KEYSTORE` (the path of a PKCS12 keystore, absolute or from the
+repository root), `MMA_KEYSTORE_PASSWORD`, `MMA_KEY_ALIAS` and `MMA_KEY_PASSWORD`. A build signed
+with another key can't install over the published release: uninstall that first
 (`adb uninstall io.github.channelramble.multiappaudio`), which also drops its grants, so run the
 setup commands again afterwards.
 

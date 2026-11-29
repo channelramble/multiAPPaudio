@@ -155,8 +155,9 @@ case "$cmd" in
         adb shell pm grant "$APP" android.permission.PACKAGE_USAGE_STATS ||
             echo "(usage access not granted; only problem reports lose Android Auto's log)"
         adb shell cmd notification allow_listener "$LISTENER"
+        # Quick Settings' edit screen works on every version; the app's own button needs 13.
         adb shell cmd statusbar add-tile "$TILE" >/dev/null 2>&1 ||
-            echo "(couldn't add the App volume tile; add it from the app)"
+            echo "(couldn't add the App volume tile; add it in Quick Settings' edit screen)"
         echo "Granted notifications, DUMP, usage access and notification access to $APP (all"
         echo "survive reboots), and added the App volume tile to Quick Settings."
         multi_volume_warning

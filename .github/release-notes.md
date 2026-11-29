@@ -136,6 +136,7 @@ curl -LO https://github.com/channelramble/multiAPPaudio/releases/download/{{TAG}
 adb install -r MultiAppAudio.apk
 
 # One-time setup for the app
+# On Android 12 the next line prints an error: ignore it
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.POST_NOTIFICATIONS
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.DUMP
 adb shell pm grant io.github.channelramble.multiappaudio android.permission.PACKAGE_USAGE_STATS
