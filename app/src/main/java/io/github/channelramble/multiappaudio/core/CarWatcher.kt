@@ -29,6 +29,9 @@ class CarWatcher(
 
     val isConnected: Boolean get() = projection || carMode
 
+    /** Whether it is watching at all (see [start]). */
+    val isRunning: Boolean get() = started
+
     val description: String
         get() = when {
             projection -> "Android Auto connected"

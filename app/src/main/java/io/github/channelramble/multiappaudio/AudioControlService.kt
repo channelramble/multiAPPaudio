@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.ActiveApps
 import io.github.channelramble.multiappaudio.core.AppLabels
+import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
@@ -86,9 +87,9 @@ class AudioControlService : Service() {
                 .setOnAudioFocusChangeListener({ change ->
                     log.guard("proxy focus") {
                         val now = SystemClock.elapsedRealtime()
-                        proxy.onFocusChange(change, now)?.let { at ->
-                            handler.postDelayed({ log.guard("proxy retry") { updateProxy() } }, (at - now).coerceAtLeast(0))
-                        }
+                        proxy.onFocusChange(change, now)?.let { at -> scheduleProxy(at, now) }
+                        // Who took it decides what comes next; have a fresh look.
+                        if (change == AudioManager.AUDIOFOCUS_LOSS) requestScans(0)
                     }
                 }, handler)
                 .build()
@@ -128,6 +129,10 @@ class AudioControlService : Service() {
     private val pausedByUs = HashSet<String>()
     private var lastDump: AudioDump? = null
     private var lastDumpAt = 0L
+
+    /** Chosen pass-through apps and whether Android really refuses their focus requests; see [refusesFocus]. */
+    private var refusing: Map<String, Boolean> = emptyMap()
+    private var refusingAt = 0L
     private var warnedNoDump = false
     private var lastNotificationKey: String? = null
 
@@ -193,6 +198,9 @@ class AudioControlService : Service() {
     }
 
     private val scanTick = Runnable { log.guard("rescan") { runDueScan() } }
+
+    /** Runs the car helper again when it asked to be (a settle, a hold, a retry). */
+    private val proxyTick = Runnable { log.guard("proxy") { updateProxy() } }
 
     private val applyVolumes = Runnable { log.guard("apply volumes") { applyVolumesFromConfig() } }
 
@@ -288,7 +296,8 @@ class AudioControlService : Service() {
         updatePlaybackCallback(cfg)
 
         val access = Config.hasNotificationAccess(this)
-        val callHelpers = access && (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall)
+        // The car helper needs to know about calls even without notification access.
+        val callHelpers = cfg.aaProxy || access && (cfg.aaGuard || cfg.pauseOnCall || cfg.resumeAfterCall)
         updateSessionWatcher(cfg)
         if (cfg.aaProxy || (access && cfg.aaGuard) || cfg.autoReports) car.start() else car.stop()
 
@@ -312,30 +321,77 @@ class AudioControlService : Service() {
 
     /**
      * Feeds the Android Auto focus helper what it decides on: whether the car is connected, which
-     * apps are playing (by media session and by actual audio, either is enough), and who holds
-     * audio focus, when Android lets the app read that. Service thread only.
+     * apps are playing (by media session and by actual audio, either is enough), who holds audio
+     * focus when Android lets the app read that, calls, and the multi-app audio mode. Service
+     * thread only.
      */
     private fun updateProxy() {
         val cfg = Config.of(this)
         proxy.enabled = cfg.aaProxy
-        val passThrough = cfg.passThroughPackages
         val now = SystemClock.elapsedRealtime()
+        val connected = car.isConnected
+        val refused = refusingPassThrough(cfg.passThroughPackages, now)
         val sessionPlaying = if (sessions.isRunning) sessions.playingPackages() else emptySet()
         // Android Auto's own sounds and this app don't count as another app having the car.
         val playing = (sessionPlaying + activeApps.playingNow()) - setOf(packageName, ProblemReport.ANDROID_AUTO)
-        proxy.update(
-            car = car.isConnected,
-            passThroughPlaying = playing.any { it in passThrough },
-            othersHaveCar = playing.any { it !in passThrough } || focusHolder(now)?.let { it !in passThrough } == true,
-            now = now,
+        val holder = focusHolder(now)
+        val passThroughPlaying = playing.any { it in refused }
+        val inputs = FocusProxy.Inputs(
+            car = connected,
+            passThroughPlaying = passThroughPlaying,
+            // An app that plays normally, or holds focus (a paused player keeps it, and so does a
+            // pass-through app Android lets through after all), has the car already.
+            othersHaveCar = playing.any { it !in refused } || holder != null,
+            anyPlaying = playing.isNotEmpty(),
+            multiFocus = lastDump?.multiAudioFocusEnabled == true,
+            inCall = audioManager.mode != AudioManager.MODE_NORMAL,
         )
+        handler.removeCallbacks(proxyTick)
+        proxy.update(inputs, now)?.let { at -> scheduleProxy(at, now) }
+        // A paused app keeping focus has the car; when it lets go nothing starts or stops playing,
+        // so look again now and then while the car would otherwise be left out.
+        if (connected && cfg.aaProxy && passThroughPlaying && holder != null && playing.none { it !in refused }) {
+            requestScans(FOCUS_POLL_MS)
+        }
+    }
+
+    private fun scheduleProxy(at: Long, now: Long) {
+        handler.removeCallbacks(proxyTick)
+        handler.postDelayed(proxyTick, (at - now).coerceAtLeast(0))
     }
 
     /**
-     * Another app holding audio focus, from the last dump if it's recent: a media app that paused
-     * but kept its focus still has the car, and a prompt or notification sound must not be cut off.
-     * Null when nobody but Android Auto or this app holds it, or when it can't be told (Android 17
-     * locks AudioService's dump; multi-focus mode keeps media apps off the stack).
+     * The chosen pass-through apps whose focus requests Android really refuses, so they play
+     * into the car without it hearing about them. Re-read every minute (an update can change it).
+     */
+    private fun refusingPassThrough(chosen: Set<String>, now: Long): Set<String> {
+        if (chosen != refusing.keys || now - refusingAt > REFUSING_REFRESH_MS) {
+            refusing = chosen.associateWith { refusesFocus(it) }
+            refusingAt = now
+        }
+        return refusing.filterValues { it }.keys
+    }
+
+    /**
+     * Whether Android refuses [pkg]'s focus requests. Pass-through is the TAKE_AUDIO_FOCUS app-op
+     * set to "ignore". From Android 15 AudioService enforces that op only for apps built for
+     * Android 15 or newer (targetSdk 35+; HardeningEnforcer.blockFocusMethod lets older ones
+     * through), so an older app asks for focus normally and must not be treated as pass-through:
+     * the helper would take focus from it and pause it. Unreadable counts as refused: the user
+     * chose it.
+     */
+    private fun refusesFocus(pkg: String): Boolean {
+        if (AppOpModes.isIgnored(this, pkg, AppOpModes.TAKE_AUDIO_FOCUS) == false) return false
+        if (Build.VERSION.SDK_INT < 35) return true
+        val target = runCatching { packageManager.getApplicationInfo(pkg, 0).targetSdkVersion }.getOrNull() ?: return true
+        return target >= 35
+    }
+
+    /**
+     * Another app holding audio focus, from a recent dump: a media app that paused but kept its
+     * focus still has the car, and a prompt or notification sound must not be cut off. Null when
+     * nobody but Android Auto or this app holds it, or when it can't be told (Android 17 locks
+     * AudioService's dump; multi-focus mode keeps media apps off the stack).
      */
     private fun focusHolder(now: Long): String? {
         val dump = lastDump ?: return null
@@ -564,6 +620,7 @@ class AudioControlService : Service() {
      */
     private fun onAudioModeChanged(mode: Int) {
         if (mode == lastMode) return
+        updateProxy()
         val cfg = Config.of(this)
         val callStarting = lastMode == AudioManager.MODE_NORMAL && mode != AudioManager.MODE_NORMAL
         val callEnded = lastMode != AudioManager.MODE_NORMAL && mode == AudioManager.MODE_NORMAL
@@ -571,7 +628,7 @@ class AudioControlService : Service() {
         if (callStarting) {
             log.add("call", "call/ringing started")
             playingAtCallStart.clear()
-            playingAtCallStart += sessions.playingPackages()
+            if (sessions.isRunning) playingAtCallStart += sessions.playingPackages()
             if (cfg.pauseOnCall) {
                 for (pkg in cfg.passThroughPackages.intersect(playingAtCallStart)) {
                     if (sessions.pause(pkg, "call started")) pausedByUs += pkg
@@ -609,7 +666,7 @@ class AudioControlService : Service() {
         dumpAvailable = canReadPlayers,
         multiFocusLive = lastDump?.multiAudioFocusEnabled,
         externalFocusPolicy = lastDump?.externalFocusPolicy,
-        car = if (Config.of(this).aaGuard) car.description else "not watched",
+        car = if (car.isRunning) car.description else "not watched",
         sessionsWatched = sessions.isRunning,
         sessions = sessions.summary().toList(),
         volumes = volumes.summary(),
@@ -664,7 +721,11 @@ class AudioControlService : Service() {
         private val CAR_SCANS_MS = longArrayOf(0, 600, 1_800, 4_000)
 
         /** How old a dump may be for its focus stack to count. */
-        private const val FOCUS_FRESH_MS = 5_000L
+        private const val FOCUS_FRESH_MS = 12_000L
+
+        /** How often to look at the focus stack while a paused app keeps the car from the helper. */
+        private const val FOCUS_POLL_MS = 4_000L
+        private const val REFUSING_REFRESH_MS = 60_000L
 
         private val AUTO_REPORT_DELAYS_MS = longArrayOf(20_000, 75_000)
         private const val AUTO_REPORT_GAP_MS = 10_000L

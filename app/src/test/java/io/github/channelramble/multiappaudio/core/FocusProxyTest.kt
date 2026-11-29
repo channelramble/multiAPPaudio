@@ -1,8 +1,16 @@
 package io.github.channelramble.multiappaudio.core
 
 import android.media.AudioManager
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.ASK_WINDOW_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.CONNECT_GRACE_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.HOLD_AFTER_STOP_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.MAX_ASKS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.RETRY_DELAY_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.SETTLE_MS
+import io.github.channelramble.multiappaudio.core.FocusProxy.Companion.START_GAP_MS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,27 +34,48 @@ class FocusProxyTest {
     private val gate = FakeGate()
     private val proxy = FocusProxy(gate, EventLog())
 
-    /** elapsedRealtime; each update moves it on a second. */
-    private var now = 100_000L
+    /** elapsedRealtime. */
+    private var now = 1_000_000L
 
-    private fun update(car: Boolean, passThrough: Boolean, others: Boolean = false) {
-        proxy.update(car, passThrough, others, now)
-        now += 1_000
+    /** One update at [now]; returns when the helper wants to run again. */
+    private fun update(
+        car: Boolean = true,
+        passThrough: Boolean = true,
+        others: Boolean = false,
+        multi: Boolean = false,
+        anyPlaying: Boolean = passThrough || others,
+        inCall: Boolean = false,
+    ): Long? = proxy.update(
+        FocusProxy.Inputs(car, passThrough, others, anyPlaying = anyPlaying, multiFocus = multi, inCall = inCall),
+        now,
+    )
+
+    private fun after(ms: Long) {
+        now += ms
     }
 
-    private fun lose(change: Int = AudioManager.AUDIOFOCUS_LOSS): Long? = proxy.onFocusChange(change, now)
+    private fun focus(change: Int): Long? = proxy.onFocusChange(change, now)
+
+    /** Connects the car with a pass-through app playing alone, and lets the connect grace pass. */
+    private fun holdingWellAfterConnecting() {
+        update()
+        assertTrue(proxy.holding)
+        after(CONNECT_GRACE_MS + 1_000)
+        update()
+    }
 
     @Test
     fun asksWhenAPassThroughAppPlaysAloneInTheCar() {
-        update(car = true, passThrough = true)
+        update()
         assertEquals(1, gate.requests)
         assertTrue(proxy.holding)
     }
 
     @Test
     fun doesNothingOutsideTheCarOrWithNothingPlaying() {
-        update(car = false, passThrough = true)
-        update(car = true, passThrough = false)
+        update(car = false)
+        after(1_000)
+        update(passThrough = false)
         assertEquals(0, gate.requests)
         assertEquals(0, gate.abandons)
     }
@@ -54,158 +83,251 @@ class FocusProxyTest {
     @Test
     fun neverAsksWhileAnotherAppHasTheCar() {
         // Asking would take focus from that app (or cut off a prompt); it has the car already.
-        update(car = true, passThrough = true, others = true)
+        update(others = true)
+        after(30_000)
+        update(others = true)
         assertEquals(0, gate.requests)
     }
 
     @Test
-    fun asksOnceNotOnEveryUpdate() {
-        repeat(5) { update(car = true, passThrough = true) }
+    fun aStartWaitsForAPromptToEndAndSettle() {
+        update(others = true) // a navigation prompt is speaking
+        after(2_000)
+        val next = update(others = false)
+        assertEquals("waits for the stop to settle", 0, gate.requests)
+        assertEquals(now + SETTLE_MS, next)
+        after(SETTLE_MS)
+        update()
         assertEquals(1, gate.requests)
     }
 
     @Test
-    fun givesFocusBackWhenThePassThroughAppStopsOrTheCarDisconnects() {
-        update(car = true, passThrough = true)
-        update(car = true, passThrough = false)
+    fun aTrackChangeInAnotherAppNeverPausesIt() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // Spotify took the car
+        update(others = true)
+        after(60_000)
+        // Spotify changes track: a stop and a start 20 ms apart.
+        update(others = false)
+        after(20)
+        update(others = true)
+        after(SETTLE_MS * 2)
+        update(others = true)
+        assertEquals(1, gate.requests)
+    }
+
+    @Test
+    fun takesTheCarBackWhenTheOtherAppStopsForGood() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        update(others = true)
+        after(60_000)
+        update(others = false) // Spotify stopped and let go of focus
+        assertEquals(1, gate.requests)
+        after(SETTLE_MS)
+        update()
+        assertEquals(2, gate.requests)
+        assertTrue(proxy.holding)
+    }
+
+    @Test
+    fun doesntTakeFocusBackFromTheCarOnItsOwn() {
+        // The driver picks the radio: Android Auto takes focus to quiet the phone.
+        holdingWellAfterConnecting()
+        assertNull(focus(AudioManager.AUDIOFOCUS_LOSS))
+        repeat(10) {
+            after(5_000)
+            update()
+        }
+        assertEquals(1, gate.requests)
+    }
+
+    @Test
+    fun aShortPauseIsNotANewStartButALongerOneIs() {
+        holdingWellAfterConnecting()
+        focus(AudioManager.AUDIOFOCUS_LOSS) // the radio
+        after(1_000)
+        update(passThrough = false) // the next video loading
+        after(START_GAP_MS - 1_000)
+        update()
+        assertEquals("a track change doesn't take the car back", 1, gate.requests)
+        after(1_000)
+        update(passThrough = false) // paused
+        after(START_GAP_MS + 1_000)
+        update() // played again
+        assertEquals("pressing play does, like any app's play would", 2, gate.requests)
+    }
+
+    @Test
+    fun keepsFocusAMomentAfterTheAppStops() {
+        update()
+        after(1_000)
+        val releaseAt = update(passThrough = false)
+        assertEquals(now + HOLD_AFTER_STOP_MS, releaseAt)
+        assertEquals(0, gate.abandons)
+        after(5_000)
+        update() // the next video
+        assertEquals("no second request", 1, gate.requests)
+        after(1_000)
+        update(passThrough = false)
+        after(HOLD_AFTER_STOP_MS)
+        update(passThrough = false)
         assertEquals(1, gate.abandons)
         assertFalse(proxy.holding)
-        update(car = true, passThrough = true)
-        assertEquals("playing again is a fresh reason to ask", 2, gate.requests)
-        update(car = false, passThrough = true)
-        assertEquals(2, gate.abandons)
     }
 
     @Test
-    fun leavesFocusAloneAfterTheCarTakesItBack() {
-        update(car = true, passThrough = true)
-        now += FocusProxy.CONNECT_GRACE_MS // well into the drive
-        // The driver switched the car to the radio: Android Auto took focus back from the helper.
-        assertNull(lose())
+    fun givesFocusBackAtOnceWhenTheCarDisconnects() {
+        update()
+        after(1_000)
+        update(car = false)
+        assertEquals(1, gate.abandons)
         assertFalse(proxy.holding)
-        repeat(3) { update(car = true, passThrough = true) }
-        assertEquals("no tug of war with the car", 1, gate.requests)
-        // Nothing to give back either: Android dropped the request when it was lost.
-        update(car = true, passThrough = false)
-        assertEquals(0, gate.abandons)
     }
 
     @Test
-    fun asksOnceMoreWhenAndroidAutosOwnGrabLandsJustAfterConnecting() {
-        update(car = true, passThrough = true)
-        assertEquals(1, gate.requests)
-        // Android Auto requests focus itself as the session starts, a moment after the helper.
-        val retryAt = lose()
-        assertEquals(now + FocusProxy.RETRY_DELAY_MS, retryAt)
-        now = retryAt!!
-        update(car = true, passThrough = true)
-        assertEquals(2, gate.requests)
-        assertTrue(proxy.holding)
-        // Only once per session: a second loss right after is left alone.
-        assertNull(lose())
-        now += FocusProxy.RETRY_DELAY_MS
-        update(car = true, passThrough = true)
-        assertEquals(2, gate.requests)
-    }
-
-    @Test
-    fun theRetryWaitsForAnotherAppToFinish() {
-        update(car = true, passThrough = true)
-        val retryAt = lose()!!
-        now = retryAt
-        // The driver started music in the meantime: it has the car, so no asking.
-        update(car = true, passThrough = true, others = true)
-        assertEquals(1, gate.requests)
-        // When it stops, that's a fresh reason anyway.
-        update(car = true, passThrough = true, others = false)
-        assertEquals(2, gate.requests)
-    }
-
-    @Test
-    fun aNewSessionAllowsAnotherRetry() {
-        update(car = true, passThrough = true)
-        now = lose()!!
-        update(car = true, passThrough = true)
-        update(car = false, passThrough = true)
-        update(car = true, passThrough = true)
-        val requestsBefore = gate.requests
-        assertTrue(lose() != null)
-        assertEquals(requestsBefore, gate.requests)
-    }
-
-    @Test
-    fun steppingAsideForAnotherAppAndComingBackWhenItStops() {
-        update(car = true, passThrough = true)
-        now += FocusProxy.CONNECT_GRACE_MS
-        // The user starts music: it takes focus from the helper and has the car now.
-        lose()
-        update(car = true, passThrough = true, others = true)
-        assertEquals(1, gate.requests)
-        // The music stops (or lets go of focus); the pass-through app is on its own again.
-        update(car = true, passThrough = true, others = false)
-        assertEquals(2, gate.requests)
-        assertTrue(proxy.holding)
-    }
-
-    @Test
-    fun speaksUpWhenConnectingPausedTheOtherApp() {
-        // What happened on the razr fold: YouTube and YouTube Music playing over Bluetooth,
-        // Android Auto connects and takes focus, YouTube Music pauses a moment later, and
-        // YouTube is left playing into a silent car.
-        update(car = true, passThrough = true, others = true)
-        assertEquals(0, gate.requests)
-        update(car = true, passThrough = true, others = false)
-        assertEquals(1, gate.requests)
-        assertTrue(proxy.holding)
-    }
-
-    @Test
-    fun waitsForANavigationPromptToFinish() {
-        // A prompt speaking counts as another app having the car: taking focus would cut it off.
-        update(car = true, passThrough = true, others = true)
-        assertEquals(0, gate.requests)
-        update(car = true, passThrough = true, others = false)
-        assertEquals(1, gate.requests)
-    }
-
-    @Test
-    fun interruptionsComeBackOnTheirOwn() {
-        update(car = true, passThrough = true)
-        assertNull(lose(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) // a navigation prompt
-        assertFalse(proxy.holding)
-        update(car = true, passThrough = true)
-        proxy.onFocusChange(AudioManager.AUDIOFOCUS_GAIN, now)
-        assertTrue(proxy.holding)
-        assertEquals(1, gate.requests)
-    }
-
-    @Test
-    fun aRefusalIsNotCountedAsHolding() {
-        gate.result = AudioManager.AUDIOFOCUS_REQUEST_FAILED
-        update(car = true, passThrough = true)
-        assertFalse(proxy.holding)
-        // A later fresh reason tries again.
-        update(car = true, passThrough = false)
-        gate.result = AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        update(car = true, passThrough = true)
-        assertTrue(proxy.holding)
-    }
-
-    @Test
-    fun aDelayedGrantCountsWhenItComes() {
-        gate.result = AudioManager.AUDIOFOCUS_REQUEST_DELAYED // a call is on
-        update(car = true, passThrough = true)
-        assertFalse(proxy.holding)
-        proxy.onFocusChange(AudioManager.AUDIOFOCUS_GAIN, now)
-        assertTrue(proxy.holding)
-        update(car = false, passThrough = true)
-        assertEquals("a delayed request is abandoned like a granted one", 1, gate.abandons)
-    }
-
-    @Test
-    fun switchedOffItDoesNothing() {
+    fun givesFocusBackAtOnceWhenSwitchedOff() {
+        update()
         proxy.enabled = false
-        update(car = true, passThrough = true)
+        after(1_000)
+        update()
+        assertEquals(1, gate.abandons)
+        assertEquals("off", proxy.describe())
+    }
+
+    @Test
+    fun asksOnceMoreIfAndroidAutoGrabsFocusWhileConnecting() {
+        update()
+        after(400)
+        val retryAt = focus(AudioManager.AUDIOFOCUS_LOSS) // Android Auto's own start-of-session request
+        assertEquals(now + RETRY_DELAY_MS, retryAt)
+        after(RETRY_DELAY_MS)
+        update()
+        assertEquals(2, gate.requests)
+        after(400)
+        assertNull("only once per connection", focus(AudioManager.AUDIOFOCUS_LOSS))
+        after(RETRY_DELAY_MS)
+        update()
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun aNewConnectionStartsFresh() {
+        update()
+        after(1_000)
+        update(car = false)
+        after(1_000)
+        update() // reconnected with the app still playing
+        assertEquals(2, gate.requests)
+    }
+
+    @Test
+    fun neverAsksDuringACallAndAsksOnceItEnds() {
+        update(inCall = true)
+        after(10_000)
+        update(inCall = true)
         assertEquals(0, gate.requests)
+        after(1_000)
+        update(inCall = false)
+        assertEquals(1, gate.requests)
+    }
+
+    @Test
+    fun aTransientLossKeepsTheRequest() {
+        update()
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertFalse(proxy.holding)
+        after(1_000)
+        update(others = true)
+        after(3_000)
+        update()
+        assertEquals("Android hands it back by itself", 1, gate.requests)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        assertTrue(proxy.holding)
+    }
+
+    @Test
+    fun delayedFocusCountsAsAsked() {
+        gate.result = AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+        update()
+        assertFalse(proxy.holding)
+        after(1_000)
+        update()
+        assertEquals(1, gate.requests)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        assertTrue(proxy.holding)
+    }
+
+    @Test
+    fun aRefusalIsNotRetriedOnEveryScan() {
+        gate.result = AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        update()
+        repeat(5) {
+            after(1_000)
+            update()
+        }
+        assertEquals(1, gate.requests)
+        assertFalse(proxy.holding)
+    }
+
+    @Test
+    fun multiAppAudioModeAsksWhenAnythingPlays() {
+        // Requests pause nobody there, and Android Auto only hears about focus changes.
+        update(passThrough = false, others = true, multi = true)
+        assertEquals(1, gate.requests)
+        after(1_000)
+        update(passThrough = false, others = false, multi = true, anyPlaying = false)
+        after(HOLD_AFTER_STOP_MS)
+        update(passThrough = false, others = false, multi = true, anyPlaying = false)
+        assertEquals(1, gate.abandons)
+    }
+
+    @Test
+    fun neverLoopsWhateverTheInputsDo() {
+        update()
+        // Something keeps taking focus and giving the helper fresh reasons to ask.
+        repeat(12) { // 48 seconds
+            after(1_000)
+            focus(AudioManager.AUDIOFOCUS_LOSS)
+            update(others = true)
+            after(SETTLE_MS)
+            update()
+            after(SETTLE_MS)
+            update()
+        }
+        assertEquals(MAX_ASKS, gate.requests)
+        // It isn't stuck: a minute later it may ask again.
+        after(ASK_WINDOW_MS)
+        val before = gate.requests
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        update(others = true)
+        after(SETTLE_MS)
+        update()
+        after(SETTLE_MS)
+        update()
+        assertEquals(before + 1, gate.requests)
+    }
+
+    @Test
+    fun releaseGivesFocusBack() {
+        update()
+        proxy.release()
+        assertEquals(1, gate.abandons)
+        assertFalse(proxy.holding)
+        proxy.release()
+        assertEquals("only once", 1, gate.abandons)
+    }
+
+    @Test
+    fun describesWhatItIsDoing() {
+        assertEquals("idle", proxy.describe())
+        update(others = true)
+        assertEquals("not needed: another app has the car", proxy.describe())
+        after(1_000)
+        assertNotNull(update(others = false))
+        assertTrue(proxy.describe().startsWith("about to ask"))
+        after(SETTLE_MS)
+        update()
+        assertEquals("holding focus so the car plays the pass-through app", proxy.describe())
     }
 }
