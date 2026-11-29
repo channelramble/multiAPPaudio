@@ -1,5 +1,6 @@
 package io.github.channelramble.multiappaudio.core
 
+import io.github.channelramble.multiappaudio.core.AppVolumes.Block
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,29 +15,32 @@ class BlockedTest {
     }
 
     @Test
-    fun lowLatencyAudioIsNotToldToReopen() {
-        val advice = Blocked.advice(listOf("Asphalt" to Blocked.LOW_LATENCY))!!
+    fun anEqualizerThatTookOverIsNamedAsTheCause() {
         assertEquals(
-            "Asphalt uses low-latency audio, which can't take a volume effect. Use its own volume setting instead.",
+            "Another sound app, such as an equalizer, has taken over the volume control on YouTube. " +
+                "Turn its effect off for YouTube to adjust it here.",
+            Blocked.advice(listOf("YouTube" to Block.TAKEN_OVER)),
+        )
+    }
+
+    @Test
+    fun aSharedSoundPlayerIsNotToldToReopen() {
+        // SoundPool's tracks have no session of their own: nothing the app or the user does helps.
+        val advice = Blocked.advice(listOf("White Noise" to Block.NO_SESSION))!!
+        assertEquals(
+            "White Noise plays through a shared sound player (SoundPool), which Android doesn't let other apps " +
+                "adjust. Use its own volume setting instead.",
             advice,
         )
         assertFalse(advice.contains("reopen"))
     }
 
     @Test
-    fun anEqualizerThatTookOverIsNamedAsTheCause() {
-        val advice = Blocked.advice(listOf("YouTube" to Blocked.TAKEN_OVER))!!
-        assertTrue(advice.contains("equalizer"))
-        assertTrue(advice.contains("YouTube"))
-        assertFalse(advice.contains("reopen"))
-    }
-
-    @Test
-    fun afterARestartReopeningFixesIt() {
-        assertEquals(
-            "The volume control can't reach YouTube yet. Closing and reopening it fixes this.",
-            Blocked.advice(listOf("YouTube" to Blocked.AFTER_RESTART)),
-        )
+    fun aRefusedEffectNamesLowLatencyAudioAndARestart() {
+        val advice = Blocked.advice(listOf("Asphalt" to Block.REFUSED))!!
+        assertTrue(advice, advice.startsWith("Android refuses the volume effect on Asphalt: low-latency audio"))
+        assertTrue(advice, advice.contains("right after an update or a restart"))
+        assertTrue(advice, advice.endsWith("Closing and reopening Asphalt sometimes helps."))
     }
 
     @Test
@@ -51,15 +55,25 @@ class BlockedTest {
     @Test
     fun namesAppsTogetherByCauseKnownCausesFirst() {
         val advice = Blocked.advice(
-            listOf("Spotify" to null, "Asphalt" to Blocked.LOW_LATENCY, "YouTube" to null, "Pocket Racing" to Blocked.LOW_LATENCY)
+            listOf(
+                "Spotify" to null, "Asphalt" to Block.REFUSED, "YouTube" to null, "Pocket Racing" to Block.REFUSED,
+                "Calm" to Block.NO_SESSION,
+            )
         )!!
-        assertTrue(advice.startsWith("Asphalt and Pocket Racing use low-latency audio"))
-        assertTrue(advice.contains("Use their own volume setting"))
-        assertTrue(advice.contains("The volume control can't reach Spotify and YouTube. Closing and reopening them"))
-        assertTrue(advice.contains("unless they use low-latency audio"))
+        assertTrue(advice, advice.startsWith("Android refuses the volume effect on Asphalt and Pocket Racing:"))
+        assertTrue(advice, advice.contains("Closing and reopening Asphalt and Pocket Racing sometimes helps."))
+        assertTrue(advice, advice.contains("Calm plays through a shared sound player"))
+        assertTrue(advice, advice.endsWith("unless they use low-latency audio, as many games do, or an equalizer app has taken over."))
+        assertTrue(advice, advice.contains("The volume control can't reach Spotify and YouTube. Closing and reopening them"))
         assertEquals(
-            "The volume control can't reach A, B and C yet. Closing and reopening them fixes this.",
-            Blocked.advice(listOf("A" to Blocked.AFTER_RESTART, "B" to Blocked.AFTER_RESTART, "C" to Blocked.AFTER_RESTART)),
+            "Another sound app, such as an equalizer, has taken over the volume control on A, B and C. " +
+                "Turn its effect off for A, B and C to adjust them here.",
+            Blocked.advice(listOf("A" to Block.TAKEN_OVER, "B" to Block.TAKEN_OVER, "C" to Block.TAKEN_OVER)),
+        )
+        assertEquals(
+            "A and B play through a shared sound player (SoundPool), which Android doesn't let other apps adjust. " +
+                "Use their own volume setting instead.",
+            Blocked.advice(listOf("A" to Block.NO_SESSION, "B" to Block.NO_SESSION)),
         )
     }
 }

@@ -2,9 +2,9 @@ package io.github.channelramble.multiappaudio
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Dialog
-import android.app.NotificationManager
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.Formatter
@@ -113,11 +114,17 @@ class MainActivity : Activity() {
     private enum class Pick(val title: String) { PASS_THROUGH("Pass-through apps"), MUTE("Mute apps") }
 
     /** What the screen reads for itself, off the main thread (see [refreshReadings]). */
-    private class Readings(val dump: AudioDump?, val multiVolume: MultiVolume.Seen?, val savedReports: Int)
+    private class Readings(val capture: AudioDump.Capture, val multiVolume: MultiVolume.Seen?, val savedReports: Int)
 
     private val config by lazy { Config.of(this) }
     private val main = Handler(Looper.getMainLooper())
     private var dump: AudioDump? = null
+
+    /**
+     * Why the screen's own last read couldn't see the players, or null. Its own: what the helper's
+     * scans hit is AudioDump.lastFailure.
+     */
+    private var dumpProblem: String? = null
 
     /** When [refreshReadings] last asked (elapsedRealtime). */
     private var readAt = 0L
@@ -157,6 +164,9 @@ class MainActivity : Activity() {
     private lateinit var setupMissing: CommandBlock
     private lateinit var notificationsBox: LinearLayout
     private lateinit var notificationsNote: TextView
+    private lateinit var startBox: LinearLayout
+    private lateinit var startNote: TextView
+    private lateinit var startCommands: CommandBlock
     private lateinit var setupDetail: TextView
     private lateinit var volumeStatus: TextView
     private lateinit var multiVolumeBox: LinearLayout
@@ -180,6 +190,8 @@ class MainActivity : Activity() {
     private lateinit var guardSwitch: Switch
     private lateinit var proxySwitch: Switch
     private lateinit var callSwitch: Switch
+    private lateinit var carExitSwitch: Switch
+    private lateinit var needsAccessNote: TextView
     private lateinit var muteStatus: TextView
     private lateinit var muteOn: CommandBlock
     private lateinit var muteOff: CommandBlock
@@ -319,9 +331,26 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
                 notificationsNote = summary("").also { addView(it) }
-                addView(flatButton("Open notification settings") { openNotificationSettings() })
+                addView(flatButton("Open notification settings") { NotificationSettings.open(this@MainActivity) })
             }
             addView(notificationsBox)
+            // Opening the app starts the helper, which hides a start that failed in the
+            // background; this says so until the helper can start by itself again.
+            startBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                startNote = summary("").also { addView(it) }
+                addView(
+                    summary(
+                        "To let the helper start by itself, set this app's battery use to Unrestricted: App " +
+                            "info > App battery usage (or Battery). On Samsung phones, also add the app to Never " +
+                            "sleeping apps: Settings > Battery > Background usage limits."
+                    )
+                )
+                startCommands = CommandBlock("Or run once from a computer; it lasts across restarts:").also { addView(it.view) }
+                addView(flatButton("Open app info") { openAppInfo() })
+            }
+            addView(startBox)
             readMore {
                 setupDetail = detail("").also { addView(it) }
                 addView(
@@ -362,11 +391,7 @@ class MainActivity : Activity() {
                 addView(flatButton("Open Multi-volume settings") { MultiVolume.openSettings(this@MainActivity) })
             }
             addView(multiVolumeBox)
-            resetVolumes = flatButton("Reset all to 100%") {
-                config.resetVolumes()
-                AudioControlService.volumesChanged(this@MainActivity)
-                render()
-            }.also { addView(it) }
+            resetVolumes = flatButton("Reset all to 100%") { confirmReset() }.also { addView(it) }
             addView(summary("Turn apps that are playing up or down, right from the notification shade."))
             addView(button("Open App volume") { startActivity(Intent(this@MainActivity, MixerActivity::class.java)) })
             addView(text("The volume panel opens from", 15f).apply { setPadding(0, dp(14), 0, dp(6)) })
@@ -377,6 +402,8 @@ class MainActivity : Activity() {
             notificationSwitch = switch("Keep the App volume notification", config.volumeNotification) { on ->
                 config.volumeNotification = on
                 AudioControlService.refresh(this@MainActivity)
+                // Setup's notification warning depends on it (see MainStatus.notifications).
+                render()
             }
             addView(notificationSwitch)
             boostSwitch = switch("Allow boost above 100%", config.allowBoost) { on ->
@@ -422,8 +449,11 @@ class MainActivity : Activity() {
                 )
                 addView(
                     detail(
-                        "With the notification switch off, the notification only shows while per-app " +
-                            "volume or the Android Auto and call helpers are in use."
+                        "Keep the App volume notification on: the App volume notification lists what's " +
+                            "playing with - / + for each app, and keeps the helper running. Off: the helper " +
+                            "runs only while app levels, the Android Auto or the call helpers need it, with a " +
+                            "plain \"Helper running for …\" notification instead (its channel is \"Background " +
+                            "helper\"), which still warns when the phone's media volume is 0."
                     )
                 )
             }
@@ -504,6 +534,15 @@ class MainActivity : Activity() {
                 AudioControlService.refresh(this@MainActivity)
             }
             addView(callSwitch)
+            carExitSwitch = switch("Pause pass-through apps when Android Auto disconnects", config.pauseOnCarExit) { on ->
+                config.pauseOnCarExit = on
+                AudioControlService.refresh(this@MainActivity)
+            }
+            addView(carExitSwitch)
+            // The switches above that pause and play apps do nothing without media control.
+            needsAccessNote = detail(
+                "Undo automatic source switches and the two pause switches need media control: see Setup."
+            ).apply { visibility = View.GONE }.also { addView(it) }
             readMore {
                 aaDetail = detail("").also { addView(it) }
                 addView(
@@ -531,6 +570,14 @@ class MainActivity : Activity() {
                             "pass-through app within ${config.guardWindowSeconds}s of it starting while " +
                             "Android Auto is connected, that app is paused and the pass-through app " +
                             "resumed, at most twice a minute."
+                    )
+                )
+                addView(
+                    detail(
+                        "Pause pass-through apps when Android Auto disconnects (needs media control): " +
+                            "Android Auto pauses every other app as the phone leaves the car, but a " +
+                            "pass-through app never hears of it and would play on, out of the phone or " +
+                            "earbuds. This pauses it too."
                     )
                 )
                 // Undoing an app that's still chosen would only bring back "Not set yet" for it.
@@ -584,9 +631,17 @@ class MainActivity : Activity() {
                         "A full report adds Android's own audio state to the short one: every " +
                             "output, track, volume, mute and effect. Save one while a problem is " +
                             "happening and attach it to an issue. The automatic ones are taken about " +
-                            "20 seconds and a minute after a car or Bluetooth output connects. Only the " +
-                            "newest six are kept, on this phone alone (backups leave them out): open, " +
-                            "share or delete them under Saved reports."
+                            "20 seconds and a minute after a car connects, a few seconds after a sign the " +
+                            "car went quiet, and 20 seconds after a Bluetooth output connects. The newest " +
+                            "four from the car and two from Bluetooth are kept, on this phone alone " +
+                            "(backups leave them out): open, share or delete them under Saved reports."
+                    )
+                )
+                addView(
+                    detail(
+                        "Reports show which apps played and when, and call and car times; Bluetooth " +
+                            "addresses and device names are taken out. Read one before you post it: issues " +
+                            "are public."
                     )
                 )
                 addView(
@@ -603,10 +658,13 @@ class MainActivity : Activity() {
         }
         column.addView(diagnosticsCard)
 
-        column.addView(text("github.com/channelramble/multiAPPaudio", 13f, secondary = true).apply {
+        // The build too, so a tester can tell which one is installed (a test build says -rcN).
+        val version = versionName()
+        val link = "github.com/channelramble/multiAPPaudio"
+        column.addView(text(if (version != null) "Version $version · $link" else link, 13f, secondary = true).apply {
             setPadding(0, dp(16), 0, 0)
             setOnClickListener {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/channelramble/multiAPPaudio")))
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$link")))
             }
         })
         return scroll
@@ -629,7 +687,8 @@ class MainActivity : Activity() {
         io.execute {
             val readings = try {
                 Readings(
-                    AudioDump.capture(app),
+                    // read(), not capture(): only the helper's own scans set AudioDump.lastFailure.
+                    AudioDump.read(app),
                     if (withMultiVolume) MultiVolume.read(app) else null,
                     SavedReports.list(SavedReports.dir(app)).size,
                 )
@@ -638,7 +697,8 @@ class MainActivity : Activity() {
             }
             ui.post {
                 live()?.let { screen ->
-                    screen.dump = readings.dump
+                    screen.dump = readings.capture.dump
+                    screen.dumpProblem = readings.capture.problem
                     screen.multiVolume = readings.multiVolume
                     screen.savedReports = readings.savedReports
                     screen.render()
@@ -655,30 +715,53 @@ class MainActivity : Activity() {
             val service = AudioControlService.instance
             val snap = service?.snapshot()
 
-            // Setup: at the top while something is missing, out of the way once done. The App
-            // volume notification only counts while the helper has a reason to run and show it.
-            val notificationsNow = notificationState()
-            val notifications = if (config.needsService(this)) notificationsNow else Notifications.SHOWN
+            // Setup: at the top while something is missing, out of the way once done. The
+            // notification only counts while the helper has a reason to run and show it.
+            val helperRuns = config.needsService(this)
+            val notificationsNow = NotificationSettings.state(this)
+            val notifications = MainStatus.notifications(notificationsNow, helperRuns, config.volumeNotification)
             val missing = listOfNotNull(
                 Adb.grantDump(this).takeUnless { hasDump },
                 Adb.allowListener(this).takeUnless { hasAccess },
                 // From Android 13, notifications are a permission, and a grant turns them back on.
-                grantNotifications().takeIf { notifications == Notifications.BLOCKED && Build.VERSION.SDK_INT >= 33 },
+                Adb.grantNotifications(this).takeIf { notifications == Notifications.BLOCKED && Build.VERSION.SDK_INT >= 33 },
             )
-            setStatus(setupStatus, MainStatus.setup(missing.size, notifications))
+            // Whether the helper can start by itself after a restart or an update.
+            val restricted = runCatching { getSystemService(ActivityManager::class.java).isBackgroundRestricted }.getOrDefault(false)
+            val allowlisted = runCatching { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }
+                .getOrNull()
+            val bootCount = runCatching { Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+            val start = MainStatus.startProblem(
+                restricted = helperRuns && restricted,
+                startFailure = config.startFailure,
+                missedBoot = helperRuns && MainStatus.missedBoot(config.lastBootSeen, bootCount, SystemClock.elapsedRealtime()),
+            )
+            setStatus(setupStatus, MainStatus.setup(missing.size, notifications, start?.status))
             setupMissing.lines = missing
             notificationsBox.visibility = if (notifications == Notifications.SHOWN) View.GONE else View.VISIBLE
+            // Switched off, the helper's own notification is the plain one, which only has the warning.
+            val hidden = if (config.volumeNotification) {
+                "the App volume notification doesn't show: no - / + buttons in the notification shade, and no " +
+                    "warning when the phone's media volume is 0"
+            } else {
+                "the helper's notification doesn't show, nor its warning when the phone's media volume is 0"
+            }
             notificationsNote.update(
                 when (notifications) {
-                    Notifications.BLOCKED -> "Notifications are off for this app, so the App volume notification " +
-                        "doesn't show: no - / + buttons in the notification shade, and no warning when the " +
-                        "phone's media volume is 0. The helper keeps running. Turn them on in Settings" +
-                        (if (Build.VERSION.SDK_INT >= 33) ", or run the command above." else ".")
+                    Notifications.BLOCKED -> "Notifications are off for this app, so $hidden. The helper keeps running. " +
+                        "Turn them on in Settings" + (if (Build.VERSION.SDK_INT >= 33) ", or run the command above." else ".")
                     Notifications.CHANNEL_OFF -> "The App volume notification is turned off in Settings, so its - / + " +
                         "buttons and the warning when the phone's media volume is 0 don't show. The helper " +
                         "keeps running."
                     Notifications.SHOWN -> ""
                 }
+            )
+            startBox.visibility = if (start == null) View.GONE else View.VISIBLE
+            startNote.update(start?.why.orEmpty())
+            // The allowlist is what Unrestricted adds, and it's enough to start; Restricted is undone on its own.
+            startCommands.lines = if (start == null) emptyList() else listOfNotNull(
+                Adb.unrestrict(this).takeIf { restricted },
+                Adb.allowInBackground(this).takeIf { allowlisted != true },
             )
             setupDetail.update(
                 "App detection (DUMP): ${yes(hasDump)}\nMedia control (notification access): ${yes(hasAccess)}\n" +
@@ -686,9 +769,14 @@ class MainActivity : Activity() {
                         Notifications.SHOWN -> "on"
                         Notifications.BLOCKED -> "off"
                         Notifications.CHANNEL_OFF -> "on, but the App volume notification is off"
+                    } + "\nBattery use: " + when {
+                        restricted -> "Restricted"
+                        allowlisted == true -> "Unrestricted"
+                        allowlisted == false -> "Optimized (Android's default)"
+                        else -> "unknown"
                     }
             )
-            placeSetupCard(atTop = missing.isNotEmpty() || notifications != Notifications.SHOWN)
+            placeSetupCard(atTop = missing.isNotEmpty() || notifications != Notifications.SHOWN || start != null)
 
             val changed = config.volumes.filterValues { it != 0f }
             val playing = service?.mixerApps.orEmpty()
@@ -723,18 +811,19 @@ class MainActivity : Activity() {
             // Only what Multi-volume does can be read, not its switch (see MultiVolume).
             multiVolumeBox.visibility = if (hasMultiVolume) View.VISIBLE else View.GONE
             if (hasMultiVolume) {
-                val turnedDown = multiVolume?.turnedDown.orEmpty()
-                val recently = multiVolume?.lastAgeMs?.let { it <= MULTI_VOLUME_RECENT_MS } == true
-                when {
-                    turnedDown.isNotEmpty() -> setStatus(
-                        multiVolumeStatus, Level.WARN,
-                        "Motorola's Multi-volume has turned down " + turnedDown.entries.joinToString(", ") {
-                            "${label(nameForUid(it.key))} (${Math.round(it.value * 100)}%)"
-                        },
-                    )
-                    recently -> setStatus(multiVolumeStatus, Level.WARN, "Motorola's Multi-volume is setting app volumes too")
-                    else -> setStatus(multiVolumeStatus, Level.OFF, "Keep Motorola's Multi-volume off")
+                val seen = multiVolume
+                val latest = seen?.latest.orEmpty()
+                fun apps(levels: Map<Int, Float>?) = levels.orEmpty().map { (uid, level) ->
+                    MainStatus.TurnedDown(label(nameForUid(uid)), level, latest[uid]?.let { seen?.ageMs(it) })
                 }
+                setStatus(
+                    multiVolumeStatus,
+                    MainStatus.multiVolume(
+                        turnedDown = apps(seen?.turnedDown),
+                        setsLevels = seen?.lastAgeMs?.let { it <= MultiVolume.RECENT_MS } == true,
+                        earlier = apps(seen?.turnedDownEarlier),
+                    ),
+                )
             }
             resetVolumes.visibility = if (changed.isEmpty()) View.GONE else View.VISIBLE
             notificationSwitch.isChecked = config.volumeNotification
@@ -773,10 +862,14 @@ class MainActivity : Activity() {
             resumeSwitch.isChecked = config.resumeAfterCall
 
             val car = snap?.car
-            setStatus(aaStatus, MainStatus.car(car, config.aaProxy, config.aaGuard, hasAccess))
+            setStatus(aaStatus, MainStatus.car(car, config.aaProxy, config.aaGuard, config.pauseOnCarExit, hasAccess))
             // While connected, what the car helper is doing: the line that explains a silent car.
             val canSee = (hasDump && service?.canReadPlayers == true) || hasAccess
-            val helper = if (MainStatus.connected(car)) MainStatus.carHelper(snap?.proxy ?: "off", config.aaProxy, canSee) else null
+            val helper = if (MainStatus.connected(car)) {
+                MainStatus.carHelper(snap?.proxy ?: "off", config.aaProxy, canSee, refused = snap?.proxyRefused)
+            } else {
+                null
+            }
             aaHelperStatus.visibility = if (helper == null) View.GONE else View.VISIBLE
             if (helper != null) setStatus(aaHelperStatus, helper)
             // Read each app-op back: a command can be lost (see Adb.REBOOT) or never run.
@@ -791,11 +884,14 @@ class MainActivity : Activity() {
             val ext = dump?.externalFocusPolicy ?: snap?.externalFocusPolicy
             aaDetail.update(
                 "Android Auto deciding audio focus right now: " +
-                    MainStatus.focusPolicy(ext, hasDump, dump?.source, Build.VERSION.SDK_INT, readFailed = AudioDump.lastFailure != null)
+                    MainStatus.focusPolicy(ext, hasDump, dump?.source, Build.VERSION.SDK_INT, readFailed = dumpProblem != null)
             )
             guardSwitch.isChecked = config.aaGuard
             proxySwitch.isChecked = config.aaProxy
             callSwitch.isChecked = config.pauseOnCall
+            carExitSwitch.isChecked = config.pauseOnCarExit
+            needsAccessNote.visibility =
+                if (!hasAccess && (config.aaGuard || config.pauseOnCall || config.pauseOnCarExit)) View.VISIBLE else View.GONE
 
             val mute = MainStatus.chosen(config.mutedPackages, { AppOpModes.isIgnored(this, it, AppOpModes.PLAY_AUDIO) }, ::packageInstalled)
             setStatus(muteStatus, MainStatus.chosenStatus(mute, "No apps chosen", "Muted: ", "Not muted yet: ", ::names))
@@ -820,7 +916,9 @@ class MainActivity : Activity() {
             diagText.update(
                 buildString {
                     append("helper: ${if (service != null) "running" else "not running"}\n")
-                    append("audio sessions: ${dump?.let { "readable (${it.source})" } ?: AudioDump.lastFailure ?: "not read yet"}\n")
+                    // This screen's own read, as the report says it.
+                    val sessions = dump?.let { d -> "readable (${d.source})" + (d.unparsed?.let { ", players unreadable: $it" } ?: "") }
+                    append("audio sessions: ${sessions ?: dumpProblem ?: "not read yet"}\n")
                     append("last scan: ${snap?.scan ?: "none yet"}\n")
                     append("media sessions: ${if (snap?.sessionsWatched == true) "watched" else "not watched"}\n")
                     append("guard fixes: ${snap?.guardFixes ?: 0}\n")
@@ -849,17 +947,6 @@ class MainActivity : Activity() {
         if (index == wanted) return
         column.removeView(setupCard)
         column.addView(setupCard, if (atTop) FIRST_CARD_INDEX else column.indexOfChild(diagnosticsCard))
-    }
-
-    /** Whether the App volume notification can show. */
-    private fun notificationState(): Notifications {
-        val nm = getSystemService(NotificationManager::class.java)
-        return when {
-            !nm.areNotificationsEnabled() -> Notifications.BLOCKED
-            nm.getNotificationChannel(MixerNotification.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE ->
-                Notifications.CHANNEL_OFF
-            else -> Notifications.SHOWN
-        }
     }
 
     // ------------------------------------------------------------------------------ actions
@@ -964,17 +1051,24 @@ class MainActivity : Activity() {
         Toast.makeText(this, if (gone == 1) "Deleted 1 report." else "Deleted $gone reports.", Toast.LENGTH_SHORT).show()
     }
 
-    /** The app's notification settings, or the App volume channel's when only that is off. */
-    private fun openNotificationSettings() {
-        val intent = if (notificationState() == Notifications.CHANNEL_OFF) {
-            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, MixerNotification.CHANNEL)
-        } else {
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-        }
-        intent.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-        runCatching { startActivity(intent) }.onFailure {
-            runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
-        }
+    /** App info, where its battery use is set (see the Setup card's start problems). */
+    private fun openAppInfo() {
+        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+    }
+
+    /** "Reset all to 100%" undoes every level at once, boosts and mutes included, so it asks first. */
+    private fun confirmReset() {
+        show(
+            AlertDialog.Builder(this)
+                .setTitle("Reset every app to 100%?")
+                .setMessage("Apps turned down, muted or boosted here go back to their normal level.")
+                .setPositiveButton("Reset") { _, _ ->
+                    config.resetVolumes()
+                    AudioControlService.volumesChanged(this)
+                    render()
+                }
+                .setNegativeButton("Cancel", null)
+        )
     }
 
     private fun chooseStep() {
@@ -1067,14 +1161,15 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------------------ helpers
 
-    /** Android 13+: turns notifications back on after "Don't allow", or after they were switched off. */
-    private fun grantNotifications() = "adb shell pm grant $packageName android.permission.POST_NOTIFICATIONS"
-
     private fun storedMultiFocus(): Int = runCatching {
         Settings.System.getInt(contentResolver, AudioControlService.MULTI_FOCUS_SETTING, 0)
     }.getOrDefault(-1)
 
     private fun packageInstalled(pkg: String) = runCatching { packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+
+    /** This build's version, e.g. "0.6.0-rc9", or null. */
+    @Suppress("DEPRECATION") // the flags overload is Android 13+ only, and asks for nothing more
+    private fun versionName(): String? = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
 
     private fun names(pkgs: Collection<String>) = pkgs.map(::label).sorted().joinToString(", ")
 
@@ -1357,8 +1452,6 @@ class MainActivity : Activity() {
         private const val READINGS_MS = 10_000L
         private const val LOG_LINES = 80
 
-        /** Multi-volume counts as in use if it set a level this recently. */
-        private const val MULTI_VOLUME_RECENT_MS = 30 * 60_000L
         /** After the title and the one-line intro. */
         private const val FIRST_CARD_INDEX = 2
 

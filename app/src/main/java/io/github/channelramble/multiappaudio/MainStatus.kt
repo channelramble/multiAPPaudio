@@ -25,17 +25,76 @@ object MainStatus {
     }
 
     /**
-     * Setup's status line: [commands] ADB commands still to run, and whether the App volume
-     * notification is hidden. It carries the volume controls and the "media volume is 0" warning,
-     * so with it off they're nowhere to be seen, though the helper runs on.
+     * Setup's status line: [commands] ADB commands still to run, whether the App volume
+     * notification is hidden, and [start], a reason the helper may not start by itself (see
+     * [startProblem]). The notification carries the volume controls and the "media volume is 0"
+     * warning, so with it off they're nowhere to be seen, though the helper runs on.
      */
-    fun setup(commands: Int, notifications: Notifications): Status = when {
+    fun setup(commands: Int, notifications: Notifications, start: Status? = null): Status = when {
         commands == 1 -> Status(Level.WARN, "One command left to run")
         commands > 1 -> Status(Level.WARN, "${NUMBERS.getOrElse(commands) { "$commands" }} commands to run")
         notifications == Notifications.BLOCKED -> Status(Level.WARN, "Notifications are off")
         notifications == Notifications.CHANNEL_OFF -> Status(Level.WARN, "The App volume notification is off")
+        start != null -> start
         else -> Status(Level.OK, "All set")
     }
+
+    /**
+     * Whether the notification is hidden in a way worth a warning, from what Android says ([now]).
+     * Only while the helper has a reason to run ([helperRuns], Config.needsService), and the App
+     * volume channel only while "Keep the App volume notification" is on ([volumeNotification]):
+     * off, the helper's plain notification goes on its own channel instead.
+     */
+    fun notifications(now: Notifications, helperRuns: Boolean, volumeNotification: Boolean): Notifications = when {
+        !helperRuns -> Notifications.SHOWN
+        now == Notifications.CHANNEL_OFF && !volumeNotification -> Notifications.SHOWN
+        else -> now
+    }
+
+    /** A reason the helper may not start by itself after a restart or an update: a short [status], and [why] at length. */
+    data class StartProblem(val status: Status, val why: String)
+
+    /**
+     * Why the helper may not start by itself after a restart or an update, worst first, or null
+     * when nothing says so. [restricted]: the app's battery use is Restricted (Android's background
+     * restriction), which can stop a start from the background without any error. [startFailure]:
+     * Config.startFailure, the last background start that failed. [missedBoot]: see [missedBoot].
+     * Opening the app starts the helper, which would hide all of these.
+     */
+    fun startProblem(restricted: Boolean, startFailure: String?, missedBoot: Boolean): StartProblem? = when {
+        restricted -> StartProblem(
+            Status(Level.WARN, "Battery use is Restricted"),
+            "This app's battery use is set to Restricted, so Android can keep the helper from starting by itself " +
+                "after a restart or an update. App levels and the Android Auto and call helpers then only work once " +
+                "you open the app.",
+        )
+        // These two are only known to be over once a restart or an update has started it again.
+        startFailure != null -> StartProblem(
+            Status(Level.WARN, "The helper couldn't start by itself"),
+            "${startFailure.trimEnd('.')}. That's usually battery settings keeping it from starting in the " +
+                "background, so app levels and the Android Auto and call helpers only came back once you opened " +
+                "the app. This note goes once the helper starts by itself again.",
+        )
+        missedBoot -> StartProblem(
+            Status(Level.WARN, "The helper didn't get the restart broadcast"),
+            "After the last restart Android didn't tell the helper the phone had started, as battery restrictions, " +
+                "app sleeping and Force stop do. App levels and the Android Auto and call helpers may only have come " +
+                "back once you opened the app. This note goes after a restart that reaches the helper.",
+        )
+        else -> null
+    }
+
+    /**
+     * Whether the last restart's broadcast never reached the app: [lastBootSeen] (Config) is
+     * behind [bootCount] (Settings.Global.BOOT_COUNT); -1 for either is unknown (a fresh install,
+     * say). The broadcast comes a while after the phone starts, and later still when it's
+     * unlocked late, so not within [BOOT_GRACE_MS] of [uptimeMs].
+     */
+    fun missedBoot(lastBootSeen: Int, bootCount: Int, uptimeMs: Long): Boolean =
+        lastBootSeen >= 0 && bootCount > lastBootSeen && uptimeMs >= BOOT_GRACE_MS
+
+    /** See [missedBoot]. */
+    const val BOOT_GRACE_MS = 3 * 60_000L
 
     /**
      * The App volume card's status line. [canRead]: the helper's last look at the players worked
@@ -52,6 +111,46 @@ object MainStatus {
             levels.isEmpty() -> Status(Level.OFF, "All apps at 100%")
             else -> Status(Level.OK, levels.joinToString(" · "))
         }
+
+    /** An app Motorola's Multi-volume turned down: its [name], its [level] there (0..1), and how long ago, if known. */
+    data class TurnedDown(val name: String, val level: Float, val ageMs: Long?)
+
+    /**
+     * The App volume card's Multi-volume line (see MultiVolume.Seen): the apps it has
+     * [turnedDown] lately, whether it [setsLevels] lately without turning any down, and the apps
+     * it turned down [earlier] and hasn't set since. Such an old level stays in the audio server's
+     * log until the phone restarts, even once Multi-volume is off, so it only gets a quiet line.
+     */
+    fun multiVolume(turnedDown: List<TurnedDown>, setsLevels: Boolean, earlier: List<TurnedDown>): Status = when {
+        turnedDown.isNotEmpty() -> Status(
+            Level.WARN,
+            "Motorola's Multi-volume has turned down " + turnedDown.joinToString(", ") {
+                "${it.name} (${Math.round(it.level * 100)}%" + (it.ageMs?.let { age -> ", ${ago(age)}" } ?: "") + ")"
+            },
+        )
+        setsLevels -> Status(Level.WARN, "Motorola's Multi-volume is setting app volumes too")
+        earlier.isNotEmpty() -> {
+            val newest = earlier.mapNotNull { it.ageMs }.minOrNull()
+            Status(
+                Level.OFF,
+                "Last seen turning down ${join(earlier.map { it.name })}" + (newest?.let { " ${ago(it)}" } ?: "") +
+                    ". If you've turned Multi-volume off, restart the phone to clear this.",
+            )
+        }
+        else -> Status(Level.OFF, "Keep Motorola's Multi-volume off")
+    }
+
+    /** How long ago [ms] was, roughly: "just now", "5 min ago", "3 h ago", "2 days ago". */
+    fun ago(ms: Long): String = when {
+        ms < 60_000L -> "just now"
+        ms < 3_600_000L -> "${ms / 60_000L} min ago"
+        ms < 48 * 3_600_000L -> "${ms / 3_600_000L} h ago"
+        else -> "${ms / 86_400_000L} days ago"
+    }
+
+    /** "A", "A and B", "A, B and C". */
+    fun join(names: List<String>): String =
+        if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
 
     /**
      * Whether Android Auto decides audio focus itself right now (an external focus policy), as
@@ -124,15 +223,17 @@ object MainStatus {
 
     /**
      * The Android Auto card's first line, from [car] as the helper reports it (null while the
-     * helper isn't running). The helper watches the car for either car helper, [proxyOn] or
-     * [guardOn] (the guard only with media control, [hasAccess]), and for automatic reports; when
-     * it doesn't, this says what's missing.
+     * helper isn't running). The helper watches the car for the car helpers, [proxyOn], [guardOn]
+     * and [pauseOnExitOn] (the last two only with media control, [hasAccess]), and for automatic
+     * reports; when it doesn't, this says what's missing.
      */
-    fun car(car: String?, proxyOn: Boolean, guardOn: Boolean, hasAccess: Boolean): Status = when {
+    fun car(car: String?, proxyOn: Boolean, guardOn: Boolean, pauseOnExitOn: Boolean, hasAccess: Boolean): Status = when {
         car == null -> Status(Level.OFF, "Helper not running")
         car == NOT_WATCHED -> when {
-            !proxyOn && !guardOn -> Status(Level.OFF, "Connection not watched: both car helpers below are off")
-            !proxyOn && !hasAccess -> Status(Level.WARN, "Connection not watched: undoing source switches needs media control")
+            !proxyOn && !guardOn && !pauseOnExitOn -> Status(Level.OFF, "Connection not watched: the car helpers below are off")
+            !proxyOn && !hasAccess -> Status(
+                Level.WARN, "Connection not watched: undoing source switches and pausing apps need media control",
+            )
             else -> Status(Level.OFF, "Connection not watched")
         }
         else -> Status(if (connected(car)) Level.OK else Level.OFF, car.replaceFirstChar { it.uppercase() })
@@ -142,10 +243,14 @@ object MainStatus {
      * The Android Auto card's second line while the car is connected: what the car helper is
      * doing, from [proxy] (FocusProxy.describe(), passed on in the helper's snapshot). [canSee]:
      * the helper can tell what plays, from the audio scans (app detection) or the media sessions
-     * (media control). Null when there's nothing worth a line.
+     * (media control). [refused]: why Android refused the helper's last request for focus, and
+     * what helps (Snapshot.proxyRefused), null if it wasn't; FocusProxy then reads as if the car
+     * had taken its audio back, which this line must not say. Null when there's nothing worth a
+     * line.
      */
-    fun carHelper(proxy: String, proxyOn: Boolean, canSee: Boolean): Status? = when {
+    fun carHelper(proxy: String, proxyOn: Boolean, canSee: Boolean, refused: String? = null): Status? = when {
         !proxyOn -> Status(Level.OFF, "Car helper is off")
+        refused != null -> Status(Level.WARN, "Car helper: $refused")
         !canSee -> Status(Level.WARN, "Car helper can't see what's playing: needs app detection or media control")
         // Just switched on: the helper catches up on its next look.
         proxy == "off" -> null

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- One app in the expanded notification: icon, name and level bar, percent, - and + buttons.
-     RemoteViews can't host a SeekBar, hence the buttons; the slider lives in MixerActivity. -->
+     RemoteViews can't host a SeekBar, hence the buttons; the slider lives in MixerActivity.
+     TalkBack reads the percent: the bar alone would read as a share of 0-200 with boost on.
+     The buttons are drawn 40dp (mixer_button_bg) inside Android's 48dp minimum touch area. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="52dp"
@@ -38,6 +40,7 @@
             android:layout_marginTop="6dp"
             android:indeterminate="false"
             android:max="200"
+            android:importantForAccessibility="no"
             android:maxHeight="8dp"
             android:minHeight="8dp"
             android:progressDrawable="@drawable/mixer_progress" />
@@ -56,18 +59,18 @@
 
     <ImageButton
         android:id="@+id/down"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:layout_marginStart="10dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="6dp"
         android:background="@drawable/mixer_button_bg"
         android:scaleType="center"
         android:src="@drawable/ic_remove" />
 
     <ImageButton
         android:id="@+id/up"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:layout_marginStart="6dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="0dp"
         android:background="@drawable/mixer_button_bg"
         android:scaleType="center"
         android:src="@drawable/ic_add" />

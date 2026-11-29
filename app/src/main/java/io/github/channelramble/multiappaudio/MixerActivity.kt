@@ -9,6 +9,9 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -59,13 +62,20 @@ class MixerActivity : Activity() {
         val item: LinearLayout,
         val itemBackground: GradientDrawable,
         val state: TextView,
+        /** The level controls' line: mute, -, slider, + and the percentage. */
+        val controls: LinearLayout,
         val slider: ExpressiveSlider,
         val percent: TextView,
         val mute: ImageButton,
         val muteBackground: GradientDrawable,
+        val down: ImageButton,
+        val up: ImageButton,
     ) {
         /** The level the label and mute button show (-1 before the first). */
         var shownLevel = -1
+
+        /** Whether the level controls take input; not while Android mutes the app. */
+        var enabled = true
     }
 
     private val config by lazy { Config.of(this) }
@@ -88,6 +98,16 @@ class MixerActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var rowList: LinearLayout
     private lateinit var emptyText: TextView
+    private lateinit var notificationButton: View
+
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val media by lazy { AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build() }
+
+    /**
+     * The line saying the App volume notification's controls don't show, or null. Read as the
+     * panel opens: changing that in Settings means leaving the panel, which closes it.
+     */
+    private var notificationsHint: String? = null
 
     private val poll = object : Runnable {
         override fun run() {
@@ -138,6 +158,8 @@ class MixerActivity : Activity() {
         AudioControlService.panelOpen = true
         AudioControlService.refresh(this)
         AudioControlService.instance?.requestRescan()
+        notificationsHint = MixerStatus.notifications(NotificationSettings.state(this), config.volumeNotification)
+        notificationButton.visibility = if (notificationsHint == null) View.GONE else View.VISIBLE
         main.post(poll)
     }
 
@@ -249,10 +271,16 @@ class MixerActivity : Activity() {
             setPadding(dp(4), dp(8), dp(4), dp(12))
             visibility = View.GONE
         }
+        // Only while the notification's own controls are hidden (see notificationsHint).
+        notificationButton = textButton("Notification settings") {
+            NotificationSettings.open(this, newTask = true)
+            finish()
+        }.apply { visibility = View.GONE }
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, 0)
+            addView(notificationButton)
             addView(View(this@MixerActivity), LinearLayout.LayoutParams(0, 0, 1f))
             addView(textButton("Settings") { openSettings() })
         }
@@ -325,7 +353,8 @@ class MixerActivity : Activity() {
         }
         // The speaker lines up under the app icon (both centred 32dp in).
         bottom.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
-        bottom.addView(stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false))
+        val down = stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false)
+        bottom.addView(down)
         val slider = ExpressiveSlider(this, palette).apply {
             max = config.maxPercent
             detent = if (max > 100) 100 else null
@@ -336,7 +365,8 @@ class MixerActivity : Activity() {
             setPadding(dp(2), 0, dp(2), 0)
         }
         bottom.addView(slider, LinearLayout.LayoutParams(0, dp(TOUCH_DP), 1f))
-        bottom.addView(stepButton(R.drawable.ic_add, "$name louder", pkg, up = true))
+        val up = stepButton(R.drawable.ic_add, "$name louder", pkg, up = true)
+        bottom.addView(up)
         val percent = TextView(this).apply {
             style(Expressive.Type.LABEL, palette.onSurface)
             gravity = Gravity.CENTER
@@ -349,7 +379,9 @@ class MixerActivity : Activity() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     info.className = Button::class.java.name
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "reset $name to 100%"))
+                    if (host.isEnabled) {
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "reset $name to 100%"))
+                    }
                 }
             }
         }
@@ -357,9 +389,10 @@ class MixerActivity : Activity() {
         bottom.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(8) })
         item.addView(bottom)
 
-        val row = Row(name, item, itemBackground, state, slider, percent, mute, muteBackground)
+        val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, down, up)
         showState(row, app)
         showLevel(row, config.level(pkg))
+        showEnabled(row, !app.muted)
         slider.listener = object : ExpressiveSlider.Listener {
             override fun onValueChanged(value: Int, fromUser: Boolean) {
                 if (fromUser && config.setLevel(pkg, value)) levelChanged(pkg)
@@ -407,17 +440,21 @@ class MixerActivity : Activity() {
     private fun render() {
         val service = AudioControlService.instance
         val apps = service?.mixerApps
-        statusText.text = when {
-            !AudioDump.hasPermission(this) ->
-                "Grant DUMP once over ADB so playing apps show up here:\n${Adb.grantDump(this)}"
-            service == null -> "Starting…"
-            !service.canReadPlayers ->
-                "Can't see which apps are playing, so changes won't apply yet (${AudioDump.lastFailure ?: "unknown reason"})."
-            service.silentOutput -> MixerNotification.SILENT_OUTPUT
-            // Why an app can't be adjusted isn't passed along yet, so the advice covers each cause.
-            else -> Blocked.advice(apps.orEmpty().filter { it.blocked }.map { labels.label(it.pkg) to null })
-                ?: "Changes apply as you drag. Tap a percentage to reset it."
-        }
+        val listed = apps.orEmpty()
+        val muted = listed.filter { it.muted }
+        val known = config.knownMuted
+        val status = MixerStatus.text(
+            grantDump = if (AudioDump.hasPermission(this)) null else Adb.grantDump(this),
+            running = service != null,
+            // Why the helper's own scans can't read them: only those set lastFailure.
+            unreadable = if (service?.canReadPlayers == false) AudioDump.lastFailure ?: "unknown reason" else null,
+            output = output(listed),
+            silentOutput = service?.silentOutput == true,
+            blocked = Blocked.advice(listed.filter { it.blocked }.map { labels.label(it.pkg) to it.blockReason }),
+            muted = MixerStatus.muted(muted.map { labels.label(it.pkg) }, chosen = muted.all { it.pkg in known }),
+            notifications = notificationsHint,
+        )
+        if (statusText.text.toString() != status) statusText.text = status
         if (apps == null) return
         val keys = apps.map { it.pkg }
         if (keys != shown && dragging == 0) {
@@ -431,11 +468,30 @@ class MixerActivity : Activity() {
             for (app in apps) {
                 val row = rows[app.pkg] ?: continue
                 showState(row, app)
-                // Levels can change outside the panel too (the notification's - / +).
-                if (dragging == 0) showLevel(row, config.level(app.pkg))
+                if (dragging == 0) {
+                    // Levels can change outside the panel too (the notification's - / +).
+                    showLevel(row, config.level(app.pkg))
+                    // Not while a control is held: one turned off under the finger never hears
+                    // it let go, and would keep the rows from updating.
+                    showEnabled(row, !app.muted)
+                }
             }
         }
         emptyText.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Where media plays now ("Playing on Galaxy Buds"), so earbuds taking over in the car show.
+     * Android only tells apps from Android 13, and it's only worth saying while an app plays.
+     */
+    private fun output(apps: List<ActiveApps.App>): String? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        if (apps.none { it.state == ActiveApps.State.PLAYING }) return null
+        val outputs = runCatching { audio.getAudioDevicesForAttributes(media) }.getOrNull()
+            ?.map { MixerStatus.Output(it.type, it.productName.toString()) } ?: return null
+        val captured = outputs.any { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
+        val inCar = captured && MainStatus.connected(AudioControlService.instance?.snapshot()?.car)
+        return MixerStatus.output(outputs, Build.MODEL, androidAuto = inCar)
     }
 
     /** After a control saved a new level for [pkg]: apply it, and show what's in effect now. */
@@ -461,8 +517,18 @@ class MixerActivity : Activity() {
         row.mute.contentDescription = if (muted) "Unmute ${row.name}" else "Mute ${row.name}"
     }
 
+    /** Android mutes the app, so its level can't be heard: its controls are greyed out and off. */
+    private fun showEnabled(row: Row, enabled: Boolean) {
+        if (row.enabled == enabled) return
+        row.enabled = enabled
+        for (control in listOf(row.mute, row.down, row.slider, row.up, row.percent)) control.isEnabled = enabled
+        row.controls.alpha = if (enabled) 1f else DISABLED_ALPHA
+    }
+
     private fun showState(row: Row, app: ActiveApps.App) {
         val (label, fg, bg) = when {
+            // Not just "Muted": the percentage says that at 0%, which is the app's own level.
+            app.muted -> Triple("Muted by Android", palette.onTertiaryContainer, palette.tertiaryContainer)
             app.blocked -> Triple("Can't adjust", palette.onErrorContainer, palette.errorContainer)
             app.state == ActiveApps.State.PLAYING -> Triple("Playing", palette.onPrimaryContainer, palette.primaryContainer)
             app.state == ActiveApps.State.PAUSED -> Triple("Paused", palette.onSurfaceVariant, Color.TRANSPARENT)
@@ -683,6 +749,9 @@ class MixerActivity : Activity() {
         /** Android's minimum touch target, and how big the round buttons are drawn inside it. */
         private const val TOUCH_DP = 48
         private const val VISUAL_DP = 40
+
+        /** Material's opacity for disabled content. */
+        private const val DISABLED_ALPHA = 0.38f
         private val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
     }
 }
