@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,7 +25,9 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -33,8 +37,8 @@ import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import io.github.channelramble.multiappaudio.core.ActiveApps
 import io.github.channelramble.multiappaudio.core.AppLabels
-import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.Blocked
 import io.github.channelramble.multiappaudio.ui.Expressive
 import io.github.channelramble.multiappaudio.ui.Expressive.style
 import io.github.channelramble.multiappaudio.ui.ExpressiveSlider
@@ -59,14 +63,16 @@ class MixerActivity : Activity() {
         val percent: TextView,
         val mute: ImageButton,
         val muteBackground: GradientDrawable,
-    )
+    ) {
+        /** The level the label and mute button show (-1 before the first). */
+        var shownLevel = -1
+    }
 
     private val config by lazy { Config.of(this) }
     private val labels by lazy { AppLabels(packageManager) }
     private val palette by lazy { Palette(this) }
     private val main = Handler(Looper.getMainLooper())
     private val rows = HashMap<String, Row>()
-    private val levelBeforeMute = HashMap<String, Int>()
     private var shown: List<String>? = null
     private var dragging = 0
     private var closing = false
@@ -272,15 +278,18 @@ class MixerActivity : Activity() {
         val pkg = app.pkg
         val name = labels.label(pkg)
         val itemBackground = Expressive.shape(palette.surfaceContainerHighest, dp(ITEM_RADIUS_DP).toFloat())
+        // The buttons' 48dp touch areas reach into the item's side padding, so the padding is
+        // narrow and the top line adds its own.
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = itemBackground
-            setPadding(dp(16), dp(12), dp(10), dp(6))
+            setPaddingRelative(dp(8), dp(12), dp(6), dp(6))
         }
 
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(8), 0, dp(4), 0)
         }
         top.addView(ImageView(this).apply {
             setImageDrawable(runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull())
@@ -306,43 +315,54 @@ class MixerActivity : Activity() {
         }
         val muteBackground = Expressive.shape(Color.TRANSPARENT, dp(20).toFloat())
         val mute = ImageButton(this).apply {
-            background = Expressive.ripple(muteBackground, Palette.alpha(palette.onSurface, 0.12f),
-                Expressive.shape(Color.WHITE, dp(20).toFloat()))
+            background = touchArea(Expressive.ripple(muteBackground, Palette.alpha(palette.onSurface, 0.12f),
+                Expressive.shape(Color.WHITE, dp(20).toFloat())))
             scaleType = ImageView.ScaleType.CENTER
-            setOnClickListener { toggleMute(pkg) }
+            setOnClickListener {
+                config.toggleMute(pkg)
+                levelChanged(pkg)
+            }
         }
-        // Pulled left so the speaker lines up under the app icon.
-        bottom.addView(mute, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = -dp(4) })
+        // The speaker lines up under the app icon (both centred 32dp in).
+        bottom.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
         bottom.addView(stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false))
         val slider = ExpressiveSlider(this, palette).apply {
             max = config.maxPercent
             detent = if (max > 100) 100 else null
             step = config.volumeStep
             contentDescription = "$name volume"
-            setPadding(dp(4), 0, dp(4), 0)
+            // TalkBack reads what the label shows: "Muted" at 0, and 100% as 100% with boost on.
+            describe = { MixerNotification.percentText(it) }
+            setPadding(dp(2), 0, dp(2), 0)
         }
-        bottom.addView(slider, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bottom.addView(slider, LinearLayout.LayoutParams(0, dp(TOUCH_DP), 1f))
         bottom.addView(stepButton(R.drawable.ic_add, "$name louder", pkg, up = true))
         val percent = TextView(this).apply {
             style(Expressive.Type.LABEL, palette.onSurface)
             gravity = Gravity.CENTER
             fontFeatureSettings = "tnum"
-            background = Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.12f),
-                Expressive.shape(Color.WHITE, dp(18).toFloat()))
-            contentDescription = "Reset $name to 100%"
-            setOnClickListener { setLevel(pkg, 100) }
+            background = touchArea(Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.12f),
+                Expressive.shape(Color.WHITE, dp(18).toFloat())), horizontal = false)
+            setOnClickListener { if (config.setLevel(pkg, 100)) levelChanged(pkg) }
+            // TalkBack reads the level shown, as a button that resets it.
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "reset $name to 100%"))
+                }
+            }
         }
-        bottom.addView(percent, LinearLayout.LayoutParams(dp(56), dp(40)))
+        // Spaced from + so that a tap just past it doesn't reset the level.
+        bottom.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(8) })
         item.addView(bottom)
 
         val row = Row(name, item, itemBackground, state, slider, percent, mute, muteBackground)
         showState(row, app)
-        val start = level(pkg)
-        slider.setValue(start)
-        showLevel(row, start)
+        showLevel(row, config.level(pkg))
         slider.listener = object : ExpressiveSlider.Listener {
             override fun onValueChanged(value: Int, fromUser: Boolean) {
-                if (fromUser) setLevel(pkg, value, fromSlider = true)
+                if (fromUser && config.setLevel(pkg, value)) levelChanged(pkg)
             }
 
             override fun onStartTracking() {
@@ -386,6 +406,7 @@ class MixerActivity : Activity() {
 
     private fun render() {
         val service = AudioControlService.instance
+        val apps = service?.mixerApps
         statusText.text = when {
             !AudioDump.hasPermission(this) ->
                 "Grant DUMP once over ADB so playing apps show up here:\n${Adb.grantDump(this)}"
@@ -393,13 +414,11 @@ class MixerActivity : Activity() {
             !service.canReadPlayers ->
                 "Can't see which apps are playing, so changes won't apply yet (${AudioDump.lastFailure ?: "unknown reason"})."
             service.silentOutput -> MixerNotification.SILENT_OUTPUT
-            else -> "Changes apply as you drag. Tap a percentage to reset it."
+            // Why an app can't be adjusted isn't passed along yet, so the advice covers each cause.
+            else -> Blocked.advice(apps.orEmpty().filter { it.blocked }.map { labels.label(it.pkg) to null })
+                ?: "Changes apply as you drag. Tap a percentage to reset it."
         }
-        val apps = service?.mixerApps ?: return
-        if (apps.any { it.blocked }) {
-            statusText.text = "An app's audio is refusing the volume control. Closing and reopening " +
-                "that app usually fixes it."
-        }
+        if (apps == null) return
         val keys = apps.map { it.pkg }
         if (keys != shown && dragging == 0) {
             shown = keys
@@ -409,46 +428,37 @@ class MixerActivity : Activity() {
             shapeRows()
             applySurfaces()
         } else {
-            apps.forEach { app -> rows[app.pkg]?.let { showState(it, app) } }
+            for (app in apps) {
+                val row = rows[app.pkg] ?: continue
+                showState(row, app)
+                // Levels can change outside the panel too (the notification's - / +).
+                if (dragging == 0) showLevel(row, config.level(app.pkg))
+            }
         }
         emptyText.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    private fun level(pkg: String) = AppVolumes.dbToPercent(config.volumes[pkg] ?: 0f)
-
-    private fun setLevel(pkg: String, percent: Int, fromSlider: Boolean = false) {
-        config.setVolume(pkg, AppVolumes.percentToDb(percent))
+    /** After a control saved a new level for [pkg]: apply it, and show what's in effect now. */
+    private fun levelChanged(pkg: String) {
         AudioControlService.volumesChanged(this)
-        val row = rows[pkg] ?: return
-        if (!fromSlider) row.slider.setValue(percent)
-        showLevel(row, percent)
+        rows[pkg]?.let { showLevel(it, config.level(pkg)) }
     }
 
     /** The - / + beside each slider: one step (Settings, 1% by default), like the notification's. */
     private fun nudge(pkg: String, up: Boolean) {
-        val current = level(pkg)
-        val next = AppVolumes.stepPercent(current, up, config.maxPercent, config.volumeStep)
-        if (next != current) setLevel(pkg, next)
-    }
-
-    private fun toggleMute(pkg: String) {
-        val current = level(pkg)
-        if (current > 0) {
-            levelBeforeMute[pkg] = current
-            setLevel(pkg, 0)
-        } else {
-            setLevel(pkg, levelBeforeMute.remove(pkg) ?: 100)
-        }
+        if (config.stepLevel(pkg, up)) levelChanged(pkg)
     }
 
     private fun showLevel(row: Row, percent: Int) {
+        row.slider.setValue(percent)
+        if (percent == row.shownLevel) return
+        row.shownLevel = percent
         row.percent.text = MixerNotification.percentText(percent)
         val muted = percent == 0
         row.mute.setImageResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
         row.mute.imageTintList = ColorStateList.valueOf(if (muted) palette.onPrimaryContainer else palette.onSurfaceVariant)
         row.muteBackground.setColor(if (muted) palette.primaryContainer else Color.TRANSPARENT)
         row.mute.contentDescription = if (muted) "Unmute ${row.name}" else "Mute ${row.name}"
-        row.mute.isSelected = muted
     }
 
     private fun showState(row: Row, app: ActiveApps.App) {
@@ -578,7 +588,7 @@ class MixerActivity : Activity() {
         imageTintList = ColorStateList.valueOf(palette.onSecondaryContainer)
         val shape = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
         val morph = Expressive.PressMorph(shape, dp(20).toFloat(), dp(10).toFloat())
-        background = Expressive.ripple(shape, Palette.alpha(palette.onSecondaryContainer, 0.12f))
+        background = touchArea(Expressive.ripple(shape, Palette.alpha(palette.onSecondaryContainer, 0.12f)))
         scaleType = ImageView.ScaleType.CENTER
         contentDescription = description
         var held = false
@@ -588,9 +598,8 @@ class MixerActivity : Activity() {
                     held = true
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
-                val current = level(pkg)
-                val next = (current + if (up) HOLD_PERCENT else -HOLD_PERCENT).coerceIn(0, config.maxPercent)
-                if (next != current) setLevel(pkg, next)
+                // Nothing is saved at either end, so holding + at 100% keeps a saved boost.
+                if (config.setLevel(pkg, config.level(pkg) + if (up) HOLD_PERCENT else -HOLD_PERCENT)) levelChanged(pkg)
                 main.postDelayed(this, HOLD_REPEAT_MS)
             }
         }
@@ -611,22 +620,29 @@ class MixerActivity : Activity() {
             false // the button still draws its ripple and gets the tap
         }
         setOnClickListener { if (!held) nudge(pkg, up) }
-        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-            marginStart = dp(2)
-            marginEnd = dp(2)
-        }
+        layoutParams = LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP))
     }
 
     private fun textButton(label: String, onClick: () -> Unit) = TextView(this).apply {
         text = label
         style(Expressive.Type.LABEL, palette.primary)
         gravity = Gravity.CENTER
-        setPadding(dp(16), 0, dp(16), 0)
-        minHeight = dp(40)
-        background = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat()))
+        minHeight = dp(TOUCH_DP)
+        background = touchArea(Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f),
+            Expressive.shape(Color.WHITE, dp(20).toFloat())), horizontal = false)
+        setPadding(dp(16), 0, dp(16), 0) // after the background, which brings padding of its own
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
+    }
+
+    /**
+     * [drawable] drawn 40dp tall (and wide, if [horizontal]) inside a 48dp touch area: buttons
+     * keep their look while meeting Android's minimum touch target.
+     */
+    private fun touchArea(drawable: Drawable, horizontal: Boolean = true): Drawable {
+        val inset = dp((TOUCH_DP - VISUAL_DP) / 2)
+        return InsetDrawable(drawable, if (horizontal) inset else 0, inset, if (horizontal) inset else 0, inset)
     }
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
@@ -663,6 +679,10 @@ class MixerActivity : Activity() {
         private const val LIST_MAX_SCREEN_FRACTION = 0.6f
         private const val DISMISS_FRACTION = 0.25f
         private const val FLING_DP_PER_S = 900
+
+        /** Android's minimum touch target, and how big the round buttons are drawn inside it. */
+        private const val TOUCH_DP = 48
+        private const val VISUAL_DP = 40
         private val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
     }
 }

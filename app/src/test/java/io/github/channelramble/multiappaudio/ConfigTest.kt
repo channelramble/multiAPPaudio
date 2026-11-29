@@ -1,0 +1,135 @@
+package io.github.channelramble.multiappaudio
+
+import io.github.channelramble.multiappaudio.core.AppVolumes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConfigTest {
+
+    private val prefs = FakePrefs()
+    private val config = Config(prefs)
+
+    /** What a fresh Config reads back, as after the panel closed or the receiver ran in another call. */
+    private fun reopened() = Config(prefs)
+
+    private fun boosted(percent: Int) {
+        config.allowBoost = true
+        config.setLevel(YOUTUBE, percent)
+        config.allowBoost = false
+    }
+
+    @Test
+    fun plusAt100WithBoostOffKeepsASavedBoost() {
+        boosted(150)
+        assertEquals(100, config.level(YOUTUBE))
+        assertEquals(0f, config.volumes[YOUTUBE]) // what the helper applies meanwhile
+        for (step in Config.VOLUME_STEPS) {
+            config.volumeStep = step
+            assertFalse(config.stepLevel(YOUTUBE, up = true))
+        }
+        assertFalse(config.setLevel(YOUTUBE, 100)) // the panel's tap on the percentage
+        assertFalse(config.setLevel(YOUTUBE, 101)) // + held
+        config.allowBoost = true
+        assertEquals(150, reopened().level(YOUTUBE))
+    }
+
+    @Test
+    fun minusAtZeroSavesNothing() {
+        config.setLevel(YOUTUBE, 1)
+        assertTrue(config.stepLevel(YOUTUBE, up = false))
+        assertEquals(0, config.level(YOUTUBE))
+        assertFalse(config.stepLevel(YOUTUBE, up = false))
+        assertEquals(AppVolumes.MIN_DB, config.volumes[YOUTUBE])
+    }
+
+    @Test
+    fun stepsGoFromTheLevelShown() {
+        boosted(150)
+        config.volumeStep = 10
+        assertTrue(config.stepLevel(YOUTUBE, up = false))
+        assertEquals(90, config.level(YOUTUBE))
+        config.allowBoost = true
+        assertEquals(90, config.level(YOUTUBE)) // a boost turned down on purpose stays down
+    }
+
+    @Test
+    fun withBoostOnStepsGoAbove100() {
+        config.allowBoost = true
+        config.volumeStep = 25
+        assertTrue(config.stepLevel(YOUTUBE, up = true))
+        assertEquals(125, config.level(YOUTUBE))
+        config.setLevel(YOUTUBE, 200)
+        assertFalse(config.stepLevel(YOUTUBE, up = true))
+        assertEquals(200, config.level(YOUTUBE))
+    }
+
+    @Test
+    fun unmuteGoesBackToTheLevelBeforeEvenAfterThePanelClosed() {
+        config.setLevel(YOUTUBE, 30)
+        config.toggleMute(YOUTUBE)
+        assertEquals(0, config.level(YOUTUBE))
+        reopened().toggleMute(YOUTUBE)
+        assertEquals(30, reopened().level(YOUTUBE))
+    }
+
+    @Test
+    fun muteAndUnmuteKeepASavedBoost() {
+        boosted(150)
+        config.toggleMute(YOUTUBE)
+        assertEquals(0, config.level(YOUTUBE))
+        config.toggleMute(YOUTUBE)
+        assertEquals(100, config.level(YOUTUBE))
+        config.allowBoost = true
+        assertEquals(150, config.level(YOUTUBE))
+    }
+
+    @Test
+    fun anotherChangeForgetsTheLevelBeforeMute() {
+        config.setLevel(YOUTUBE, 30)
+        config.toggleMute(YOUTUBE)
+        config.stepLevel(YOUTUBE, up = true) // the notification's +, from 0%
+        config.stepLevel(YOUTUBE, up = false) // and back to 0%
+        config.toggleMute(YOUTUBE)
+        assertEquals(100, config.level(YOUTUBE))
+    }
+
+    @Test
+    fun unmuteAfterResetAllDoesNotBringBackAnOldLevel() {
+        config.setLevel(YOUTUBE, 30)
+        config.toggleMute(YOUTUBE)
+        config.resetVolumes()
+        assertEquals(100, config.level(YOUTUBE))
+        config.toggleMute(YOUTUBE)
+        config.toggleMute(YOUTUBE)
+        assertEquals(100, config.level(YOUTUBE))
+    }
+
+    @Test
+    fun eachAppKeepsItsOwnLevelBeforeMute() {
+        config.setLevel(YOUTUBE, 30)
+        config.setLevel(SPOTIFY, 70)
+        config.toggleMute(YOUTUBE)
+        config.toggleMute(SPOTIFY)
+        config.toggleMute(YOUTUBE)
+        assertEquals(30, config.level(YOUTUBE))
+        assertEquals(0, config.level(SPOTIFY))
+        config.toggleMute(SPOTIFY)
+        assertEquals(70, config.level(SPOTIFY))
+    }
+
+    @Test
+    fun settingALevelReportsWhetherItChanged() {
+        assertFalse(config.setLevel(YOUTUBE, 100)) // already 100%: nothing saved
+        assertTrue(config.volumes.isEmpty())
+        assertTrue(config.setLevel(YOUTUBE, 40))
+        assertFalse(config.setLevel(YOUTUBE, 40))
+        assertEquals(AppVolumes.percentToDb(40), config.volumes[YOUTUBE])
+    }
+
+    private companion object {
+        const val YOUTUBE = "com.google.android.youtube"
+        const val SPOTIFY = "com.spotify.music"
+    }
+}
