@@ -252,7 +252,7 @@ class AudioControlService : Service() {
 
     /** Playback changes drive per-app volume and keep the App volume list current. */
     private fun updatePlaybackCallback(cfg: Config) {
-        val want = cfg.volumes.values.any { it != 0f } || (cfg.volumeControls && cfg.volumeNotification) || panelOpen
+        val want = cfg.volumes.values.any { it != 0f } || cfg.volumeNotification || panelOpen
         if (want && !playbackCallbackRegistered) {
             audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             playbackCallbackRegistered = true
@@ -410,12 +410,6 @@ class AudioControlService : Service() {
 
     private fun postNotification() {
         val cfg = Config.of(this)
-        if (!cfg.volumeControls) {
-            if (lastNotificationKey == PLAIN_NOTIFICATION) return
-            lastNotificationKey = PLAIN_NOTIFICATION
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification.buildPlain())
-            return
-        }
         val volumesNow = cfg.volumes
         val maxPercent = cfg.maxPercent
         val hasDump = AudioDump.hasPermission(this)
@@ -513,11 +507,7 @@ class AudioControlService : Service() {
     private fun startInForeground() {
         notification.createChannel()
         val cfg = Config.of(this)
-        val first = if (cfg.volumeControls) {
-            notification.build(emptyList(), cfg.volumes, AudioDump.hasPermission(this), readable = true, cfg.maxPercent)
-        } else {
-            notification.buildPlain()
-        }
+        val first = notification.build(emptyList(), cfg.volumes, AudioDump.hasPermission(this), readable = true, cfg.maxPercent)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -528,7 +518,6 @@ class AudioControlService : Service() {
     companion object {
         const val MULTI_FOCUS_SETTING = "multi_audio_focus_enabled"
         private const val NOTIFICATION_ID = 1
-        private const val PLAIN_NOTIFICATION = "plain"
         private const val NOTIFICATION_DEBOUNCE_MS = 150L
 
         /** Scans after a playback change while a level is set: now, then as the next player appears. */
@@ -575,7 +564,6 @@ class AudioControlService : Service() {
 
         /** Starts the service if some feature needs it, stops it otherwise. Safe to call anytime. */
         fun refresh(context: Context) {
-            Config.syncTile(context)
             val intent = Intent(context, AudioControlService::class.java)
             try {
                 if (Config.of(context).needsService(context) || panelOpen) {

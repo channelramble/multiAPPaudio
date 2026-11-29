@@ -9,18 +9,18 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 /**
- * Motorola's own per-app volume, "Multi-volume" (package com.motorola.dynamicvolume), used from
- * the system volume panel. It sets a level per app inside the audio server, underneath the effect
- * this app uses, so with both in play an app's volume is the two multiplied and neither shows the
- * other's part. On a phone that has it, this app leaves app volumes to it by default (see
- * Config.volumeControls).
+ * Motorola's own per-app volume, "Multi-volume" (package com.motorola.dynamicvolume). It sets a
+ * level per app inside the audio server, underneath the effect this app uses, so with both in
+ * play an app's volume is the two multiplied and neither shows the other's part. On a razr fold
+ * 2026 with both in use, apps were silent over Bluetooth and Android Auto until Multi-volume was
+ * turned off.
  *
  * Nothing about it is open to another app: its settings provider only answers system apps, its
  * service needs a privileged permission to bind, and its switch isn't in Settings.System, Secure
  * or Global. What can be read is what it does. It talks to the audio server with
  * `AudioSystem.setParameters("u1=<uid>;v1=<level>;")`, and AudioFlinger logs every setParameters
  * call from an app in its dump ("App setParameters:", readable with DUMP). So the app can see
- * that Multi-volume has been setting levels, when, for which apps and to what, and show it.
+ * that Multi-volume has been setting levels, when, for which apps and to what, and say so.
  *
  * It can't read the switch itself. A log entry proves Multi-volume was active then; no entry
  * only means it hasn't set anything lately (the log is short and shared with other apps).

@@ -47,12 +47,6 @@ check_pkg() {
 
 # A normal restart. Plain `adb reboot` skips Android's shutdown steps, and app-op and permission
 # changes are only written to disk a few seconds after they're made, so it can lose them.
-# Motorola phones have their own per-app volume (Multi-volume) and ignore multi-app audio mode
-# unless Smart Connect shows a desktop on another screen.
-is_motorola() {
-    adb shell pm list packages com.motorola.dynamicvolume 2>/dev/null | grep -q "com.motorola.dynamicvolume"
-}
-
 maybe_reboot() {
     if [ "${1:-}" = "--reboot" ]; then
         echo "Restarting the phone..."
@@ -78,12 +72,6 @@ cmd=$1; shift
 case "$cmd" in
     enable)
         need_device
-        if is_motorola; then
-            echo "This is a Motorola phone: it only uses multi-app audio mode while Smart Connect shows"
-            echo "a desktop on another screen, so there is nothing to turn on. Use 'passthrough' for the"
-            echo "apps you want to play alongside others."
-            exit 0
-        fi
         adb shell settings put system multi_audio_focus_enabled 1
         echo "Multi-app audio enabled (stored in Settings.System; survives reboots)."
         maybe_reboot "${1:-}"
@@ -105,10 +93,6 @@ case "$cmd" in
         adb shell pm grant "$APP" android.permission.DUMP
         adb shell cmd notification allow_listener "$LISTENER"
         echo "Granted DUMP and notification access to $APP (both survive reboots)."
-        if is_motorola; then
-            echo "Motorola phone: turn on Multi-volume in Settings and use it for app volumes. This app"
-            echo "leaves them to it; its own volume controls and tile are off unless you turn them on."
-        fi
         echo "If you restart the phone now, use the power menu or 'adb shell svc power reboot',"
         echo "not 'adb reboot', which can lose what was just granted."
         ;;

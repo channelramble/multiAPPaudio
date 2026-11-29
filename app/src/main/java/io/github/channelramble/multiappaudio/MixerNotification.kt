@@ -30,34 +30,9 @@ class MixerNotification(private val context: Context, private val labels: AppLab
                 setShowBadge(false)
             }
         )
-        nm.createNotificationChannel(
-            NotificationChannel(HELPER_CHANNEL, "Background helper", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Shown while the Android Auto and call helpers run and this app's volume controls are off."
-                setShowBadge(false)
-            }
-        )
-        // 0.2.0's minimized "Background helper" channel, long gone.
+        // 0.2.0's minimized "Background helper" channel; this one replaces it.
         nm.deleteNotificationChannel(OLD_CHANNEL)
     }
-
-    /**
-     * The notification while this app's volume controls are off (see Config.volumeControls) but the
-     * Android Auto and call helpers still need the service: no controls, as quiet as Android allows.
-     */
-    fun buildPlain(): Notification = Notification.Builder(context, HELPER_CHANNEL)
-        .setSmallIcon(R.drawable.ic_mixer)
-        .setContentTitle(context.getString(R.string.app_name))
-        .setContentText("Android Auto and call helpers are running")
-        .setContentIntent(
-            PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-        )
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setShowWhen(false)
-        .build()
 
     /**
      * [readable]: whether the last `dumpsys audio` read worked (see AudioDump.lastFailure).
@@ -130,7 +105,6 @@ class MixerNotification(private val context: Context, private val labels: AppLab
 
     companion object {
         const val CHANNEL = "app_volume"
-        const val HELPER_CHANNEL = "background_helper"
         private const val OLD_CHANNEL = "helper"
         private const val MAX_ROWS = 3
         private const val ICON_DP = 28
