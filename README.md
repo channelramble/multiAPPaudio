@@ -151,17 +151,25 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   fix, a flag you can try.
 * **A pass-through app won't start.** Some players refuse to start without audio focus. The app's
   **Android Auto > Read more** has the command to undo it for that app.
+* **In the car, if something's wrong, copy a report.** With usage access granted (the optional
+  setup line), **Diagnostics > Copy report** includes Android Auto's own log of what it asked the
+  car for and what the car answered, and the app saves a full report by itself shortly after
+  Android Auto or a Bluetooth output connects.
+* **Unplugging ends Android Auto.** The sound then moves to the phone's Bluetooth output: the
+  car's Bluetooth, or earbuds if they are connected too, at that device's own volume.
 * **Silence over a car's Bluetooth.** Android remembers a media volume for each Bluetooth device.
   A car that doesn't sync volume with the phone never changes it from its own knob, so if it is
   ever saved as 0, every connection plays silence. The App volume notification says when the
   phone's media volume is at 0 while apps are playing. Turn it up on the phone while connected to
   the car and it's remembered.
-* **A pass-through app playing alone in the car.** Android Auto only opens the car's audio when
-  an app asks for audio focus, and a pass-through app never asks. Left alone it would play with
-  no sound. So while Android Auto is connected and a pass-through app is the only thing playing,
-  this app asks for focus in its place (**Play pass-through apps in the car on their own**, on by
-  default, needs media control). If you switch the car to another source while it's playing, the
-  car may come back to the phone once; pause the app to stop that.
+* **A pass-through app playing alone in the car.** Android Auto only asks the car for its audio
+  when an app on the phone takes audio focus, and a pass-through app never does. On its own it
+  would play into a car that isn't listening: the video runs, nothing is heard, and the car shows
+  its volume but won't change it. So while Android Auto is connected and a pass-through app is
+  the only thing playing, this app asks for focus in its place (**Play pass-through apps in the
+  car on their own**, on by default). Android Auto's own log and code confirm both halves. If the
+  car takes its audio back (you switch to the radio, a call), the app leaves it; pause and play
+  the video to bring the sound back to the phone.
 * **Which apps the Android Auto fix covers.** On Android 16 it only applies to apps targeting
   Android 15 or newer; on Android 17 it covers almost everything. Also worth doing once: in
   Android Auto's settings, turn off starting media automatically, and in YouTube Music, turn off
