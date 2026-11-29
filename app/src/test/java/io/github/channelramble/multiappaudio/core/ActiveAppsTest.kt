@@ -1,19 +1,25 @@
 package io.github.channelramble.multiappaudio.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActiveAppsTest {
 
-    private val packages = mapOf(10_234 to listOf("youtube"), 10_301 to listOf("spotify"), 10_050 to listOf(OWN))
+    private val packages = mapOf(
+        10_234 to listOf("youtube"), 10_301 to listOf("spotify"), 10_050 to listOf(OWN),
+        1_000 to listOf("android"), OTHER_USER_SYSTEM_UID to listOf("android"),
+    )
     private val apps = ActiveApps({ uid -> packages[uid].orEmpty() }, OWN)
 
-    private fun player(uid: Int, state: String, usage: String = "USAGE_MEDIA") =
-        AudioDump.Player(piid = 1, uid = uid, pid = 1, state = state, usage = usage, sessionId = 9, muted = "")
+    private fun player(uid: Int, state: String, usage: String = "USAGE_MEDIA", muted: String = "none") =
+        AudioDump.Player(piid = 1, uid = uid, pid = 1, state = state, usage = usage, sessionId = 9, muted = muted)
 
     private fun listed(now: Long) = apps.list(now) { it }.map { it.pkg to it.state }
+
+    private fun mutedApps(now: Long) = apps.list(now) { it }.filter { it.muted }.map { it.pkg }
 
     @Test
     fun listsWhatIsPlayingInNameOrder() {
@@ -40,7 +46,11 @@ class ActiveAppsTest {
         apps.update(
             listOf(
                 player(1_000, "started"), // system uid
+                player(OTHER_USER_SYSTEM_UID, "started"), // another user's system uid
                 player(10_301, "started", usage = "USAGE_NOTIFICATION"),
+                player(10_301, "started", usage = "USAGE_NOTIFICATION_RINGTONE"),
+                player(10_301, "started", usage = "USAGE_ALARM"),
+                player(10_301, "started", usage = "USAGE_VOICE_COMMUNICATION"),
                 player(10_050, "started"), // this app
             ),
             now = 0,
@@ -48,7 +58,50 @@ class ActiveAppsTest {
         assertTrue(listed(0).isEmpty())
     }
 
+    @Test
+    fun listsAnAppWhoseUsageTheDumpCouldNotRead() {
+        apps.update(listOf(player(10_234, "started", usage = "USAGE_-1"), player(10_301, "started", usage = "?")), now = 0)
+        assertEquals(listOf("spotify", "youtube"), listed(0).map { it.first })
+    }
+
+    @Test
+    fun marksAppsAndroidMutes() {
+        apps.update(
+            listOf(
+                player(10_234, "started", muted = "opPlayAudio"), // the Mute apps command
+                player(10_301, "started", muted = "streamVolume portVolume"), // just the media volume at 0
+            ),
+            now = 0,
+        )
+        assertEquals(listOf("youtube"), mutedApps(0))
+        assertEquals(listOf("spotify" to ActiveApps.State.PLAYING, "youtube" to ActiveApps.State.PLAYING), listed(0))
+    }
+
+    @Test
+    fun anAppIsMutedOnlyIfNothingItPlaysIsHeard() {
+        apps.update(listOf(player(10_234, "started", muted = "appOps"), player(10_234, "paused")), now = 0)
+        assertTrue(mutedApps(0).isEmpty())
+        apps.update(listOf(player(10_234, "started", muted = "appOps"), player(10_234, "idle")), now = 1_000)
+        assertEquals("an idle player hasn't been muted yet", listOf("youtube"), mutedApps(1_000))
+    }
+
+    @Test
+    fun anAppThatStopsIsNoLongerShownMuted() {
+        apps.update(listOf(player(10_234, "started", muted = "opPlayAudio")), now = 0)
+        apps.update(emptyList(), now = 1_000)
+        assertFalse(apps.list(1_000) { it }.single().muted)
+    }
+
+    @Test
+    fun looksUpEachUidOncePerUpdate() {
+        var lookups = 0
+        val counting = ActiveApps({ uid -> lookups++; packages[uid].orEmpty() }, OWN)
+        counting.update(List(10) { player(10_234, "started") }, now = 0)
+        assertEquals(1, lookups)
+    }
+
     private companion object {
         const val OWN = "io.github.channelramble.multiappaudio"
+        const val OTHER_USER_SYSTEM_UID = 10 * 100_000 + 1_000
     }
 }
