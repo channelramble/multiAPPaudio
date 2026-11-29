@@ -111,7 +111,10 @@ class Config(private val prefs: SharedPreferences) {
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
         if (volumeNotification || volumes.values.any { it != 0f }) return true
-        val sessionFeatures = aaGuard || aaProxy || pauseOnCall || resumeAfterCall
+        // The Android Auto focus helper needs no notification access: it can tell what plays
+        // from the audio scans alone.
+        if (aaProxy && passThroughPackages.isNotEmpty()) return true
+        val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall
         return sessionFeatures && hasNotificationAccess(context)
     }
 
