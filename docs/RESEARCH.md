@@ -210,7 +210,11 @@ immediately, there is no shell command for it, and a normal app can't be granted
   paused by them, and Android Auto never sees it.
 * Downside: players that refuse to start without focus (for example ExoPlayer with
   `handleAudioFocus=true`) won't play at all. If a pass-through app won't start, set it back to
-  `default`.
+  Android's default: `allow`, or `foreground` from Android 16, where that became the op's default
+  (`AppOpsManager`: `MODE_ALLOWED` up to android15-release, `MODE_FOREGROUND` from
+  android16-release). **[source]** Not `default`: the shell stores that as `MODE_DEFAULT`, which
+  `HardeningEnforcer`/`MediaFocusControl` and AudioFlinger's `OpPlayAudioMonitor` treat as not
+  allowed, so the app would stay blocked (or muted, for `PLAY_AUDIO`).
 * These apps also don't get focus losses for calls. Outside Android Auto the framework mutes media
   during calls anyway (`MediaFocusControl` → `mutePlayersForCall`). The companion app also pauses
   them while a call is ringing or active and resumes them afterwards.

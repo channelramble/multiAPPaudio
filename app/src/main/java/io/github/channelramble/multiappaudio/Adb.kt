@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio
 
 import android.content.Context
+import io.github.channelramble.multiappaudio.core.AppOpModes
 
 /**
  * The one-time ADB commands behind every feature. Each is "set and forget": Android persists the
@@ -34,9 +35,14 @@ object Adb {
     fun allowListener(context: Context) =
         "adb shell cmd notification allow_listener ${Config.listenerComponent(context).flattenToString()}"
 
+    /**
+     * Undo puts the op back to Android's own default ("allow", or "foreground" for focus on
+     * Android 16+). The shell's "default" would store MODE_DEFAULT instead, which audio treats as
+     * not allowed, so the app would stay blocked or muted.
+     */
     fun passThrough(pkg: String, on: Boolean) =
-        "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS ${if (on) "ignore" else "default"}"
+        "adb shell cmd appops set $pkg TAKE_AUDIO_FOCUS ${if (on) "ignore" else AppOpModes.defaultWord(AppOpModes.TAKE_AUDIO_FOCUS)}"
 
     fun mute(pkg: String, on: Boolean) =
-        "adb shell cmd appops set $pkg PLAY_AUDIO ${if (on) "ignore" else "default"}"
+        "adb shell cmd appops set $pkg PLAY_AUDIO ${if (on) "ignore" else AppOpModes.defaultWord(AppOpModes.PLAY_AUDIO)}"
 }

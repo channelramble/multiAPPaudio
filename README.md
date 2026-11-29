@@ -190,7 +190,7 @@ playing at that moment until that app closes its audio. Then undo the setup and 
 
 ```sh
 adb shell settings put system multi_audio_focus_enabled 0
-adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS default
+adb shell cmd appops set com.google.android.youtube TAKE_AUDIO_FOCUS foreground   # "allow" on Android 15 and older
 adb uninstall io.github.channelramble.multiappaudio
 adb shell svc power reboot
 ```

@@ -83,9 +83,14 @@ case "$cmd" in
         maybe_reboot "${1:-}"
         ;;
     passthrough)   need_device; appop TAKE_AUDIO_FOCUS ignore "$@" ;;
-    unpassthrough) need_device; appop TAKE_AUDIO_FOCUS default "$@" ;;
+    unpassthrough)
+        # Back to Android's own default: "foreground" from Android 16 (API 36), "allow" before.
+        # ("default" would store MODE_DEFAULT, which audio treats as not allowed.)
+        need_device
+        if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 36 ]; then mode=foreground; else mode=allow; fi
+        appop TAKE_AUDIO_FOCUS "$mode" "$@" ;;
     mute)          need_device; appop PLAY_AUDIO ignore "$@" ;;
-    unmute)        need_device; appop PLAY_AUDIO default "$@" ;;
+    unmute)        need_device; appop PLAY_AUDIO allow "$@" ;;
     setup-app)
         need_device
         adb shell pm list packages "$APP" | grep -q "package:$APP\$" ||
