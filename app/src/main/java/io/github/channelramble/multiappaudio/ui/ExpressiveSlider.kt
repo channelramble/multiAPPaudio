@@ -13,7 +13,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.SeekBar
 import kotlin.math.abs
@@ -43,10 +42,11 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     var max: Int = 100
         set(v) {
             field = max(1, v)
-            if (value > field) value = field
+            if (value > field) update(field)
             invalidate()
         }
 
+    /** The value; changed through [update], so TalkBack hears about it. */
     var value: Int = 0
         private set
 
@@ -59,8 +59,15 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     /** How much one accessibility or arrow-key step moves the value. */
     var step: Int = 1
 
-    /** The value as read out by TalkBack. */
+    /**
+     * The value as read out by TalkBack. Not a share of [max]: with boost on (max 200), 100 must
+     * read as 100%, not 50.
+     */
     var describe: (Int) -> String = { "$it%" }
+        set(v) {
+            field = v
+            stateDescription = v(value)
+        }
 
     private val trackHeight = dp(16f)
     private val handleWidth = dp(4f)
@@ -92,13 +99,14 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
         isClickable = true
         minimumHeight = dp(48f).toInt()
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        stateDescription = describe(value)
     }
 
     /** Sets the value from code (no listener call for user changes). */
     fun setValue(v: Int) {
         val next = v.coerceIn(0, max)
         if (next == value) return
-        value = next
+        update(next)
         atDetent = detent == next
         invalidate()
         listener?.onValueChanged(next, false)
@@ -234,10 +242,16 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     private fun setFromUser(v: Int) {
         val next = v.coerceIn(0, max)
         if (next == value) return
-        value = next
+        update(next)
         invalidate()
         listener?.onValueChanged(next, true)
-        sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+    }
+
+    private fun update(v: Int) {
+        value = v
+        // As SeekBar does from Android 11: the view's state description carries the value, and
+        // changing it is what tells TalkBack to read the new one.
+        stateDescription = describe(v)
     }
 
     private fun animateHandle(target: Float) {
