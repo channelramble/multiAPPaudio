@@ -572,14 +572,18 @@ class AppVolumesTest {
         refuse = true
         val players = listOf(player(SPOTIFY_UID, 201))
         var now = 0L
+        val gaps = ArrayList<Long>()
         repeat(AppVolumes.LEFTOVER_TRIES) {
             volumes.sync(players, now = now)
-            now = volumes.nextRetryAt() ?: now
+            val next = volumes.nextRetryAt() ?: return@repeat
+            gaps += next - now
+            now = next
         }
+        assertEquals("each try waits twice as long as the last", listOf(2_000L, 4_000L, 8_000L, 16_000L), gaps)
         assertEquals(AppVolumes.LEFTOVER_TRIES, createCalls)
         assertNull(volumes.nextRetryAt())
         volumes.sync(players, now = now + 600_000)
-        assertEquals(AppVolumes.LEFTOVER_TRIES, createCalls)
+        assertEquals("given up", AppVolumes.LEFTOVER_TRIES, createCalls)
     }
 
     @Test
