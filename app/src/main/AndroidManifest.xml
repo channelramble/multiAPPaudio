@@ -45,8 +45,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MultiAppAudio">
 
+        <!-- Folding, unfolding and rotating only resize the page, which reflows by itself, so they
+             don't recreate it (and close what was open). Dark mode still does, to restyle it. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -106,6 +109,14 @@
                 android:name="android.service.notification.default_filter_types"
                 android:value="0" />
         </service>
+
+        <!-- Opens and shares the automatic problem reports, read-only, through a one-off grant
+             on the intent the user sends (ReportsProvider). -->
+        <provider
+            android:name=".ReportsProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <receiver
             android:name=".BootReceiver"
