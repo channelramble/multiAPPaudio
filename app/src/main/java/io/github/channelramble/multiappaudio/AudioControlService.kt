@@ -2,8 +2,10 @@ package io.github.channelramble.multiappaudio
 
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -564,6 +566,7 @@ class AudioControlService : Service() {
 
         /** Starts the service if some feature needs it, stops it otherwise. Safe to call anytime. */
         fun refresh(context: Context) {
+            restoreTile(context)
             val intent = Intent(context, AudioControlService::class.java)
             try {
                 if (Config.of(context).needsService(context) || panelOpen) {
@@ -575,6 +578,20 @@ class AudioControlService : Service() {
                 // e.g. ForegroundServiceStartNotAllowedException when called from the background;
                 // boot, app update and opening the app all start it from an allowed state.
                 log.add("service", "couldn't start now: ${t.javaClass.simpleName}")
+            }
+        }
+
+        /**
+         * The 0.6.0-rc3 test build switched the Quick Settings tile's component off on Motorola
+         * phones. That setting outlives an update, so switch it back on wherever it's found.
+         */
+        private fun restoreTile(context: Context) {
+            runCatching {
+                val tile = ComponentName(context, MixerTileService::class.java)
+                val pm = context.packageManager
+                if (pm.getComponentEnabledSetting(tile) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setComponentEnabledSetting(tile, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
+                }
             }
         }
 

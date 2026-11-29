@@ -23,9 +23,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   shows a desktop on another screen. The app now says so instead of showing "On", and points to
   pass-through apps, which do play alongside everything else there. On any other phone that
   keeps the switch but ignores it, the app notices and says that too.
-- **Warns about Motorola's Multi-volume.** Motorola's own per-app volume clashes with this one
-  and can leave apps silent over Bluetooth and Android Auto. Turn it off (in Settings, search
-  for "Multi-volume"). The app shows when Multi-volume has been setting levels, for which apps,
+- **Warns about Motorola's Multi-volume.** Motorola's own per-app volume clashes with this one:
+  with both on, an app's volume is the two multiplied. Turn it off (in Settings, search for
+  "Multi-volume"). The app shows when Multi-volume has been setting levels, for which apps,
   and opens its settings for you.
 - **0% is silent.** It used to leave a faint trace on loud material.
 - **Low-latency game audio is listed** as "Can't adjust" on Android 17 instead of not showing up.

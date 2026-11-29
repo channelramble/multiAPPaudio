@@ -11,9 +11,8 @@ import java.util.Locale
 /**
  * Motorola's own per-app volume, "Multi-volume" (package com.motorola.dynamicvolume). It sets a
  * level per app inside the audio server, underneath the effect this app uses, so with both in
- * play an app's volume is the two multiplied and neither shows the other's part. On a razr fold
- * 2026 with both in use, apps were silent over Bluetooth and Android Auto until Multi-volume was
- * turned off.
+ * play an app's volume is the two multiplied and neither shows the other's part. The advice is
+ * to turn it off and set app volumes here.
  *
  * Nothing about it is open to another app: its settings provider only answers system apps, its
  * service needs a privileged permission to bind, and its switch isn't in Settings.System, Secure

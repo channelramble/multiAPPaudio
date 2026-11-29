@@ -32,6 +32,8 @@ class MixerNotification(private val context: Context, private val labels: AppLab
         )
         // 0.2.0's minimized "Background helper" channel; this one replaces it.
         nm.deleteNotificationChannel(OLD_CHANNEL)
+        // The 0.6.0-rc3 test build's plain helper channel.
+        nm.deleteNotificationChannel("background_helper")
     }
 
     /**
