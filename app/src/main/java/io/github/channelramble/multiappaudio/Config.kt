@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.Levels
 
 /** User settings, persisted in SharedPreferences. */
 class Config(private val prefs: SharedPreferences) {
@@ -33,6 +34,48 @@ class Config(private val prefs: SharedPreferences) {
     /** Every app back to 100%, boosts included. */
     fun resetVolumes() {
         savedVolumes = emptyMap()
+    }
+
+    /**
+     * package -> saved gain (dB) from just before the App volume panel's mute button muted the
+     * app, to go back to on unmute. Saved here because the panel closes whenever it's left.
+     */
+    private var levelsBeforeMute: Map<String, Float>
+        get() = prefs.getStringSet(KEY_LEVELS_BEFORE_MUTE, emptySet()).orEmpty().mapNotNull { entry ->
+            entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
+        }.toMap()
+        set(v) = prefs.edit().putStringSet(KEY_LEVELS_BEFORE_MUTE, v.map { "${it.key}=${it.value}" }.toSet()).apply()
+
+    /** [pkg]'s level in effect, in percent: what the App volume controls show (see [volumes]). */
+    fun level(pkg: String): Int = Levels.inEffect(savedVolumes[pkg] ?: 0f, maxPercent)
+
+    /**
+     * An App volume control set [pkg] to [percent]. Nothing is saved when that is the level in
+     * effect already, so a saved boost survives while boost is off. Returns whether it changed.
+     */
+    fun setLevel(pkg: String, percent: Int): Boolean =
+        saveLevel(pkg, Levels.set(savedVolumes[pkg] ?: 0f, percent, maxPercent))
+
+    /** One - / + tap (panel or notification) of [volumeStep]. Returns whether the level changed. */
+    fun stepLevel(pkg: String, up: Boolean): Boolean =
+        saveLevel(pkg, Levels.step(savedVolumes[pkg] ?: 0f, up, maxPercent, volumeStep))
+
+    /**
+     * The panel's mute button: mutes [pkg], or brings it back to the level it had before, boost
+     * included (see Levels.toggleMute), even after the panel has closed in between.
+     */
+    fun toggleMute(pkg: String) {
+        val (db, before) = Levels.toggleMute(savedVolumes[pkg] ?: 0f, levelsBeforeMute[pkg], maxPercent)
+        savedVolumes = savedVolumes + (pkg to db)
+        levelsBeforeMute = if (before != null) levelsBeforeMute + (pkg to before) else levelsBeforeMute - pkg
+    }
+
+    /** Saves [db] for [pkg] (null: no change). Any change but the mute button's forgets the level to unmute to. */
+    private fun saveLevel(pkg: String, db: Float?): Boolean {
+        if (db == null) return false
+        savedVolumes = savedVolumes + (pkg to db)
+        if (pkg in levelsBeforeMute) levelsBeforeMute = levelsBeforeMute - pkg
+        return true
     }
 
     /** Let App volume go above 100%, up to 200% (a boost, with a limiter). */
@@ -136,6 +179,7 @@ class Config(private val prefs: SharedPreferences) {
 
     companion object {
         private const val KEY_VOLUMES = "volumes"
+        private const val KEY_LEVELS_BEFORE_MUTE = "levels_before_mute"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"
         private const val KEY_PANEL_AT_TOP = "panel_at_top"
         private const val KEY_ALLOW_BOOST = "allow_boost"
