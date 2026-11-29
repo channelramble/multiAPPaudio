@@ -318,7 +318,7 @@ the app keeps playing silently.
   the real one. Whatever it tunes from the music volume is then tuned for full volume while an
   app is adjusted. Not something an app can change.
 * **Motorola's Multi-volume** (`com.motorola.dynamicvolume`, `/product/priv-app/MotoMultiVolume`)
-  is a second per-app volume on Motorola phones, and it clashes with this one.
+  is a second per-app volume on Motorola phones, used from the system volume panel.
   * **[source]** It is a privileged app (`MODIFY_AUDIO_ROUTING`). It keeps a level per app and per
     output type in its own database (`relative_volume`, `app_volume`, `auto_mute`, each with a
     `device_type` column) and applies them inside the audio server through Motorola additions to
@@ -330,16 +330,22 @@ the app keeps playing silently.
   * **[observed]** It's closed to other apps. Its provider answers
     `SecurityException: … not allowed, unless system app`, binding its service needs
     `MEDIA_CONTENT_CONTROL`, and its switch is in none of the Settings tables. So this app can't
-    read whether it's on, read its levels, or change them.
-  * What the app does instead (`core/MultiVolume.kt`): AudioFlinger's setParameters log only
-    needs `DUMP`, which the app already has. It reads Multi-volume's entries from it: that it was
-    setting levels, when, for which apps and to what. That is evidence of use, not the switch: no
+    read whether it's on, read its stored levels, or change anything.
+  * What the app reads instead (`core/MultiVolume.kt`): AudioFlinger's setParameters log only
+    needs `DUMP`, which the app already has. From Multi-volume's entries it knows that levels
+    were being set, when, for which apps and to what. That is evidence of use, not the switch: no
     entry only means nothing was set lately. **[not yet checked on a device]** whether
-    Multi-volume still sends anything once it's switched off.
-  * **[reported]** On the razr fold 2026, with Multi-volume on, every app was silent over
-    Bluetooth and Android Auto while the phone's speaker worked; with it off they played. No app
-    volume was set in this app at the time, so that silence is Multi-volume's own doing, most
-    likely its per-output levels.
+    Multi-volume still sends anything once it's switched off, and that the parsing matches what
+    a turned-down app looks like (only `v1=1.0` has been seen so far).
+  * The two work at different layers (Multi-volume inside the audio server, this app as an effect
+    on the session), so with both set an app's volume is the product and neither UI shows the
+    other's part. On a phone that has Multi-volume the app therefore turns its own per-app volume
+    off by default (`Config.volumeControls`: no levels applied, a plain helper notification, the
+    tile's component disabled) and leaves app volumes to the system volume panel.
+  * **[open]** On the razr fold 2026, every app was silent over Bluetooth and Android Auto during
+    one afternoon while the speaker worked. No app volume was set in this app then, and the logs
+    from that time had been overwritten before they were read. Multi-volume's per-output levels
+    are one candidate; nothing confirms it.
 * Limitations:
   * Effects live in the app's process, so a foreground service keeps them alive and it restarts at
     boot. If the process dies (an update, a crash), AudioFlinger keeps the effect pinned to the

@@ -55,11 +55,12 @@ its normal shutdown, so run straight after the setup it can throw them away. If 
 with an older version of these instructions and something never worked, open the app: it now shows
 any command that didn't stick, ready to copy.
 
-**Motorola phones:** turn off Motorola's own **Multi-volume** first (in Settings, search for
-"Multi-volume"). It also sets a volume per app, and this app can't control it or read its
-settings, so the two clash: levels multiply, and with it on apps can go silent over Bluetooth and
-Android Auto. Leave out the `multi_audio_focus_enabled` line too; it does nothing on a Motorola
-([why](#things-to-know)).
+**Motorola phones:** turn **on** Motorola's own **Multi-volume** (in Settings, search for
+"Multi-volume") and use it for app volumes: it's built into the phone's volume panel. This app
+then stays out of the way. On a phone with Multi-volume, its own volume controls, notification
+and Quick Settings tile are off by default, and it adds what Motorola doesn't have: pass-through
+apps, the Android Auto fix and the call helpers. Leave out the `add-tile` and
+`multi_audio_focus_enabled` lines when you set it up ([why](#things-to-know)).
 
 **Windows:** in PowerShell, type `curl.exe` instead of `curl`. Or download
 [`MultiAppAudio.apk`](https://github.com/channelramble/multiAPPaudio/releases/latest/download/MultiAppAudio.apk)
@@ -124,17 +125,18 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
 
 ## Things to know
 
-* **Motorola phones: turn off Multi-volume.** Motorola ships its own per-app volume, called
-  Multi-volume (in Settings, search for it). It works inside the audio system, underneath this
-  app, and Motorola keeps it closed: another app can't change it or read its settings. With both
-  on, an app's volume is the two multiplied, neither screen shows the other's part, and apps can
-  go silent over Bluetooth and Android Auto. Turn Multi-volume off and set app volumes here. The
-  app can see when Multi-volume has been setting levels and for which apps, and warns you with a
-  shortcut to its settings, but it can't see the switch itself.
+* **Motorola phones: use Multi-volume for app volumes.** Motorola ships its own per-app volume,
+  Multi-volume, built into the system volume panel. On a phone that has it, this app leaves app
+  volumes to it: its own volume controls, the App volume notification and the tile are off by
+  default, and **Use this app's per-app volume instead** in the app turns them back on. Use one
+  or the other, not both. They work at different layers, so with both on an app's volume is the
+  two multiplied and neither screen shows the other's part. Motorola keeps Multi-volume closed
+  to other apps, so this app can't change it or read its switch; it can see which apps
+  Multi-volume has turned down and shows that.
 * **Motorola phones don't use multi-app audio mode.** Motorola's software only applies it while
   Smart Connect shows a desktop on another screen, so on the phone itself the setting does
-  nothing; the app says so and hides the command. Per-app volume works, and pass-through apps
-  still play alongside everything else, which gets you the same result one app at a time.
+  nothing; the app says so and hides the command. Pass-through apps still play alongside
+  everything else, which gets you the same result one app at a time.
 * **Some apps can't be adjusted.** Games with low-latency audio can't take the volume effect. If
   an app shows **Can't adjust**, close and reopen it.
 * **The first sound after opening an app.** An app that has just been opened can play a moment at
@@ -154,8 +156,8 @@ a ready-to-copy command for each app you pick; run it once, like the setup.
   notification access in Settings. Sideloaded apps may first need **Allow restricted settings**
   on the app's info page.
 
-Tested on a Pixel 10 Pro Fold (Android 17), a Motorola razr fold (Android 16, per-app volume
-only) and on the Android 14 and 17 emulators. If something
+Tested on a Pixel 10 Pro Fold (Android 17), a Motorola razr fold (Android 16) and on the
+Android 14 and 17 emulators. If something
 doesn't behave, send **Diagnostics > Copy report** in an
 [issue](https://github.com/channelramble/multiAPPaudio/issues).
 
@@ -210,7 +212,8 @@ The details, with AOSP source references, are in [`docs/RESEARCH.md`](docs/RESEA
 * `core/AppVolumes.kt` decides which audio sessions get a volume effect, keeps them there and
   repairs them; `core/GainEffect.kt` is the `DynamicsProcessing` effect itself.
 * `core/AppOpModes.kt` reads back whether the pass-through and mute commands took effect.
-* `core/MultiVolume.kt` spots Motorola's Multi-volume at work from the audio server's log.
+* `core/MultiVolume.kt` detects Motorola's Multi-volume and reads what it has been doing from
+  the audio server's log.
 * `core/ActiveApps.kt` works out which apps are playing right now.
 * `MixerNotification.kt`, `MixerActivity.kt` and `MixerTileService.kt` are the App volume
   notification, slider panel and Quick Settings tile.

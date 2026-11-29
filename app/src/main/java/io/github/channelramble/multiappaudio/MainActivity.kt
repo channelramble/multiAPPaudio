@@ -111,6 +111,9 @@ class MainActivity : Activity() {
     private lateinit var setupDetail: TextView
     private lateinit var volumeStatus: TextView
     private lateinit var multiVolumeBox: LinearLayout
+    private lateinit var multiVolumeNote: TextView
+    private lateinit var controlsSwitch: Switch
+    private lateinit var ownVolumeBox: LinearLayout
     private lateinit var multiVolumeStatus: TextView
     private lateinit var resetVolumes: View
     private lateinit var volumeDetail: TextView
@@ -222,54 +225,59 @@ class MainActivity : Activity() {
 
         column.addView(card("App volume") {
             volumeStatus = statusLine().also { addView(it) }
+            // Phones with their own per-app volume (Motorola's Multi-volume): that one is used by
+            // default and this app's is a switch away.
             multiVolumeBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
+                multiVolumeNote = summary("").also { addView(it) }
                 multiVolumeStatus = statusLine().also { addView(it) }
-                addView(
-                    summary(
-                        "Multi-volume is Motorola's own per-app volume. The two can't see each other: " +
-                            "levels multiply, and with it on apps can go silent over Bluetooth and " +
-                            "Android Auto. Turn it off and set app volumes here."
-                    )
-                )
                 addView(flatButton("Open Multi-volume settings") { MultiVolume.openSettings(this@MainActivity) })
+                controlsSwitch = switch("Use this app's per-app volume instead", config.volumeControls) { on ->
+                    config.volumeControls = on
+                    AudioControlService.refresh(this@MainActivity)
+                    AudioControlService.volumesChanged(this@MainActivity)
+                    render()
+                }
+                addView(controlsSwitch)
             }
             addView(multiVolumeBox)
-            resetVolumes = flatButton("Reset all to 100%") {
-                config.resetVolumes()
-                AudioControlService.volumesChanged(this@MainActivity)
-                render()
-            }.also { addView(it) }
-            addView(summary("Turn apps that are playing up or down, right from the notification shade."))
-            addView(button("Open App volume") { startActivity(Intent(this@MainActivity, MixerActivity::class.java)) })
-            if (Build.VERSION.SDK_INT >= 33) addView(flatButton("Add Quick Settings tile") { requestTile() })
-            notificationSwitch = switch("Keep the App volume notification", config.volumeNotification) { on ->
-                config.volumeNotification = on
-                AudioControlService.refresh(this@MainActivity)
-            }
-            addView(notificationSwitch)
-            boostSwitch = switch("Allow boost above 100%", config.allowBoost) { on ->
-                config.allowBoost = on
-                AudioControlService.volumesChanged(this@MainActivity)
-                render()
-            }
-            addView(boostSwitch)
-            stepValue = text("", 15f).apply { setTextColor(accent) }
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
-                background = themeDrawable(android.R.attr.selectableItemBackground)
-                setOnClickListener { chooseStep() }
-                addView(
-                    text("Each - / + tap changes volume by", 15f).apply { setPadding(0, 0, dp(12), 0) },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(stepValue)
-            })
-            readMore {
-                volumeDetail = detail("").also { addView(it) }
+            ownVolumeBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                resetVolumes = flatButton("Reset all to 100%") {
+                    config.resetVolumes()
+                    AudioControlService.volumesChanged(this@MainActivity)
+                    render()
+                }.also { addView(it) }
+                addView(summary("Turn apps that are playing up or down, right from the notification shade."))
+                addView(button("Open App volume") { startActivity(Intent(this@MainActivity, MixerActivity::class.java)) })
+                if (Build.VERSION.SDK_INT >= 33) addView(flatButton("Add Quick Settings tile") { requestTile() })
+                notificationSwitch = switch("Keep the App volume notification", config.volumeNotification) { on ->
+                    config.volumeNotification = on
+                    AudioControlService.refresh(this@MainActivity)
+                }
+                addView(notificationSwitch)
+                boostSwitch = switch("Allow boost above 100%", config.allowBoost) { on ->
+                    config.allowBoost = on
+                    AudioControlService.volumesChanged(this@MainActivity)
+                    render()
+                }
+                addView(boostSwitch)
+                stepValue = text("", 15f).apply { setTextColor(accent) }
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(12), 0, dp(12))
+                    background = themeDrawable(android.R.attr.selectableItemBackground)
+                    setOnClickListener { chooseStep() }
+                    addView(
+                        text("Each - / + tap changes volume by", 15f).apply { setPadding(0, 0, dp(12), 0) },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    addView(stepValue)
+                })
+                readMore {
+                    volumeDetail = detail("").also { addView(it) }
                 addView(
                     detail(
                         "Expand the App volume notification for - and + buttons, or tap it for sliders. " +
@@ -296,7 +304,9 @@ class MainActivity : Activity() {
                             "volume or the Android Auto and call helpers are in use."
                     )
                 )
+                }
             }
+            addView(ownVolumeBox)
         })
 
         column.addView(card("Multi-app audio") {
@@ -497,6 +507,7 @@ class MainActivity : Activity() {
             val changed = config.volumes.filterValues { it != 0f }
             val applied = snap?.volumes.orEmpty()
             when {
+                !config.volumeControls -> setStatus(volumeStatus, Level.OFF, "Left to Motorola's Multi-volume")
                 !hasDump -> setStatus(volumeStatus, Level.WARN, "Needs setup: app detection")
                 changed.isEmpty() -> setStatus(volumeStatus, Level.OFF, "All apps at 100%")
                 else -> setStatus(
@@ -514,20 +525,35 @@ class MainActivity : Activity() {
                 applied.isEmpty() -> "Waiting for those apps to play."
                 else -> "Applied to ${applied.size} active stream(s)."
             }
-            // Only what Multi-volume does can be read, not its switch (see MultiVolume).
+            // Phones with their own per-app volume. Only what Multi-volume does can be read, not
+            // its switch (see MultiVolume).
+            val controls = config.volumeControls
+            ownVolumeBox.visibility = if (controls) View.VISIBLE else View.GONE
             multiVolumeBox.visibility = if (hasMultiVolume) View.VISIBLE else View.GONE
             if (hasMultiVolume) {
-                val turnedDown = multiVolume?.turnedDown.orEmpty()
-                val recently = multiVolume?.lastAgeMs?.let { it <= MULTI_VOLUME_RECENT_MS } == true
+                controlsSwitch.isChecked = controls
+                multiVolumeNote.text = if (controls) {
+                    "This app's per-app volume is on. Turn Motorola's Multi-volume off while you use it: " +
+                        "with both on, an app's volume is the two multiplied."
+                } else {
+                    "This phone has its own per-app volume, Motorola's Multi-volume. Turn it on and set " +
+                        "each app's level from the phone's volume panel. This app's own volume controls, " +
+                        "notification and tile are off here, so only one of the two sets levels."
+                }
+                val seen = multiVolume
+                val turnedDown = seen?.turnedDown.orEmpty()
+                val recently = seen?.lastAgeMs?.let { it <= MULTI_VOLUME_RECENT_MS } == true
+                multiVolumeStatus.visibility = if (seen == null) View.GONE else View.VISIBLE
+                val clash = if (controls) Level.WARN else Level.OK
                 when {
                     turnedDown.isNotEmpty() -> setStatus(
-                        multiVolumeStatus, Level.WARN,
-                        "Motorola's Multi-volume has turned down " + turnedDown.entries.joinToString(", ") {
-                            "${label(nameForUid(it.key))} (${Math.round(it.value * 100)}%)"
+                        multiVolumeStatus, clash,
+                        "Multi-volume has " + turnedDown.entries.joinToString(", ") {
+                            "${label(nameForUid(it.key))} at ${Math.round(it.value * 100)}%"
                         },
                     )
-                    recently -> setStatus(multiVolumeStatus, Level.WARN, "Motorola's Multi-volume is setting app volumes too")
-                    else -> setStatus(multiVolumeStatus, Level.OFF, "Keep Motorola's Multi-volume off")
+                    recently -> setStatus(multiVolumeStatus, clash, if (controls) "Multi-volume is setting app volumes too" else "Multi-volume is in use")
+                    else -> setStatus(multiVolumeStatus, Level.OFF, "Multi-volume hasn't set a level lately")
                 }
             }
             resetVolumes.visibility = if (changed.isEmpty()) View.GONE else View.VISIBLE

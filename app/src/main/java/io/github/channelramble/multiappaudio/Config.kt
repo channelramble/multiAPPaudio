@@ -4,12 +4,30 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.MultiVolume
 
-/** User settings, persisted in SharedPreferences. */
-class Config(private val prefs: SharedPreferences) {
+/**
+ * User settings, persisted in SharedPreferences. [nativeAppVolume]: the phone has its own per-app
+ * volume (Motorola's Multi-volume), which changes what's on by default.
+ */
+class Config(private val prefs: SharedPreferences, private val nativeAppVolume: Boolean = false) {
+
+    /** True on phones with their own per-app volume; see [volumeControls]. */
+    val hasNativeAppVolume: Boolean get() = nativeAppVolume
+
+    /**
+     * This app's own per-app volume: its levels, the controls in the notification, the slider
+     * panel and the Quick Settings tile. Off by default where the phone has its own, so that only
+     * one of the two sets levels; the phone's is then used from the system volume panel.
+     * Saved levels are kept while it's off and come back when it's turned on.
+     */
+    var volumeControls: Boolean
+        get() = prefs.getBoolean(KEY_VOLUME_CONTROLS, !nativeAppVolume)
+        set(v) = prefs.edit().putBoolean(KEY_VOLUME_CONTROLS, v).apply()
 
     /** package -> gain in dB as saved (0 = unchanged). */
     private var savedVolumes: Map<String, Float>
@@ -20,11 +38,16 @@ class Config(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putStringSet(KEY_VOLUMES, v.map { "${it.key}=${it.value}" }.toSet()).apply()
 
     /**
-     * The levels in effect: the saved ones, capped at 100% (0 dB) while boost is off. Saved boosts
-     * are kept, so they come back when boost is turned on again.
+     * The levels in effect: none while [volumeControls] is off; otherwise the saved ones, capped
+     * at 100% (0 dB) while boost is off. Saved boosts are kept, so they come back when boost is
+     * turned on again.
      */
     val volumes: Map<String, Float>
-        get() = if (allowBoost) savedVolumes else savedVolumes.mapValues { it.value.coerceAtMost(0f) }
+        get() = when {
+            !volumeControls -> emptyMap()
+            allowBoost -> savedVolumes
+            else -> savedVolumes.mapValues { it.value.coerceAtMost(0f) }
+        }
 
     fun setVolume(pkg: String, db: Float) {
         savedVolumes = savedVolumes + (pkg to db)
@@ -102,7 +125,7 @@ class Config(private val prefs: SharedPreferences) {
 
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
-        if (volumeNotification || volumes.values.any { it != 0f }) return true
+        if (volumeControls && (volumeNotification || volumes.values.any { it != 0f })) return true
         val sessionFeatures = aaGuard || pauseOnCall || resumeAfterCall
         return sessionFeatures && hasNotificationAccess(context)
     }
@@ -115,12 +138,14 @@ class Config(private val prefs: SharedPreferences) {
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
         }.ifEmpty { "none tracked" })
+        appendLine("volumeControls=$volumeControls nativeAppVolume=$nativeAppVolume")
         append("guard=$aaGuard pauseOnCall=$pauseOnCall resumeAfterCall=$resumeAfterCall volumeNotification=$volumeNotification autoReports=$autoReports")
     }
 
     companion object {
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"
+        private const val KEY_VOLUME_CONTROLS = "volume_controls"
         private const val KEY_ALLOW_BOOST = "allow_boost"
         private const val KEY_VOLUME_STEP = "volume_step"
         const val DEFAULT_VOLUME_STEP = 1
@@ -137,8 +162,32 @@ class Config(private val prefs: SharedPreferences) {
         const val YOUTUBE = "com.google.android.youtube"
         val DEFAULT_PASS_THROUGH = setOf(YOUTUBE)
 
-        fun of(context: Context) =
-            Config(context.getSharedPreferences("config", Context.MODE_PRIVATE))
+        /** Whether this phone has its own per-app volume; looked up once per process. */
+        @Volatile
+        private var nativeAppVolume: Boolean? = null
+
+        fun of(context: Context): Config {
+            val native = nativeAppVolume
+                ?: MultiVolume.isInstalled(context.packageManager).also { nativeAppVolume = it }
+            return Config(context.getSharedPreferences("config", Context.MODE_PRIVATE), native)
+        }
+
+        /**
+         * The Quick Settings tile exists only while this app's volume controls are on. With them
+         * off its component is disabled, which also takes the tile out of Quick Settings if the
+         * setup command had already put it there.
+         */
+        fun syncTile(context: Context) {
+            val component = ComponentName(context, MixerTileService::class.java)
+            val want = if (of(context).volumeControls) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            runCatching {
+                val pm = context.packageManager
+                if (pm.getComponentEnabledSetting(component) != want) {
+                    pm.setComponentEnabledSetting(component, want, PackageManager.DONT_KILL_APP)
+                }
+            }
+        }
 
         fun listenerComponent(context: Context) = ComponentName(context, MediaListener::class.java)
 
