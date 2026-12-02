@@ -487,14 +487,42 @@ the app keeps playing silently.
     will be moved to the correct output thread when a track with the same session ID is created."
     `createTrack` does that move ("move effect chain to this output thread if an effect on same
     session was waiting for a track to be created") before the track can play.
+  * **[source] [observed]** That also works for a session nothing has played on yet, which is how
+    a freshly started app gets its level before its first sound. A scan can only find a session
+    once it has a player, and an app creates its player and starts it within 2 ms **[observed:
+    YouTube Music on a Pixel 10 Pro Fold, Android 17: "new player" at :59.829, "started" at
+    :59.831]**, so the level used to land 90 to 200 ms later (one AudioFlinger dump, 40 to 230
+    ms there while music starts, plus the effect), heard as loud, then dropping. But session ids
+    come from one counter for the whole phone, each 8 above the last
+    (`AudioFlinger::nextUniqueId`), and an app takes its id when it builds its player: ExoPlayer
+    in its constructor, before the app's media session exists. So when an adjusted app's media
+    session appears, starts loading or changes track, the helper asks for a session id of its own
+    (`AudioManager.generateAudioSessionId`) and puts the app's level on the ids handed out since
+    it last asked (`core/SessionIds.kt`, `AppVolumes.expect`). **[observed]** on the Pixel: YouTube
+    Music's id was the one right before the helper's own, in six fresh starts out of six, 0.3 to
+    13 s before its first sound, and the dump then showed the effect chain on the track's thread.
+    A wrong guess sits on an id nothing plays on and is dropped after ten minutes; one that turns
+    out to be another app's comes off at the scan that app's start causes, and isn't guessed
+    again. Without media control there are no cues, and the first 0.1 to 0.2 s after an app
+    starts stay at full volume **[observed: 202, 110 and 123 ms]**.
+  * **[observed]** A scan must not wait for the previous one's rest when a player has just
+    started: with dumps of up to 230 ms, twice that again was up to half a second at full volume.
+    Such a scan now starts as soon as the dump thread is free (`ScanScheduler`, urgent).
   * Players come and go while an app keeps its session id: ExoPlayer generates one id per player
-    instance and reuses it for every AudioTrack it creates. So the app holds its effect on a
-    session for three minutes after the last player went away (`AppVolumes.KEEP_MS`), enough for
-    a track change, a seek or a stall, and the next track has its level from the first sample.
+    instance and reuses it for every AudioTrack it creates **[observed]** (on the razr, YouTube
+    Music and Apple Music each kept one session id for a whole evening). So the app holds its
+    effect on a session after the last player went away, for as long as the app's process runs,
+    and the next track has its level from the first sample, also after a long pause. A session
+    id dies with its process, which the app reads from AudioFlinger's dump: "Notification
+    Clients" lists every live process that has used audio (`AudioDump.clientPidsOf`,
+    `AppVolumes.processesSeen`). An effect whose app was in that list and is gone from it is
+    released; one that was never seen in it goes after six hours (`AppVolumes.KEEP_MS`), a
+    running app's after a day (`KEEP_RUNNING_MS`, only against a reused process id).
     Each app keeps four such effects at most (`MAX_KEPT_PER_APP`), so an app that plays each sound
     on a new session can only push out its own. Versions up to 0.5.0 released the effect as soon
     as the player left the dump, then waited for the next scan to attach a new one; the 0.6.0 test
-    builds up to rc8 kept it for six hours, which the next point rules out.
+    builds up to rc8 kept it for six hours, and rc9 for three minutes because of the next point,
+    which brought the loud starts back whenever an app played again after a longer pause.
   * **[source]** A kept effect stays enabled, and an enabled `DynamicsProcessing` keeps every app
     off compressed offload up to Android 16 QPR1. Its descriptor doesn't set
     `EFFECT_FLAG_OFFLOAD_SUPPORTED`, and `EffectDescriptorCollection::isNonOffloadableEffectEnabled`
@@ -503,9 +531,9 @@ the app keeps playing silently.
     refuse offload while one exists ("This may prevent offloading in rare situations where effects
     are left active by apps in the background"). Music then decodes on the CPU instead of the DSP,
     which costs some battery in long screen-off listening. 16 QPR2 scopes the check to the track's
-    own session (and the output mix), so there only the adjusted app is affected. Hence the short
-    keep: an effect stays enabled while its app has a player, even an idle or paused one (turning
-    it off then would start playback at 100%), and for `KEEP_MS` after.
+    own session (and the output mix), so there only the adjusted app is affected. That cost is
+    accepted while the adjusted app runs: turning the effect off, or dropping it, would start the
+    app's next sound at 100%.
   * **[source]** Also, while it's enabled, AudioFlinger suspends the global (output mix) effects on
     that output (`ThreadBase::checkSuspendOnEffectEnabled`: "This gives the priority to well
     behaved effect control panels and applications not using global effects"), as for any

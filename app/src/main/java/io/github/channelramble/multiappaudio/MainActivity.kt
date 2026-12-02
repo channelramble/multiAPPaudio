@@ -37,6 +37,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -307,9 +308,15 @@ class MainActivity : Activity() {
         scroll = ScrollView(this).apply {
             clipToPadding = false
             addView(column)
+        }
+        // The page scrolls under the navigation bar but not under the status bar, where its text
+        // ran through the clock and the icons: the frame's top padding clips it there.
+        val page = FrameLayout(this).apply {
+            addView(scroll)
             setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                v.setPadding(0, bars.top, 0, 0)
+                scroll.setPadding(bars.left, 0, bars.right, bars.bottom)
                 insets
             }
         }
@@ -671,7 +678,7 @@ class MainActivity : Activity() {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$link")))
             }
         })
-        return scroll
+        return page
     }
 
     // ------------------------------------------------------------------------------ state

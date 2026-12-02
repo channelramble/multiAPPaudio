@@ -112,8 +112,9 @@ class DocsTest {
 
     @Test
     fun readmeSaysHowLongAnIdleEffectIsKept() {
-        val minutes = "${AppVolumes.KEEP_MS / 60_000} minutes"
-        assertTrue(minutes, minutes in readme)
+        assertTrue("as long as that app is running" in readme)
+        val hours = "${AppVolumes.KEEP_MS / 3_600_000} hours"
+        assertTrue(hours, hours in readme)
     }
 
     @Test

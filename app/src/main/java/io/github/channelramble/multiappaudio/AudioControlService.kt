@@ -17,6 +17,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -40,6 +41,7 @@ import io.github.channelramble.multiappaudio.core.PassThroughPauses
 import io.github.channelramble.multiappaudio.core.PlaybackChanges
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.core.ScanScheduler
+import io.github.channelramble.multiappaudio.core.SessionIds
 import io.github.channelramble.multiappaudio.core.SessionWatcher
 import io.github.channelramble.multiappaudio.core.UidPackages
 import io.github.channelramble.multiappaudio.core.packagesForUid
@@ -369,7 +371,9 @@ class AudioControlService : Service() {
                 // An adjusted app is loading or changing track: its next player is about to
                 // appear, so keep looking until it does.
                 override fun onActivity(pkg: String) = live("session cue") {
-                    if (volumes.isAdjusted(pkg)) requestScans(*SESSION_SCANS_MS, important = true)
+                    if (!volumes.isAdjusted(pkg)) return@live
+                    expectItsSession(pkg)
+                    requestScans(*SESSION_SCANS_MS, important = true)
                 }
 
                 // A session found playing, or one gone, is news for the car helper either way.
@@ -788,7 +792,10 @@ class AudioControlService : Service() {
         val important = forCar || panelOpen
         val levels = volumes.hasTargets()
         when (change) {
-            PlaybackChanges.Change.MEDIA -> requestScans(*if (levels) PLAYBACK_SCANS_MS else LIST_SCANS_MS, important = important)
+            // With a level set, a player that has just started may be playing too loud right now.
+            PlaybackChanges.Change.MEDIA ->
+                if (levels) requestScans(*PLAYBACK_SCANS_MS, important = important, urgent = true)
+                else requestScans(*LIST_SCANS_MS, important = important)
             // A navigation prompt or the assistant can have a level too: one look, right away.
             PlaybackChanges.Change.OTHER -> requestScans(*if (levels) FIRST_LOOK_MS else LIST_SCANS_MS, important = important)
             // A notification sound holds focus, and the car helper must not cut it off. An alarm
@@ -843,9 +850,30 @@ class AudioControlService : Service() {
      * Asks for a player scan after each of [delaysMs]; see ScanScheduler for how they're merged,
      * spaced and slowed down, and for [important]. Service thread only.
      */
-    private fun requestScans(vararg delaysMs: Long, important: Boolean = false) {
-        scans.request(*delaysMs, important = important)
+    private fun requestScans(vararg delaysMs: Long, important: Boolean = false, urgent: Boolean = false) {
+        scans.request(*delaysMs, important = important, urgent = urgent)
         armScan()
+    }
+
+    /** This app's newest own audio session id (see [expectItsSession]); 0 before the first. */
+    private var ownSessionId = 0
+
+    /**
+     * An adjusted app's media session says it is getting ready to play. Its level goes on the
+     * session ids handed out since the last time this was asked, one of which is most likely
+     * its player's (see SessionIds and AppVolumes.expect), so that it is there before the first
+     * sound. Sessions that have a player already are the scans' business.
+     */
+    private fun expectItsSession(pkg: String) {
+        // Playing at its level already: it has its session. Guessing then would only risk putting
+        // its level on a session another app is about to play on.
+        if (sessions.stateOf(pkg) == PlaybackState.STATE_PLAYING && volumes.hasLiveSession(pkg)) return
+        val newest = runCatching { audioManager.generateAudioSessionId() }.getOrDefault(AudioManager.ERROR)
+        if (newest <= 0) return
+        val fresh = SessionIds.between(ownSessionId, newest)
+        ownSessionId = newest
+        val known = lastDump?.players?.mapTo(HashSet()) { it.sessionId }.orEmpty()
+        volumes.expect(pkg, fresh, known, SystemClock.elapsedRealtime())
     }
 
     private fun armScan() {
@@ -1164,9 +1192,35 @@ class AudioControlService : Service() {
         }
         warnedNoDump = false
         syncVolumes(dump)
+        checkProcesses(dump)
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
         updateProxy()
         publishApps()
+    }
+
+    /**
+     * An effect is kept on a session without a player for as long as its app runs, so the app's
+     * next sound has its level from the start (see AppVolumes). Which processes run comes from
+     * AudioFlinger's dump: the scan's own on Android 17, so there every scan tells; otherwise
+     * one more read now and then, on the dump thread like every dump. This process is always in
+     * that list; a list without it was misread and is ignored.
+     */
+    private fun checkProcesses(dump: AudioDump) {
+        val own = Process.myPid()
+        if (dump.source == AudioDump.AUDIO_FLINGER) {
+            dump.clientPids?.takeIf { own in it }?.let { volumes.processesSeen(it, SystemClock.elapsedRealtime()) }
+            return
+        }
+        if (!volumes.processCheckDue(SystemClock.elapsedRealtime())) return
+        dumpHandler.post {
+            if (stopping) return@post
+            log.guard("running apps") {
+                val pids = AudioDump.raw(this, AudioDump.AUDIO_FLINGER)?.let(AudioDump::clientPidsOf)
+                if (pids != null && own in pids) {
+                    handler.post { live("running apps") { volumes.processesSeen(pids, SystemClock.elapsedRealtime()) } }
+                }
+            }
+        }
     }
 
     /**

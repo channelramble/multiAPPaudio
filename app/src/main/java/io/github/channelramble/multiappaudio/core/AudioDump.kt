@@ -103,6 +103,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
     val focusEvents: List<FocusEvent> =
         if (!focusReadable) emptyList() else focusEventsOf(section(raw, FOCUS_EVENTS, listOf("\n\n")))
 
+    /**
+     * The processes that use audio, when this is AudioFlinger's dump (see [clientPidsOf]); null
+     * for AudioService's dump or when the list isn't there.
+     */
+    val clientPids: Set<Int>? = if (source == AUDIO_FLINGER) clientPidsOf(raw) else null
+
     /** Apps holding focus side by side in multi-audio-focus mode. */
     val multiFocusList: List<FocusEntry> = focusEntries(section(raw, "Multi Audio Focus List:", listOf("\n\n")))
 
@@ -160,6 +166,27 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         /** [Player.usage] when the dump's usage field couldn't be read. */
         const val UNREADABLE_USAGE = "USAGE_-1"
+
+        private const val CLIENTS = "Notification Clients:"
+        private val CLIENT_PID = Regex("""^\s*(\d+)(\s|$)""")
+
+        /**
+         * The process ids in the "Notification Clients" list of an AudioFlinger dump: every process
+         * that has talked to AudioFlinger and is still alive (it registers on its first use of
+         * audio, and AudioFlinger drops it when its binder dies). Each line starts with the pid;
+         * newer builds add the uid and a name. Null when the list isn't in [audioFlingerDump].
+         */
+        fun clientPidsOf(audioFlingerDump: String): Set<Int>? {
+            val from = audioFlingerDump.indexOf(CLIENTS)
+            if (from < 0) return null
+            val pids = HashSet<Int>()
+            for ((i, line) in audioFlingerDump.substring(from + CLIENTS.length).lineSequence().drop(1).withIndex()) {
+                val pid = CLIENT_PID.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                if (pid != null) pids += pid
+                else if (i > 0 || line.none { it.isLetter() }) break // the column header may come first
+            }
+            return pids.takeIf { it.isNotEmpty() }
+        }
 
         private const val FOCUS_EVENTS = "focus commands as seen by MediaFocusControl"
         private val FOCUS_REQUEST = Regex("""requestAudioFocus\(\) from uid/pid \d+/-?\d+ .*?callingPack=(\S+) req=(-?\d+)""")

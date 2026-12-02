@@ -66,8 +66,8 @@ class AppVolumesTest {
     private val log = EventLog()
     private val volumes = AppVolumes({ uid -> packages[uid].orEmpty() }, log, factory)
 
-    private fun player(uid: Int, session: Int, state: String = "started", usage: String = "USAGE_MEDIA") =
-        AudioDump.Player(piid = session, uid = uid, pid = 1, state = state, usage = usage, sessionId = session, muted = "")
+    private fun player(uid: Int, session: Int, state: String = "started", usage: String = "USAGE_MEDIA", pid: Int = 1) =
+        AudioDump.Player(piid = session, uid = uid, pid = pid, state = state, usage = usage, sessionId = session, muted = "")
 
     private fun effectOn(session: Int) = created.last { it.session == session }
 
@@ -189,9 +189,233 @@ class AppVolumesTest {
     }
 
     @Test
-    fun keepsEffectsMinutesNotHours() {
-        // An enabled effect keeps every app off compressed offload on Android 16 and older.
-        assertTrue(AppVolumes.KEEP_MS in 60_000L..5 * 60_000L)
+    fun aLevelWaitsOnAGuessedSessionForTheFirstSound() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        assertEquals(-8f, effectOn(329).engineGain)
+        assertTrue(effectOn(329).enabled)
+        assertEquals(1, volumes.attachedCount())
+        // The app starts playing on it a second later: the same effect is simply its effect now.
+        val before = volumes.attachments
+        volumes.sync(listOf(player(YOUTUBE_UID, 329, pid = 700)), now = 1_000)
+        assertEquals("no second effect", 1, created.size)
+        assertFalse(effectOn(329).released)
+        assertEquals(before + 1, volumes.attachments)
+        assertTrue(volumes.hasLiveSession(YOUTUBE))
+        assertTrue(logLines().last(), logLines().any { it.contains("before its first sound") })
+        // And it is kept and checked like any other from here on.
+        volumes.targets = mapOf(YOUTUBE to -20f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 329, pid = 700)), now = 2_000)
+        assertEquals(-20f, effectOn(329).engineGain)
+    }
+
+    @Test
+    fun aGuessThatIsAnotherAppsComesOffAtOnceAndIsNotMadeAgain() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.sync(listOf(player(SPOTIFY_UID, 329)), now = 500)
+        assertTrue(effectOn(329).released)
+        assertEquals(0, volumes.attachedCount())
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 1_000)
+        assertEquals("not guessed again", 1, created.size)
+    }
+
+    @Test
+    fun aGuessOnARingtoneOrAlarmSessionComesOffToo() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.sync(listOf(player(YOUTUBE_UID, 329, usage = "USAGE_NOTIFICATION_RINGTONE")), now = 500)
+        assertTrue(effectOn(329).released)
+    }
+
+    @Test
+    fun aGuessForOneAdjustedAppThatIsAnothersGetsThatAppsLevel() {
+        volumes.targets = mapOf(YOUTUBE to -8f, SPOTIFY to -20f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.sync(listOf(player(SPOTIFY_UID, 329)), now = 500)
+        assertFalse(effectOn(329).released)
+        assertEquals(-20f, effectOn(329).engineGain)
+        assertTrue(volumes.hasLiveSession(SPOTIFY))
+    }
+
+    @Test
+    fun aGuessNobodyPlaysOnIsDroppedAfterAWhileAndTriedAgainAtTheNextCue() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.sync(emptyList(), now = AppVolumes.EXPECT_MS - 1)
+        assertFalse(effectOn(329).released)
+        volumes.sync(emptyList(), now = AppVolumes.EXPECT_MS)
+        assertTrue(effectOn(329).released)
+        // The app took its session number when it was opened; it's played long after.
+        volumes.expect(YOUTUBE, fresh = emptyList(), known = emptySet(), now = AppVolumes.EXPECT_MS + 60_000)
+        assertEquals(2, created.size)
+        assertFalse(effectOn(329).released)
+    }
+
+    @Test
+    fun eachCueKeepsTheWaitingLevelLonger() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.expect(YOUTUBE, fresh = emptyList(), known = emptySet(), now = AppVolumes.EXPECT_MS - 1_000)
+        volumes.sync(emptyList(), now = AppVolumes.EXPECT_MS + 1_000)
+        assertEquals(1, created.size)
+        assertFalse(effectOn(329).released)
+    }
+
+    @Test
+    fun sessionsThatHaveAPlayerAreNotGuessed() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(321, 329), known = setOf(321), now = 0)
+        assertEquals(listOf(329), created.map { it.session })
+    }
+
+    @Test
+    fun onceTheAppsSessionIsKnownItsOtherGuessesGo() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(321, 329), known = emptySet(), now = 0)
+        volumes.sync(listOf(player(YOUTUBE_UID, 329)), now = 500)
+        assertTrue(effectOn(321).released)
+        assertFalse(effectOn(329).released)
+        assertEquals(1, volumes.attachedCount())
+    }
+
+    @Test
+    fun noGuessesForAnAppAt100PercentAndNoneLeftWhenItGoesBackToIt() {
+        volumes.targets = emptyMap()
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        assertEquals(0, created.size)
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.targets = emptyMap()
+        volumes.sync(emptyList(), now = 500)
+        assertTrue(effectOn(329).released)
+    }
+
+    @Test
+    fun aSessionAndroidRefusesIsLeftToTheScans() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        refuse = true
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        assertEquals(0, volumes.attachedCount())
+        refuse = false
+        volumes.sync(listOf(player(YOUTUBE_UID, 329)), now = 500)
+        assertEquals(-8f, effectOn(329).engineGain)
+    }
+
+    @Test
+    fun stoppingReleasesWaitingLevelsToo() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.expect(YOUTUBE, fresh = listOf(329), known = emptySet(), now = 0)
+        volumes.releaseAll()
+        assertTrue(effectOn(329).released)
+        assertEquals(0, volumes.attachedCount())
+    }
+
+    @Test
+    fun playingAgainHoursAfterAPauseStillHasItsLevelFromTheStart() {
+        // The app let go of its player after a pause; three minutes later, as one test build
+        // dropped the effect, its next track started loud. The effect has to still be there.
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.sync(emptyList(), now = 60_000)
+        volumes.sync(emptyList(), now = 5 * 60 * 60_000L)
+        assertFalse(effectOn(101).released)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 5 * 60 * 60_000L + 1_000)
+        assertEquals("the same effect, never a new one", 1, created.size)
+    }
+
+    @Test
+    fun aKeptEffectGoesOnceItsAppHasClosed() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.processesSeen(setOf(1, 700, 900), now = 40_000)
+        volumes.sync(emptyList(), now = 60_000)
+        volumes.processesSeen(setOf(1, 700, 900), now = 400_000)
+        assertFalse("still running: kept", effectOn(101).released)
+        volumes.processesSeen(setOf(1, 900), now = 800_000)
+        assertTrue("its session id died with its process", effectOn(101).released)
+        assertEquals(0, volumes.attachedCount())
+        assertTrue(logLines().last(), logLines().last().contains("its app has closed"))
+    }
+
+    @Test
+    fun aRunningAppsEffectIsKeptPastTheUsualLimit() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.processesSeen(setOf(700), now = 40_000)
+        volumes.sync(emptyList(), now = AppVolumes.KEEP_MS + 60_000)
+        assertFalse(effectOn(101).released)
+        volumes.sync(emptyList(), now = AppVolumes.KEEP_RUNNING_MS)
+        assertTrue(effectOn(101).released)
+    }
+
+    @Test
+    fun anAppNeverSeenRunningIsLeftToTheTimeLimit() {
+        // Its process was gone before any list was read: the list can't say it ever was in one.
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.sync(emptyList(), now = 10_000)
+        volumes.processesSeen(setOf(1, 900), now = 40_000)
+        assertFalse(effectOn(101).released)
+        volumes.processesSeen(setOf(1, 900), now = 400_000)
+        assertFalse(effectOn(101).released)
+        volumes.sync(emptyList(), now = 10_000 + AppVolumes.KEEP_MS)
+        assertTrue(effectOn(101).released)
+    }
+
+    @Test
+    fun aPlayingAppMissingFromTheListIsNeverTakenForClosed() {
+        // A list that leaves out a process that is playing can't speak for it later either.
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.processesSeen(setOf(1, 900), now = 40_000)
+        volumes.sync(emptyList(), now = 60_000)
+        volumes.processesSeen(setOf(1, 900), now = 400_000)
+        assertFalse(effectOn(101).released)
+        assertFalse("and it isn't asked about again", volumes.processCheckDue(now = 4_000_000))
+    }
+
+    @Test
+    fun aPlayingAppIsNeverReleasedByTheList() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        volumes.processesSeen(setOf(700), now = 40_000)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 60_000)
+        volumes.processesSeen(setOf(1), now = 70_000)
+        assertFalse(effectOn(101).released)
+    }
+
+    @Test
+    fun looksForRunningAppsSoonAfterAnEffectGoesOnThenWhileOneIsKept() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        assertFalse("nothing attached", volumes.processCheckDue(now = 0))
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        assertFalse("not in the first moments", volumes.processCheckDue(now = 1_000))
+        assertTrue(volumes.processCheckDue(now = AppVolumes.FIRST_PROCESS_CHECK_MS))
+        assertFalse("asked once", volumes.processCheckDue(now = AppVolumes.FIRST_PROCESS_CHECK_MS + 1_000))
+        volumes.processesSeen(setOf(700), now = AppVolumes.FIRST_PROCESS_CHECK_MS + 2_000)
+        // Playing and known to run: nothing to ask.
+        assertFalse(volumes.processCheckDue(now = 3_600_000))
+        // Kept without a player: every few minutes.
+        volumes.sync(emptyList(), now = 3_600_000)
+        assertTrue(volumes.processCheckDue(now = 3_600_000))
+        volumes.processesSeen(setOf(700), now = 3_600_100)
+        assertFalse(volumes.processCheckDue(now = 3_600_000 + AppVolumes.PROCESS_CHECK_MS - 1))
+        assertTrue(volumes.processCheckDue(now = 3_600_000 + AppVolumes.PROCESS_CHECK_MS))
+    }
+
+    @Test
+    fun aListThatNeverComesIsAskedForLessOften() {
+        volumes.targets = mapOf(YOUTUBE to -8f)
+        volumes.sync(listOf(player(YOUTUBE_UID, 101, pid = 700)), now = 0)
+        var now = 0L
+        var asked = 0
+        repeat(120) { // an hour of scans every 30 s, and no list ever read
+            now += 30_000
+            if (volumes.processCheckDue(now)) asked++
+        }
+        assertEquals(AppVolumes.UNANSWERED_CHECKS, asked)
+        assertTrue(volumes.processCheckDue(now + AppVolumes.PROCESS_CHECK_SLOW_MS))
     }
 
     @Test

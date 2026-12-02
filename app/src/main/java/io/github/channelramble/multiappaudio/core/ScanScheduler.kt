@@ -12,6 +12,9 @@ import java.util.TreeSet
  *   like 0, 120, 300, 550 ms means to look at each of those moments.
  * * **A scan starts no sooner than twice what the last one took after that one ended**, so the
  *   audio services spend at most a third of their time dumping, however slow a dump is that day.
+ *   An urgent request skips that wait once: a player has just started, and every moment until its
+ *   scan is a moment it plays at the wrong level. On a Pixel 10 Pro Fold a dump takes 40 to 230
+ *   ms while music starts, so the wait was up to half a second of loud sound.
  * * **A budget turns a stream of scans into a trickle.** [BUDGET] scans can run back to back and
  *   one is earned back every [REFILL_MS]. If the budget stays nearly empty for [SLOW_AFTER_MS]
  *   (some app keeps starting and stopping players: a game, endless scrolling) and none of those
@@ -35,6 +38,9 @@ class ScanScheduler(private val clock: () -> Long) {
     /** Since when the budget has been nearly empty with nothing new found, or null. */
     private var lowSince: Long? = null
 
+    /** An urgent request is waiting: the next scan needn't keep its distance from the last. */
+    private var urgent = false
+
     /** A scan has [start]ed and not [finished] yet. */
     val isRunning: Boolean get() = running
 
@@ -56,11 +62,13 @@ class ScanScheduler(private val clock: () -> Long) {
      * Asks for a scan after each of [delaysMs] from now. [important]: a specific sign that a look
      * is needed (an adjusted app's media session getting ready to play, an output change, the
      * car, someone looking at the panel), not one of the playback callback's many changes. It
-     * ends a slowdown.
+     * ends a slowdown. [urgent]: a player has just started playing, so the first of these scans
+     * starts as soon as no other is running, while the budget lasts.
      */
-    fun request(vararg delaysMs: Long, important: Boolean = false) {
+    fun request(vararg delaysMs: Long, important: Boolean = false, urgent: Boolean = false) {
         val now = clock()
         if (important) lowSince = null
+        if (urgent) this.urgent = true
         // Only scans queued before this request can cover its times, so a schedule is kept whole.
         val added = ArrayList<Long>(delaysMs.size)
         for (delay in delaysMs) {
@@ -85,6 +93,7 @@ class ScanScheduler(private val clock: () -> Long) {
         budget = (budget - 1).coerceAtLeast(0.0)
         if (budget < LOW_BUDGET && lowSince == null) lowSince = now
         running = true
+        urgent = false
         return true
     }
 
@@ -104,6 +113,7 @@ class ScanScheduler(private val clock: () -> Long) {
         if (running) return null
         val first = due.firstOrNull() ?: return null
         val end = lastEnd ?: return first
+        if (urgent && budget >= 1) return first
         val spacing = 2 * lastTookMs
         val gap = if (budget >= 1) maxOf(MIN_GAP_MS, spacing) else maxOf(refillMs(now), spacing)
         return maxOf(first, end + gap.coerceAtMost(MAX_GAP_MS))

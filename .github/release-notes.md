@@ -5,6 +5,11 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### Since the 0.6.0-rc8 test build
 
+- **No more loud starts** (new in rc10). In rc9 an app's level was dropped after 3 minutes
+  without sound, so playing again after a longer pause began at full volume and then dropped. The
+  level now stays for as long as the app is running. And when an app has just been opened, its
+  level is in place before its first sound, where it used to arrive 0.1 to 0.2 seconds late
+  (needs media control, the notification-access line of the setup).
 - **Pass-through apps pause when Android Auto disconnects**, as every other app does when the
   phone leaves the car. New switch, on by default: **Android Auto > Pause pass-through apps when
   Android Auto disconnects**.
@@ -28,13 +33,14 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   earlier saved have nothing taken out, so they aren't listed; the helper deletes them after two
   weeks. A full report now has the Bluetooth app's own state too: each device, and the volume
   Android remembers for it.
-- **Less work in the background.** The helper reads the audio state far less often, and an idle
-  app's volume effect goes after 3 minutes instead of 6 hours.
+- **Less work in the background.** The helper reads the audio state far less often.
 - **Keep the App volume notification** switched off now shows a plain "Helper running for …"
   notification instead of the controls.
 
 ### What to try in this build
 
+- **Loud starts.** Turn an app down, close it (swipe it away), open it and press play: the first
+  sound should already be quiet. Pause for five minutes or more, then play: the same.
 - **In the car**, as with rc8: YouTube on its own should be heard. Switch the car to the radio: it
   should stay there. Pause YouTube for more than 3 seconds, then play: the car should come back to
   the phone.
@@ -52,9 +58,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 
 - **New tracks no longer start loud.** An app's level used to be taken off when its track ended
   and put back a moment after the next one started, so each new video or song began at full
-  volume. The level now stays attached to the app's audio between tracks, goes on before a new
-  player makes a sound whenever Android shows it in time, and is applied the instant playback
-  changes instead of 0.3 seconds later.
+  volume. The level now stays attached to the app's audio for as long as the app is running, is
+  put in place before a freshly opened app makes its first sound (with media control granted),
+  and is otherwise applied the instant playback changes instead of 0.3 seconds later.
 - **An app's level is only for its media.** Its calls, ringtones, alarms, notifications and
   accessibility sounds are left alone, so turning a messaging app down can't silence its ringtone.
 - **Pass-through apps are heard in the car.** Android Auto only asks the car for its audio when an

@@ -165,19 +165,22 @@ helper** channel. It still says when the phone's media volume is 0.
   can control it for a given app's audio. App volume takes it back once, and while it has it, the
   equalizer doesn't change that app's sound. If the equalizer takes it again, the app shows
   **Can't adjust**: turn the equalizer off for that app, or leave that app at 100% here.
-* **The first sound after opening an app.** An app that has just been opened can play a moment at
-  full volume before its level applies, because Android only reveals a new audio session once it
-  exists. With media control granted the app usually catches it while the track is still loading.
-  After that first time the level is already in place for everything the app plays.
+* **The first sound after opening an app.** With media control granted, an app's level is in
+  place before its first sound: the app sees a media app getting ready and puts the level on the
+  audio session it is about to use. Without media control it can only find the session once it
+  plays, so the first 0.1 to 0.2 seconds after opening an app come out at full volume. Either
+  way, after that first time the level stays in place for everything the app plays, for as long
+  as the app is running.
 * **Force stop and Clear storage don't undo app volumes.** If the helper is stopped without a
   chance to clean up (Force stop, Stop in Quick Settings' active apps, Clear storage, a crash),
   Android keeps each adjusted app at its last level until that app closes its audio. Open
   Multi-App Audio to bring the helper back: it takes the levels over again and puts apps you no
   longer adjust back to 100%. Before uninstalling, tap **Reset all to 100%**.
-* **Battery and sound effects while an app is adjusted.** Up to Android 16 QPR1, while an app
-  you've turned up or down has a player, and for 3 minutes after, no app's music can use
-  compressed offload, the phone's low-power way of playing music, so long listening with the
-  screen off uses a little more battery. From Android 16 QPR2 on, only the adjusted app's own music
+* **Battery and sound effects while an app is adjusted.** An app's level stays on its audio for
+  as long as that app is running (or 6 hours after its last sound, where the phone can't tell),
+  so its next track never starts loud. Up to Android 16 QPR1 that has a small cost: in that
+  time no app's music can use compressed offload, the phone's low-power way of playing music,
+  so long listening with the screen off uses a little more battery. From Android 16 QPR2 on, only the adjusted app's own music
   is affected. And like any equalizer app, the effect can make Android pause a sound effect set
   for the whole phone on that output while it's on (on the razr fold 2026, Dolby wasn't paused).
 * **Music stays quieter after a navigation prompt.** This is an Android 16/17 bug in multi-app

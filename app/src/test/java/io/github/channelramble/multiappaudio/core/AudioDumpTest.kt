@@ -429,4 +429,34 @@ class AudioDumpTest {
         val readable = AudioDump.Capture(AudioDump.parse("  players:\n\n", AudioDump.AUDIO_SERVICE), null, 12)
         assertNull(readable.problem)
     }
+
+    @Test
+    fun readsTheProcessesThatUseAudio() {
+        // As the razr (Android 16) and the Pixel 10 Pro Fold (Android 17) print it.
+        val dump = """
+            Start begin: 11-28 14:19:55.977
+            Notification Clients:
+               pid    uid  name
+              2439   1041  audioserver
+              3808   1000  android.uid.system
+             31079  10387  com.google.android.apps.youtube.music
+            Global session refs:
+              session  cnt     pid    uid  name
+                  401    1   31079  10387  com.google.android.apps.youtube.music
+        """.trimIndent()
+        assertEquals(setOf(2439, 3808, 31079), AudioDump.clientPidsOf(dump))
+        assertEquals(setOf(2439, 3808, 31079), AudioDump.parse(dump, AudioDump.AUDIO_FLINGER).clientPids)
+        assertNull("AudioService's dump has no such list", AudioDump.parse(dump, AudioDump.AUDIO_SERVICE).clientPids)
+    }
+
+    @Test
+    fun readsAnOlderListWithPidsAlone() {
+        assertEquals(setOf(612, 1873), AudioDump.clientPidsOf("Notification Clients:\n     pid\n     612\n    1873\nGlobal session refs:\n  session   pid count\n       17  1873     1\n"))
+    }
+
+    @Test
+    fun noListOfProcessesIsNotAnEmptyOne() {
+        assertNull(AudioDump.clientPidsOf("Hardware status: 0\n"))
+        assertNull(AudioDump.clientPidsOf("Notification Clients:\n   pid    uid  name\nGlobal session refs:\n"))
+    }
 }

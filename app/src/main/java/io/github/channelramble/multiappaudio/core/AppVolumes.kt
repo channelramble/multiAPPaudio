@@ -17,20 +17,31 @@ import kotlin.math.roundToInt
  * session that also carries a call, a ringtone, an alarm, a notification or an accessibility sound
  * is left alone, and loses its effect if it had one: an app's level must never silence its ringtone.
  *
- * Three things keep the level right from the first sample instead of a moment after it:
+ * Four things keep the level right from the first sample instead of a moment after it:
+ *
+ * * **A level can go on a session before anything plays on it.** A scan can only find a session
+ *   once it has a player, and an app that has just started creates its player and starts it
+ *   within 2 ms (YouTube Music on a Pixel 10 Pro Fold), so its first 0.1 to 0.2 s came out at full
+ *   volume: loud, then dropping. But Android numbers sessions in order, and an app takes its
+ *   number as it builds its player, most often before its media session appears, which is close
+ *   to a second before its first sound. [expect] puts the level on the numbers handed out
+ *   since the last look, and Android moves an effect that waits on a session to the session's
+ *   first player before it makes a sound. A guess is confirmed, or dropped, by the next scans.
  *
  * * **Idle sessions get the effect too.** A player that exists but hasn't started yet is already
  *   listed, so a scan that sees it attaches before playback begins.
- * * **Effects stay on a session for a while after its player goes away.** Players come and go (a
- *   new track, a seek, a format change) while the app keeps its session id. Android parks an
- *   effect whose session has no player and puts it back on the next player created with that id,
- *   before any sound comes out (AudioFlinger#createTrack). Dropping the effect in between, as this
- *   class used to, meant every new track started at full volume until the next scan. Session ids
- *   aren't handed to another app while an effect holds them, so a kept effect can't land on the
- *   wrong app. It goes after [KEEP_MS], though: Android 16 and older give no app a
+ * * **Effects stay on a session after its player goes away, for as long as its app runs.**
+ *   Players come and go (a new track, a seek, playing again after a long pause) while the app
+ *   keeps its session id. Android parks an effect whose session has no player and puts it back on
+ *   the next player created with that id, before any sound comes out (AudioFlinger#createTrack).
+ *   Without the effect, that player starts at full volume until a scan finds it, a moment later:
+ *   the start is heard loud, then drops. Session ids aren't handed to another app while an
+ *   effect holds them, so a kept effect can't land on the wrong app. A session id dies with its
+ *   app's process, though, and a kept effect has a cost: Android 16 and older give no app a
  *   compressed-offload output while an effect that can't be offloaded is enabled on any session
- *   (EffectDescriptorCollection::isNonOffloadableEffectEnabled), and the six hours effects used to
- *   be kept meant hours of music decoded on the CPU.
+ *   (EffectDescriptorCollection::isNonOffloadableEffectEnabled). So a kept effect goes once its
+ *   app's process is gone ([processesSeen]), and otherwise only after [KEEP_RUNNING_MS], or
+ *   [KEEP_MS] where the phone can't tell whether the app still runs.
  * * **Effects are checked, not trusted.** The engine can be rebuilt under us (a route change moves
  *   the session to another output; the audio server restarts), which resets or kills the effect.
  *   Each sync repairs what it finds: a reset gain is set again, a dead effect is replaced. Between
@@ -62,11 +73,19 @@ class AppVolumes(
         NO_SESSION,
     }
 
-    private class Attached(val pkg: String, val effect: GainEffect, var gainDb: Float, var seenAt: Long) {
+    private class Attached(val pkg: String, var pid: Int, val effect: GainEffect, var gainDb: Float, var seenAt: Long) {
         /** Whether the last sync saw a player on this session. */
         var live = true
         var checkedAt = 0L
         var controlLost = false
+        val since = seenAt
+
+        /**
+         * Whether the process that owns the session ([pid]) was in the last list of running
+         * audio processes ([processesSeen]): null until a list has been read, false when the
+         * lists can't speak for it (it had a player and still wasn't in one).
+         */
+        var running: Boolean? = null
     }
 
     private class Failure(val pkg: String, val firstAt: Long) {
@@ -103,6 +122,15 @@ class AppVolumes(
     /** session id -> its leftover effect. */
     private val leftovers = HashMap<Int, Leftover>()
 
+    /** A level put on a session ahead of its first sound (see [expect]). */
+    private class Expected(val pkg: String, val effect: GainEffect, val gainDb: Float, var until: Long)
+
+    /** session id -> the level waiting there for an app's first sound. */
+    private val expected = HashMap<Int, Expected>()
+
+    /** package -> the sessions last guessed to be its next, tried again at its next cue. */
+    private val guesses = HashMap<String, List<Int>>()
+
     private val quiet = QuietLog(log)
 
     /** package -> gain in dB; packages at 0 dB are simply left alone. */
@@ -118,6 +146,7 @@ class AppVolumes(
         val packagesOf = { uid: Int -> owners.getOrPut(uid) { packagesForUid(uid) } }
 
         val live = HashMap<Int, String>() // session id -> package, for adjusted apps only
+        val pids = HashMap<Int, Int>() // session id -> the process its player belongs to
         val notApps = HashSet<Int>() // sessions that also carry audio that isn't an app's own
         val uids = HashMap<Int, Int>() // every session with a player -> its uid
         val sharedOnly = HashSet<String>() // adjusted apps with a started player that has no session
@@ -130,7 +159,10 @@ class AppVolumes(
             }
             val pkg = packagesOf(p.uid).firstOrNull { isAdjusted(it) } ?: continue
             when {
-                p.sessionId > 0 -> live[p.sessionId] = pkg
+                p.sessionId > 0 -> {
+                    live[p.sessionId] = pkg
+                    pids[p.sessionId] = p.pid
+                }
                 // SoundPool up to Android 16: its tracks' own sessions aren't listed anywhere.
                 p.state == "started" -> sharedOnly += pkg
             }
@@ -139,6 +171,7 @@ class AppVolumes(
         noSession = sharedOnly - live.values.toSet()
 
         clearLeftovers(uids, live, packagesOf, now)
+        settleExpected(uids, live, pids, now)
 
         for ((session, a) in attached.entries.toList()) {
             val gain = targets[a.pkg] ?: 0f
@@ -146,9 +179,17 @@ class AppVolumes(
             when {
                 gain == 0f -> release(session, "back to 100%", now)
                 session in notApps -> release(session, "it also plays a call, ringtone, alarm or system sound", now)
-                !isLive && now - a.seenAt >= KEEP_MS -> release(session, "unused for a while", now)
+                !isLive && now - a.seenAt >= (if (a.running == true) KEEP_RUNNING_MS else KEEP_MS) ->
+                    release(session, "unused for a long while", now)
                 else -> {
-                    if (isLive) a.seenAt = now
+                    if (isLive) {
+                        a.seenAt = now
+                        val pid = pids[session] ?: a.pid
+                        if (pid != a.pid) {
+                            a.pid = pid
+                            a.running = null
+                        }
+                    }
                     a.live = isLive
                     maintain(session, a, gain, now, verify)
                 }
@@ -162,7 +203,7 @@ class AppVolumes(
         retaken.retainAll(attached.keys + live.keys)
         for ((session, pkg) in live) {
             if (session in attached) continue
-            if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, targets.getValue(pkg), now)
+            if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, pids[session] ?: 0, targets.getValue(pkg), now)
         }
 
         dropExtraKept(now)
@@ -189,6 +230,152 @@ class AppVolumes(
         }
         return lost
     }
+
+    /**
+     * [pkg], an adjusted app, is getting ready to play (its media session appeared, started
+     * loading or changed track): puts its level on the sessions it may be about to use, so the
+     * level is there before the first sound. [fresh]: session ids handed out since the last call
+     * (see [SessionIds]); [known]: sessions that have a player already, which the scans deal with.
+     * The guesses made for [pkg] last time are tried again, since an app can take its session
+     * number long before it plays.
+     *
+     * A guess can be wrong. Most wrong ones are numbers nothing ever plays on, and the level
+     * waits there unheard until it's dropped after [EXPECT_MS]. If another app's sound does come
+     * up on one, the scan its start causes takes the level off again (the same fraction of a
+     * second, at most, that the right app would otherwise have played too loud), and that number
+     * isn't guessed again. [now] is elapsedRealtime.
+     */
+    fun expect(pkg: String, fresh: List<Int>, known: Set<Int>, now: Long) {
+        val gain = targets[pkg] ?: 0f
+        if (gain == 0f) return
+        val ids = (guesses[pkg].orEmpty() + fresh).distinct()
+            .filter { it > 0 && it !in known && it !in refuted }.takeLast(MAX_GUESSES)
+        if (ids.isEmpty()) {
+            guesses.remove(pkg)
+            return
+        }
+        guesses[pkg] = ids
+        for (id in ids) {
+            if (id in attached) continue
+            val waiting = expected[id]
+            if (waiting != null) {
+                if (waiting.pkg == pkg) waiting.until = now + EXPECT_MS
+                continue
+            }
+            if (expected.size >= MAX_EXPECTED) break
+            try {
+                val effect = factory.create(id, gain) {}
+                try {
+                    effect.apply(gain)
+                    effect.enabled = true
+                } catch (t: Throwable) {
+                    effect.release()
+                    throw t
+                }
+                expected[id] = Expected(pkg, effect, gain, now + EXPECT_MS)
+            } catch (t: Throwable) {
+                // Android won't take an effect on that number: the scans find the session instead.
+            }
+        }
+    }
+
+    /** Session numbers that turned out to be another app's, so they aren't guessed again. */
+    private val refuted = LinkedHashSet<Int>()
+
+    /**
+     * Sorts out the levels [expect] put on sessions ahead of time, now that a scan shows who
+     * plays where. One on a session of an adjusted app becomes that app's effect like any other
+     * (at that app's level, if the guess was for another app). One on a session with any other
+     * player comes off at once, and one nobody has played on comes off after [EXPECT_MS].
+     */
+    private fun settleExpected(uids: Map<Int, Int>, live: Map<Int, String>, pids: Map<Int, Int>, now: Long) {
+        for ((session, e) in expected.entries.toList()) {
+            val pkg = live[session]
+            when {
+                pkg != null -> {
+                    expected.remove(session)
+                    val gain = targets.getValue(pkg)
+                    try {
+                        if (gain != e.gainDb) e.effect.apply(gain)
+                        attached[session] = Attached(pkg, pids[session] ?: 0, e.effect, gain, now).also { it.checkedAt = now }
+                        attachments++
+                        failures.remove(session)
+                        refusedGone.remove(pkg)
+                        quiet.add(pkg, "attached", now, "$pkg: its level was on session $session before its first sound (${"%+.1f".format(gain)} dB)")
+                    } catch (t: Throwable) {
+                        // Dead already; the attach further down puts a new one on.
+                        attached.remove(session)
+                        runCatching { e.effect.release() }
+                    }
+                }
+                session in uids -> {
+                    expected.remove(session)
+                    e.effect.release()
+                    refuted += session
+                    while (refuted.size > MAX_REFUTED) refuted.remove(refuted.first())
+                    log.add("volume", "session $session turned out not to be ${e.pkg}'s: took its level off again")
+                }
+                now >= e.until || !isAdjusted(e.pkg) -> {
+                    expected.remove(session)
+                    e.effect.release()
+                }
+            }
+        }
+        // An app whose session is known needs no guesses: the ones left for it were wrong.
+        for (pkg in live.values.toSet()) {
+            if (guesses.remove(pkg) == null) continue
+            for ((session, e) in expected.entries.toList()) {
+                if (e.pkg != pkg) continue
+                expected.remove(session)
+                e.effect.release()
+            }
+        }
+    }
+
+    /**
+     * Whether it's time to look at which audio processes are running, for [processesSeen]: soon
+     * after a new effect went on, so its app is known to be in the list at all, and every
+     * [PROCESS_CHECK_MS] while an effect is kept for a session without a player. Counts as
+     * asked once it says yes. A list that never comes (the dump can't be read) is asked for less
+     * and less often. [now] is elapsedRealtime.
+     */
+    fun processCheckDue(now: Long): Boolean {
+        val open = attached.values.filter { it.pid > 0 && it.running != false }
+        val wanted = when {
+            open.any { it.running == null && now - it.since >= FIRST_PROCESS_CHECK_MS } -> FIRST_PROCESS_CHECK_MS
+            open.any { !it.live } -> PROCESS_CHECK_MS
+            else -> return false
+        }
+        val every = if (unansweredChecks >= UNANSWERED_CHECKS) PROCESS_CHECK_SLOW_MS else wanted
+        if (now - processesAskedAt < every) return false
+        processesAskedAt = now
+        unansweredChecks++
+        return true
+    }
+
+    /**
+     * The processes that use audio right now ([pids], from AudioFlinger's list of its clients; a
+     * process is in it from its first sound until it dies). A kept effect whose app was in an
+     * earlier list and is gone from this one is released: its session id died with the process,
+     * so nothing will ever play through it again. An app that was never seen in a list, or that
+     * had a player without being in one, is left to the time limit. [now] is elapsedRealtime.
+     */
+    fun processesSeen(pids: Set<Int>, now: Long) {
+        unansweredChecks = 0
+        for ((session, a) in attached.entries.toList()) {
+            if (a.pid <= 0) continue
+            when {
+                a.pid in pids -> a.running = true
+                a.running == true && !a.live -> release(session, "its app has closed", now)
+                // Not listed though it has a player, or never seen listed: the list can't tell.
+                a.running == null -> a.running = false
+            }
+        }
+        quiet.flush(now)
+    }
+
+    private var processesAskedAt = Long.MIN_VALUE / 2
+    private var unansweredChecks = 0
 
     /**
      * Sessions carrying a gain effect that no app holds anymore, as [LeftoverEffects] finds them
@@ -232,6 +419,9 @@ class AppVolumes(
 
     fun isAdjusted(pkg: String): Boolean = (targets[pkg] ?: 0f) != 0f
 
+    /** Whether [pkg] has its level on a session that had a player at the last [sync]. */
+    fun hasLiveSession(pkg: String): Boolean = attached.values.any { it.pkg == pkg && it.live }
+
     /**
      * How many times an effect has been put on a session so far, to tell whether a [sync] found a
      * new one. [attachedCount] can't: once [MAX_EFFECTS] are kept, a new one pushes the oldest out.
@@ -239,10 +429,13 @@ class AppVolumes(
     var attachments = 0L
         private set
 
-    /** Sessions with an effect on them, playing or parked. */
-    fun attachedCount(): Int = attached.size
+    /** Sessions with an effect on them: playing, parked, or waiting for a first sound. */
+    fun attachedCount(): Int = attached.size + expected.size
 
     fun releaseAll() {
+        expected.values.forEach { it.effect.release() }
+        expected.clear()
+        guesses.clear()
         if (attached.isEmpty()) return
         val perApp = attached.values.groupingBy { it.pkg }.eachCount()
         attached.values.forEach { it.effect.release() }
@@ -257,9 +450,11 @@ class AppVolumes(
             else -> ""
         }
         "${a.pkg} session $session: ${"%+.1f".format(a.gainDb)} dB$state"
+    } + expected.entries.sortedBy { it.key }.map { (session, e) ->
+        "${e.pkg} session $session: ${"%+.1f".format(e.gainDb)} dB, waiting for its first sound"
     }
 
-    private fun attach(session: Int, pkg: String, gain: Float, now: Long) {
+    private fun attach(session: Int, pkg: String, pid: Int, gain: Float, now: Long) {
         try {
             val effect = factory.create(session, gain) { granted ->
                 log.add("volume", "$pkg: ${if (granted) "got back" else "another app took"} control of session $session")
@@ -272,7 +467,7 @@ class AppVolumes(
                 effect.release()
                 throw t
             }
-            attached[session] = Attached(pkg, effect, gain, now).also { it.checkedAt = now }
+            attached[session] = Attached(pkg, pid, effect, gain, now).also { it.checkedAt = now }
             attachments++
             failures.remove(session)
             refusedGone.remove(pkg)
@@ -303,7 +498,7 @@ class AppVolumes(
                     attached.remove(session)
                     a.effect.release()
                     log.add("volume", "${a.pkg}: another app's effect controls session $session, taking it back once")
-                    attach(session, a.pkg, gain, now)
+                    attach(session, a.pkg, a.pid, gain, now)
                     return
                 }
                 a.controlLost = true
@@ -404,10 +599,33 @@ class AppVolumes(
         private const val RETRY_MAX_SHIFT = 5 // backoff tops out at a minute
 
         /**
-         * How long an effect is kept on a session that has no player: long enough for a track
-         * change, a seek or a stall, short enough not to hold off compressed offload for long.
+         * How long an effect is kept on a session that has no player when the phone can't tell
+         * whether its app still runs: as long as an app plausibly keeps a player around between
+         * uses. Three minutes, as one test build had it, brought the loud starts back: playing
+         * again after a longer pause began at full volume.
          */
-        const val KEEP_MS = 3 * 60_000L
+        const val KEEP_MS = 6 * 60 * 60_000L
+
+        /** The same for an app that is known to be running; only a reused process id needs a limit at all. */
+        const val KEEP_RUNNING_MS = 24 * 60 * 60_000L
+
+        /** How long a level waits on a guessed session for a first sound (see [expect]); each cue starts it again. */
+        const val EXPECT_MS = 10 * 60_000L
+
+        /** Most sessions guessed for one app at a time, most levels waiting in all, and wrong guesses remembered. */
+        const val MAX_GUESSES = 6
+        const val MAX_EXPECTED = 12
+        const val MAX_REFUTED = 64
+
+        /** How long after an effect went on its app's process is first looked for (see [processCheckDue]). */
+        const val FIRST_PROCESS_CHECK_MS = 5_000L
+
+        /** How often the running processes are looked at while an effect is kept without a player. */
+        const val PROCESS_CHECK_MS = 5 * 60_000L
+
+        /** The same once [UNANSWERED_CHECKS] looks in a row got no list. */
+        const val PROCESS_CHECK_SLOW_MS = 60 * 60_000L
+        const val UNANSWERED_CHECKS = 3
 
         /** Most kept effects per app; see [dropExtraKept]. */
         const val MAX_KEPT_PER_APP = 4

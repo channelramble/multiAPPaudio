@@ -64,6 +64,49 @@ class ScanSchedulerTest {
     }
 
     @Test
+    fun aPlayerThatJustStartedDoesntWaitOutTheLastScansGap() {
+        // A slow dump (200 ms, as on a Pixel 10 Pro Fold while music starts) ends, and a player
+        // starts right after: its scan used to wait 400 ms more, with the player at full volume.
+        dumpMs = 200
+        scans.request(0)
+        runUntil(250)
+        assertEquals(listOf(0L), ran)
+        scans.request(0, urgent = true)
+        assertEquals(now, scans.nextAt())
+        runUntil(450)
+        assertEquals(listOf(0L, 250L), ran)
+        // Once only: the scan after that keeps its distance again.
+        scans.request(0)
+        assertEquals(t0 + 450 + 400, scans.nextAt())
+    }
+
+    @Test
+    fun anUrgentScanStillWaitsForTheOneThatIsRunning() {
+        dumpMs = 200
+        scans.request(0)
+        assertTrue(scans.start())
+        now += 50
+        scans.request(0, urgent = true)
+        assertNull("never two dumps at once", scans.nextAt())
+        now += 150
+        scans.finished(200)
+        assertTrue("but right after it", scans.nextAt()!! <= now)
+    }
+
+    @Test
+    fun urgencyDoesntOutrunTheBudget() {
+        dumpMs = 1
+        repeat(BUDGET) {
+            scans.request(0, urgent = true)
+            runUntil(now - t0)
+        }
+        val used = ran.size
+        scans.request(0, urgent = true)
+        runUntil(now - t0 + 10)
+        assertEquals("out of budget: it waits like any other", used, ran.size)
+    }
+
+    @Test
     fun aBurstOfEventsSharesOneSchedule() {
         scans.request(*PLAYBACK)
         now += 10
