@@ -182,6 +182,10 @@ class MainActivity : Activity() {
     private lateinit var stepValue: TextView
     private lateinit var multiStatus: TextView
     private lateinit var multiNote: TextView
+    private lateinit var multiSummary: TextView
+    private lateinit var multiPassStatus: TextView
+    private lateinit var multiPassButton: View
+    private lateinit var multiMore: View
     private lateinit var multiTurnOn: CommandBlock
     private lateinit var resumeSwitch: Switch
     private lateinit var aaStatus: TextView
@@ -472,47 +476,49 @@ class MainActivity : Activity() {
 
         column.addView(card("Multi-app audio") {
             multiStatus = statusLine().also { addView(it) }
-            addView(
-                summary(
-                    "Media apps play together instead of pausing each other. Calls, alarms and " +
-                        "navigation still interrupt."
-                )
-            )
+            multiSummary = summary("").also { addView(it) }
             multiNote = summary("").also { addView(it) }
+            // Where the mode can't be used, what does the job instead, right here.
+            multiPassStatus = statusLine().also { addView(it) }
+            multiPassButton = flatButton("Choose pass-through apps") { pickApps(Pick.PASS_THROUGH) }.also { addView(it) }
             multiTurnOn = CommandBlock("Turn on, then reboot once:").also { addView(it.view) }
             resumeSwitch = switch("Resume media after calls", config.resumeAfterCall) { on ->
                 config.resumeAfterCall = on
                 AudioControlService.refresh(this@MainActivity)
             }
             addView(resumeSwitch)
-            readMore {
-                addView(
-                    detail(
-                        "This is Android's own multi audio focus mode. Android stores the setting and " +
-                            "re-applies it at every boot."
+            multiMore = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                readMore {
+                    addView(
+                        detail(
+                            "This is Android's own multi audio focus mode. Android stores the setting and " +
+                                "re-applies it at every boot."
+                        )
                     )
-                )
-                addView(CommandBlock("Turn off, then reboot once:").with(listOf(Adb.MULTI_FOCUS_OFF, Adb.REBOOT)).view)
-                addView(
-                    detail(
-                        "Android 16 and 17 have a bug in this mode: apps don't get audio focus back after " +
-                            "an interruption. \"Resume media after calls\" covers calls (needs media " +
-                            "control). After a navigation prompt, music can stay quieter until you pause " +
-                            "and play it."
+                    addView(CommandBlock("Turn off, then reboot once:").with(listOf(Adb.MULTI_FOCUS_OFF, Adb.REBOOT)).view)
+                    addView(
+                        detail(
+                            "Android 16 and 17 have a bug in this mode: apps don't get audio focus back after " +
+                                "an interruption. \"Resume media after calls\" covers calls (needs media " +
+                                "control). After a navigation prompt, music can stay quieter until you pause " +
+                                "and play it."
+                        )
                     )
-                )
-                addView(
-                    CommandBlock(
-                        "Google's own fix is behind a flag you can try. Newer builds may refuse it " +
-                            "without root, which is harmless:"
-                    ).with(listOf(Adb.FIX_FLAG_ON, Adb.REBOOT)).view
-                )
-                // The override is sticky, and the flag is meant for desktops.
-                addView(
-                    CommandBlock("If audio focus behaves worse with it, undo it, then reboot once:")
-                        .with(listOf(Adb.FIX_FLAG_OFF, Adb.REBOOT)).view
-                )
+                    addView(
+                        CommandBlock(
+                            "Google's own fix is behind a flag you can try. Newer builds may refuse it " +
+                                "without root, which is harmless:"
+                        ).with(listOf(Adb.FIX_FLAG_ON, Adb.REBOOT)).view
+                    )
+                    // The override is sticky, and the flag is meant for desktops.
+                    addView(
+                        CommandBlock("If audio focus behaves worse with it, undo it, then reboot once:")
+                            .with(listOf(Adb.FIX_FLAG_OFF, Adb.REBOOT)).view
+                    )
+                }
             }
+            addView(multiMore)
         })
 
         column.addView(card("Android Auto") {
@@ -849,8 +855,8 @@ class MainActivity : Activity() {
             val motorola = Build.MANUFACTURER.equals("motorola", ignoreCase = true)
             val notApplied = live == true && dump?.externalFocusPolicy != true && dump?.mediaGainInFocusStack == true
             when {
-                motorola && stored == 1 -> setStatus(multiStatus, Level.WARN, "On, but this phone only uses it with Smart Connect")
-                motorola -> setStatus(multiStatus, Level.OFF, "Not available on this phone")
+                motorola && stored == 1 -> setStatus(multiStatus, Level.WARN, "On, but Motorola only uses it with Smart Connect")
+                motorola -> setStatus(multiStatus, Level.OFF, "Motorola only allows this with Smart Connect")
                 stored == 1 && live == false -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it on")
                 stored != 1 && live == true -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it off")
                 stored == 1 && notApplied -> setStatus(multiStatus, Level.WARN, "On, but this phone isn't using it")
@@ -861,17 +867,34 @@ class MainActivity : Activity() {
             // The switch only does something while the mode's setting is on, which a Motorola
             // without it has no use for: a switch that does nothing there is left out.
             resumeSwitch.visibility = if (motorola && stored != 1) View.GONE else View.VISIBLE
+            // "Not available" alone left the question whether something was broken. On a Motorola
+            // the card says whose limit it is and what plays apps together there instead.
+            multiSummary.update(
+                if (motorola) {
+                    "Android has a setting that lets all media apps play at once. Motorola's Android only " +
+                        "applies it while Smart Connect shows a desktop on another screen, so on the phone " +
+                        "itself it does nothing. That is Motorola's limit: nothing is wrong with this app " +
+                        "or your setup."
+                } else {
+                    "Media apps play together instead of pausing each other. Calls, alarms and navigation " +
+                        "still interrupt."
+                }
+            )
             multiNote.update(
                 when {
-                    motorola -> "Motorola applies this mode only while Smart Connect shows a desktop on another " +
-                        "screen. To play apps together on the phone itself, make them pass-through apps " +
-                        "under Android Auto below: a pass-through app plays alongside everything else."
+                    motorola -> "Use pass-through apps instead. A pass-through app keeps playing alongside " +
+                        "everything else: on the phone, over Bluetooth and in the car."
                     stored == 1 && notApplied -> "The mode is switched on, but apps are still taking audio focus from " +
-                        "each other, so this phone's software doesn't apply it. Pass-through apps (under " +
-                        "Android Auto below) still play alongside everything else."
+                        "each other, so this phone's software doesn't apply it. Pass-through apps still play " +
+                        "alongside everything else."
                     else -> ""
                 }
             )
+            val passInstead = motorola || stored == 1 && notApplied
+            multiPassStatus.visibility = if (passInstead) View.VISIBLE else View.GONE
+            multiPassButton.visibility = if (passInstead) View.VISIBLE else View.GONE
+            // Turning the setting off, and the fixes for its bugs, only matter where it is on.
+            multiMore.visibility = if (motorola && stored != 1) View.GONE else View.VISIBLE
             multiNote.visibility = if (multiNote.text.isEmpty()) View.GONE else View.VISIBLE
             multiTurnOn.lines = if (stored == 1 || motorola) emptyList() else listOf(Adb.MULTI_FOCUS_ON, Adb.REBOOT)
             resumeSwitch.isChecked = config.resumeAfterCall
@@ -891,7 +914,9 @@ class MainActivity : Activity() {
             val pass = MainStatus.chosen(
                 config.passThroughPackages, { AppOpModes.isIgnored(this, it, AppOpModes.TAKE_AUDIO_FOCUS) }, ::packageInstalled,
             )
-            setStatus(passThroughStatus, MainStatus.chosenStatus(pass, "No pass-through apps chosen", "Pass-through: ", "Not set yet for ", ::names))
+            val passStatus = MainStatus.chosenStatus(pass, "No pass-through apps chosen", "Pass-through: ", "Not set yet for ", ::names)
+            setStatus(passThroughStatus, passStatus)
+            setStatus(multiPassStatus, passStatus)
             passThroughOn.lines = pass.pending.map { Adb.passThrough(it, true) }
             passThroughOff.lines = (pass.set + pass.unreadable).sorted().map { Adb.passThrough(it, false) }
             passThroughStale.lines = staleApps(config.knownPassThrough - config.passThroughPackages, AppOpModes.TAKE_AUDIO_FOCUS)
