@@ -185,6 +185,7 @@ class MainActivity : Activity() {
     private lateinit var multiSummary: TextView
     private lateinit var multiPassStatus: TextView
     private lateinit var multiPassButton: View
+    private lateinit var multiPassOn: CommandBlock
     private lateinit var multiMore: View
     private lateinit var multiTurnOn: CommandBlock
     private lateinit var resumeSwitch: Switch
@@ -477,10 +478,11 @@ class MainActivity : Activity() {
         column.addView(card("Multi-app audio") {
             multiStatus = statusLine().also { addView(it) }
             multiSummary = summary("").also { addView(it) }
-            multiNote = summary("").also { addView(it) }
-            // Where the mode can't be used, what does the job instead, right here.
+            // Where Android's own mode can't be used, pass-through apps do the job, right here.
             multiPassStatus = statusLine().also { addView(it) }
-            multiPassButton = flatButton("Choose pass-through apps") { pickApps(Pick.PASS_THROUGH) }.also { addView(it) }
+            multiPassButton = flatButton("Choose apps") { pickApps(Pick.PASS_THROUGH) }.also { addView(it) }
+            multiPassOn = CommandBlock("Run once from a computer, or untick the app in Choose apps:").also { addView(it.view) }
+            multiNote = summary("").also { addView(it) }
             multiTurnOn = CommandBlock("Turn on, then reboot once:").also { addView(it.view) }
             resumeSwitch = switch("Resume media after calls", config.resumeAfterCall) { on ->
                 config.resumeAfterCall = on
@@ -855,8 +857,9 @@ class MainActivity : Activity() {
             val motorola = Build.MANUFACTURER.equals("motorola", ignoreCase = true)
             val notApplied = live == true && dump?.externalFocusPolicy != true && dump?.mediaGainInFocusStack == true
             when {
-                motorola && stored == 1 -> setStatus(multiStatus, Level.WARN, "On, but Motorola only uses it with Smart Connect")
-                motorola -> setStatus(multiStatus, Level.OFF, "Motorola only allows this with Smart Connect")
+                // On a Motorola the card is about what does play apps together there: its status
+                // comes from the pass-through apps, further down.
+                motorola -> Unit
                 stored == 1 && live == false -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it on")
                 stored != 1 && live == true -> setStatus(multiStatus, Level.WARN, "Reboot once to turn it off")
                 stored == 1 && notApplied -> setStatus(multiStatus, Level.WARN, "On, but this phone isn't using it")
@@ -867,14 +870,13 @@ class MainActivity : Activity() {
             // The switch only does something while the mode's setting is on, which a Motorola
             // without it has no use for: a switch that does nothing there is left out.
             resumeSwitch.visibility = if (motorola && stored != 1) View.GONE else View.VISIBLE
-            // "Not available" alone left the question whether something was broken. On a Motorola
-            // the card says whose limit it is and what plays apps together there instead.
+            // Apps do play together on a Motorola, through pass-through, so that is what its card
+            // shows: "not available" for Android's own switch read as if the app didn't work.
             multiSummary.update(
                 if (motorola) {
-                    "Android has a setting that lets all media apps play at once. Motorola's Android only " +
-                        "applies it while Smart Connect shows a desktop on another screen, so on the phone " +
-                        "itself it does nothing. That is Motorola's limit: nothing is wrong with this app " +
-                        "or your setup."
+                    "The apps you choose here keep playing alongside everything else: on the phone, over " +
+                        "Bluetooth and in the car. They are this app's pass-through apps, the same ones as " +
+                        "under Android Auto below."
                 } else {
                     "Media apps play together instead of pausing each other. Calls, alarms and navigation " +
                         "still interrupt."
@@ -882,8 +884,9 @@ class MainActivity : Activity() {
             )
             multiNote.update(
                 when {
-                    motorola -> "Use pass-through apps instead. A pass-through app keeps playing alongside " +
-                        "everything else: on the phone, over Bluetooth and in the car."
+                    motorola -> "Android also has a switch of its own that lets every media app play at once. " +
+                        "It isn't used on this phone: Motorola only applies it while Smart Connect shows a " +
+                        "desktop on another screen." + if (stored == 1) " It is switched on here, which does no harm." else ""
                     stored == 1 && notApplied -> "The mode is switched on, but apps are still taking audio focus from " +
                         "each other, so this phone's software doesn't apply it. Pass-through apps still play " +
                         "alongside everything else."
@@ -891,7 +894,8 @@ class MainActivity : Activity() {
                 }
             )
             val passInstead = motorola || stored == 1 && notApplied
-            multiPassStatus.visibility = if (passInstead) View.VISIBLE else View.GONE
+            // On a Motorola the card's own status line says it; elsewhere it's an extra line.
+            multiPassStatus.visibility = if (passInstead && !motorola) View.VISIBLE else View.GONE
             multiPassButton.visibility = if (passInstead) View.VISIBLE else View.GONE
             // Turning the setting off, and the fixes for its bugs, only matter where it is on.
             multiMore.visibility = if (motorola && stored != 1) View.GONE else View.VISIBLE
@@ -917,6 +921,10 @@ class MainActivity : Activity() {
             val passStatus = MainStatus.chosenStatus(pass, "No pass-through apps chosen", "Pass-through: ", "Not set yet for ", ::names)
             setStatus(passThroughStatus, passStatus)
             setStatus(multiPassStatus, passStatus)
+            if (motorola) {
+                setStatus(multiStatus, MainStatus.chosenStatus(pass, "No apps chosen yet", "On for ", "Not set yet for ", ::names))
+            }
+            multiPassOn.lines = if (passInstead) pass.pending.map { Adb.passThrough(it, true) } else emptyList()
             passThroughOn.lines = pass.pending.map { Adb.passThrough(it, true) }
             passThroughOff.lines = (pass.set + pass.unreadable).sorted().map { Adb.passThrough(it, false) }
             passThroughStale.lines = staleApps(config.knownPassThrough - config.passThroughPackages, AppOpModes.TAKE_AUDIO_FOCUS)
