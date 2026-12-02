@@ -261,8 +261,8 @@ helper** channel. It still says when the phone's media volume is 0.
   on the app's info page.
 
 0.6.0 was tested on a Motorola razr fold 2026 (Android 16): per-app volume, pass-through and the
-car helper, in one car over wired Android Auto. Earlier versions were also tested on a Pixel 10
-Pro Fold (Android 17) and on the Android 14 and 17 emulators. If something doesn't behave, send
+car helper, in one car over wired Android Auto. Per-app volume was also tested on a Pixel 10 Pro
+Fold (Android 17), and earlier versions on the Android 14 and 17 emulators. If something doesn't behave, send
 **Diagnostics > Copy report** in an [issue](https://github.com/channelramble/multiAPPaudio/issues).
 
 **Issues are public, so read a report before you post it.** It shows which apps played and when,

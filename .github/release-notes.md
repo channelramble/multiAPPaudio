@@ -108,9 +108,10 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   before, even after the panel has closed.
 - **Keep the App volume notification** switched off now hides the controls, with a plain "Helper
   running for …" notification instead.
-- **Honest about Motorola.** Motorola phones only apply multi-app audio mode while Smart Connect
-  shows a desktop on another screen. The app now says so instead of showing "On", and points to
-  pass-through apps, which do play alongside everything else there. On any other phone that
+- **Honest about Motorola.** Motorola phones only apply Android's multi-app audio mode while
+  Smart Connect shows a desktop on another screen. There the Multi-app audio card now shows the
+  pass-through apps instead, which do play alongside everything else ("On for YouTube"), with
+  the button to choose them. On any other phone that
   keeps the switch but ignores it, the app notices and says that too.
 - **Warns about Motorola's Multi-volume.** Motorola's own per-app volume clashes with this one:
   with both on, apps can go silent, over Bluetooth and in the car too. Turn it off (in Settings,
@@ -177,7 +178,7 @@ v0.2.0 or later? Just install the new APK; the setup carries over.
 What each line does, first-time ADB setup, and uninstalling are in the
 [README](https://github.com/channelramble/multiAPPaudio/blob/{{TAG}}/README.md) for this version.
 0.6.0 was tested on a Motorola razr fold 2026 (Android 16), including in a car over wired Android
-Auto; earlier versions also on a Pixel 10 Pro Fold (Android 17) and the Android 14 and 17
+Auto, and on a Pixel 10 Pro Fold (Android 17); earlier versions also on the Android 14 and 17
 emulators. If something doesn't behave, use **Diagnostics > Copy report** in the app and open an
 issue with it. A report shows which apps played and when, call and car connection times and your
 audio devices by type; Bluetooth addresses (all but the last two bytes), device names and the
