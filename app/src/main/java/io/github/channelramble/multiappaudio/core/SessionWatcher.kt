@@ -115,7 +115,7 @@ class SessionWatcher(
         }
         started = true
         sync(found)
-        log.add("session", "watching ${tracked.size} media session(s)")
+        log.add("session", "watching ${tracked.size} media session${if (tracked.size == 1) "" else "s"}")
         return true
     }
 

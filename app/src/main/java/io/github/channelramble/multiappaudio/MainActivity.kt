@@ -426,6 +426,7 @@ class MainActivity : Activity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(TOUCH_DP)
                 setPadding(0, dp(14), dp(4), dp(14))
                 background = Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.10f), Expressive.shape(Color.WHITE, dp(12).toFloat()))
                 setOnClickListener { chooseStep() }
@@ -644,14 +645,15 @@ class MainActivity : Activity() {
                             "20 seconds and a minute after a car connects, a few seconds after a sign the " +
                             "car went quiet, and 20 seconds after a Bluetooth output connects. The newest " +
                             "four from the car and two from Bluetooth are kept, on this phone alone " +
-                            "(backups leave them out): open, share or delete them under Saved reports."
+                            "(backups leave them out). Once there is one, a Saved reports button here " +
+                            "opens, shares or deletes them."
                     )
                 )
                 addView(
                     detail(
                         "Reports show which apps played and when, and call and car times; Bluetooth " +
-                            "addresses and device names are taken out. Read one before you post it: issues " +
-                            "are public."
+                            "addresses, device names, song titles and dialed numbers are taken out. Read " +
+                            "one before you post it: issues are public."
                     )
                 )
                 addView(
@@ -856,6 +858,9 @@ class MainActivity : Activity() {
                 stored == 1 -> setStatus(multiStatus, Level.OK, "On")
                 else -> setStatus(multiStatus, Level.OFF, "Off")
             }
+            // The switch only does something while the mode's setting is on, which a Motorola
+            // without it has no use for: a switch that does nothing there is left out.
+            resumeSwitch.visibility = if (motorola && stored != 1) View.GONE else View.VISIBLE
             multiNote.update(
                 when {
                     motorola -> "Motorola applies this mode only while Smart Connect shows a desktop on another " +
@@ -920,7 +925,9 @@ class MainActivity : Activity() {
                 diagStatus, if (service != null) Level.OK else Level.OFF,
                 buildString {
                     append(if (service != null) "Helper running" else "Helper not running")
-                    if (snap?.sessionsWatched == true) append(" · ${snap.sessions.size} media session(s)")
+                    if (snap?.sessionsWatched == true) {
+                        append(" · ${snap.sessions.size} media session${if (snap.sessions.size == 1) "" else "s"}")
+                    }
                 },
             )
             diagText.update(
@@ -1281,7 +1288,10 @@ class MainActivity : Activity() {
         val (container, content) = when (level) {
             Level.OK -> palette.okContainer to palette.onOkContainer
             Level.WARN -> palette.warnContainer to palette.onWarnContainer
-            Level.OFF -> palette.surfaceContainerHighest to palette.onSurfaceVariant
+            // In the light theme the highest surface tone is nearly the card's own, and the pill
+            // disappeared: a touch of the text colour gives it its shape back.
+            Level.OFF -> Palette.mix(palette.surfaceContainerHighest, palette.onSurface, if (palette.dark) 0f else 0.08f) to
+                palette.onSurfaceVariant
         }
         view.background = Expressive.shape(container, dp(16).toFloat())
         view.setTextColor(content)
@@ -1339,6 +1349,10 @@ class MainActivity : Activity() {
             text = label
             isAllCaps = false
             stateListAnimator = null
+            // No wider than its label: Button's minimum width centred a short one ("Clear log"),
+            // which then stood further in than the buttons above it.
+            minWidth = 0
+            minimumWidth = 0
             style(Expressive.Type.LABEL, palette.primary)
             val ripple = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(22).toFloat()))
             touchTarget(this, ripple, 44, sideDp = 12)
@@ -1466,7 +1480,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val BLUR_DP = 36
-        private const val PAGE_ALPHA_LIGHT = 0.55f
+        // Light text areas need more of the page's own colour over a dark wallpaper: at 0.55 the
+        // grey subtitle under the title was hard to read on a razr fold's default wallpaper.
+        private const val PAGE_ALPHA_LIGHT = 0.80f
         private const val PAGE_ALPHA_DARK = 0.62f
         private const val FROSTED_CARD_ALPHA = 0.82f
         private const val FROSTED_INNER_ALPHA = 0.9f

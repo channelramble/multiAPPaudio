@@ -5,6 +5,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### Since the 0.6.0-rc8 test build
 
+- **Screen fixes** (new in rc11), from going through the app on a razr fold: the light theme is
+  readable over a dark wallpaper, short buttons line up with the rest, long package names fit on
+  one line in the app pickers, and a Motorola no longer shows a switch that does nothing there.
 - **No more loud starts** (new in rc10). In rc9 an app's level was dropped after 3 minutes
   without sound, so playing again after a longer pause began at full volume and then dropped. The
   level now stays for as long as the app is running. And when an app has just been opened, its

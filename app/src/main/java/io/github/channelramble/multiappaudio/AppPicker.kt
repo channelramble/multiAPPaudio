@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 
 /**
  * Multi-choice list of launchable apps; the ones chosen already are listed first.
@@ -48,12 +51,20 @@ object AppPicker {
         fun chosen() = apps.filterIndexed { i, _ -> checked[i] }.mapTo(LinkedHashSet()) { it.pkg }
         return AlertDialog.Builder(activity)
             .setTitle(title)
-            .setMultiChoiceItems(apps.map { "${it.label}\n${it.pkg}" }.toTypedArray(), checked) { _, which, on ->
+            .setMultiChoiceItems(apps.map { row(it) }.toTypedArray(), checked) { _, which, on ->
                 checked[which] = on
                 onChange(chosen())
             }
             .setPositiveButton("OK") { _, _ -> onDone(chosen()) }
             .setNegativeButton("Cancel", null)
             .create()
+    }
+
+    /**
+     * An app's name with its package under it, smaller: at the name's size a long package wrapped
+     * and left a letter or two on a line of their own.
+     */
+    private fun row(app: App): CharSequence = SpannableString("${app.label}\n${app.pkg}").apply {
+        setSpan(RelativeSizeSpan(0.78f), app.label.length + 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 }
