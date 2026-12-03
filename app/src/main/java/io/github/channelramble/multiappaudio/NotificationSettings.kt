@@ -27,8 +27,9 @@ object NotificationSettings {
     /**
      * Opens the app's notification settings, or the App volume channel's when only that is off.
      * [newTask]: from a screen in a task of its own (the panel), which shouldn't host Settings.
+     * [start] opens a screen, for a caller that can't do it through [context] (a tile's dialog).
      */
-    fun open(context: Context, newTask: Boolean = false) {
+    fun open(context: Context, newTask: Boolean = false, start: (Intent) -> Unit = context::startActivity) {
         val intent = if (state(context) == Notifications.CHANNEL_OFF) {
             Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, MixerNotification.CHANNEL)
         } else {
@@ -40,6 +41,6 @@ object NotificationSettings {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             appInfo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }.onFailure { runCatching { context.startActivity(appInfo) } }
+        runCatching { start(intent) }.onFailure { runCatching { start(appInfo) } }
     }
 }

@@ -2,7 +2,7 @@ package io.github.channelramble.multiappaudio.ui
 
 import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
-import android.app.Activity
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -118,7 +118,8 @@ object Expressive {
      * saver, or when turned off in developer options; [onAvailability] hears about every change,
      * first right away, so a frosted look can fall back to solid colours.
      */
-    class Blur(private val activity: Activity, private val onAvailability: (Boolean) -> Unit) {
+    class Blur(private val context: Context, private val onAvailability: (Boolean) -> Unit) {
+        private val windowManager = context.getSystemService(WindowManager::class.java)
         private val listener = Consumer<Boolean> { enabled -> onAvailability(enabled) }
         private var listening = false
 
@@ -129,13 +130,13 @@ object Expressive {
             }
             if (listening) return
             listening = true
-            activity.windowManager.addCrossWindowBlurEnabledListener(activity.mainExecutor, listener)
+            windowManager.addCrossWindowBlurEnabledListener(context.mainExecutor, listener)
         }
 
         fun stop() {
             if (Build.VERSION.SDK_INT < 31 || !listening) return
             listening = false
-            activity.windowManager.removeCrossWindowBlurEnabledListener(listener)
+            windowManager.removeCrossWindowBlurEnabledListener(listener)
         }
 
         companion object {

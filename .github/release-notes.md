@@ -3,62 +3,24 @@ several apps play at the same time and stops Android Auto from pausing YouTube. 
 other phones running stock Android 12 or newer. No root: a one-time setup over ADB unlocks it.
 
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
-### Since the 0.6.0-rc8 test build
+### What to try in this test build
 
-- **Screen fixes** (new in rc11), from going through the app on a razr fold: the light theme is
-  readable over a dark wallpaper, short buttons line up with the rest, long package names fit on
-  one line in the app pickers, and a Motorola no longer shows a switch that does nothing there.
-  On a Motorola the Multi-app audio card now shows what plays apps together there, the
-  pass-through apps you chose ("On for YouTube"), with the button to choose them; that Motorola
-  doesn't use Android's own switch is a footnote (rc13).
-- **No more loud starts** (new in rc10). In rc9 an app's level was dropped after 3 minutes
-  without sound, so playing again after a longer pause began at full volume and then dropped. The
-  level now stays for as long as the app is running. And when an app has just been opened, its
-  level is in place before its first sound, where it used to arrive 0.1 to 0.2 seconds late
-  (needs media control, the notification-access line of the setup).
-- **Pass-through apps pause when Android Auto disconnects**, as every other app does when the
-  phone leaves the car. New switch, on by default: **Android Auto > Pause pass-through apps when
-  Android Auto disconnects**.
-- **The car helper is more careful** than in rc8, the build tried in the car. It waits until
-  another app has really stopped, holds the car for 12 seconds after YouTube stops, never asks
-  during a call, and asks at most four times a minute. Switching the car to the radio sticks, even
-  when a notification, a navigation prompt or a call ends afterwards. Not on Android 17, which doesn't let
-  apps see who has audio focus: there a navigation prompt or another app stopping still brings
-  the car back to the phone. It also notices a video that was already playing by the time it saw
-  YouTube's media session.
-- **An app's level is only for its media.** Its calls, ringtones, alarms and notifications are
-  left alone.
-- **A new look**, and the App volume panel drops down from the top. Unmute brings an app back to
-  its level from before.
-- **Undo lines that work.** The old ones could leave an app unable to take audio focus or play.
-  If an app has acted up since you ran its undo line, tick it in Choose apps, untick it again, and
-  run the line the card then shows.
-- **Reports.** **Diagnostics > Saved reports** opens, shares or deletes the automatic ones, and the
-  car's are kept apart from Bluetooth ones. Reports take out addresses, device names, song and
-  video titles and dialed numbers, and Copy report fits in a GitHub issue. The ones rc8 and
-  earlier saved have nothing taken out, so they aren't listed; the helper deletes them after two
-  weeks. A full report now has the Bluetooth app's own state too: each device, and the volume
-  Android remembers for it.
-- **Less work in the background.** The helper reads the audio state far less often.
-- **Keep the App volume notification** switched off now shows a plain "Helper running for …"
-  notification instead of the controls.
+This build changes how the Quick Settings tile opens the panel (see below), and it went out
+without a run on a phone. Please try:
 
-### What to try in this build
-
-- **Loud starts.** Turn an app down, close it (swipe it away), open it and press play: the first
-  sound should already be quiet. Pause for five minutes or more, then play: the same.
-- **In the car**, as with rc8: YouTube on its own should be heard. Switch the car to the radio: it
-  should stay there. Pause YouTube for more than 3 seconds, then play: the car should come back to
-  the phone.
-- **Unplug** while YouTube plays: it should pause within a few seconds.
-- **A call** while YouTube plays in the car: it should pause, and pick up again after the call.
-- **Turn a messaging app down to 0%** (play a voice message in it, so it shows in the panel) and
-  have someone call you on it: the ringtone should play at its normal volume.
-- **In the panel**, mute an app, close the panel, open it again and unmute: the level should come
-  back.
-- **After a drive**, open **Diagnostics > Saved reports**. If something went wrong, share a report
-  in an issue, after reading it: issues are public.
+- **The tile:** tap **App volume** in Quick Settings with an app turned down (the tile lit). The
+  panel should come in with no flash of colour across the screen.
+- **Closing it:** Back, a tap outside the panel, and a swipe on its handle should each close it.
+  Home should close it too, and so should turning the screen off.
+- **Settings** in the panel should open the app's main screen.
+- **From the notification**, the panel should open as it always has.
 <!-- End of the test-build part. -->
+
+### New in 0.6.1
+
+- **No flash of colour when the tile opens the panel.** Android grows a Quick Settings tile into
+  the screen it opens, in the tile's own colour, which for this see-through panel was a flash of
+  accent colour across the whole screen. The tile now shows the panel directly instead.
 
 ### New in 0.6.0
 

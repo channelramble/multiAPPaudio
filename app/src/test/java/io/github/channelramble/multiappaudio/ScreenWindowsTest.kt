@@ -45,4 +45,16 @@ class ScreenWindowsTest {
         assertTrue(sources.any { it.name == "MixerActivity.kt" })
         for (file in sources) assertFalse(file.name, call.containsMatchIn(file.readText().replace(comments, "")))
     }
+
+    @Test
+    fun theTileShowsThePanelAsADialogAndOnlyFallsBackToAScreen() {
+        // A tile that opens a screen gets Android's launch animation in the tile's colour, a flash
+        // across the screen for this see-through panel (see MixerDialog). The screen stays as the
+        // way out if a phone refuses the dialog.
+        val comments = Regex("""//[^\n]*|/\*[\s\S]*?\*/""")
+        val tile = File(app, "src/main/java/io/github/channelramble/multiappaudio/MixerTileService.kt").readText().replace(comments, "")
+        val open = tile.substringAfter("private fun openPanel()").substringBefore("private fun launch(")
+        assertTrue(open, Regex("""try\s*\{\s*showDialog\(MixerDialog\(""").containsMatchIn(open))
+        assertTrue(open, open.substringAfter("catch").contains("MixerActivity::class.java"))
+    }
 }

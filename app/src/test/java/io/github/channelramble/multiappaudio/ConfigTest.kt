@@ -132,4 +132,14 @@ class ConfigTest {
         const val YOUTUBE = "com.google.android.youtube"
         const val SPOTIFY = "com.spotify.music"
     }
+
+    @Test
+    fun thePanelOpensFromTheTopUnlessTheUserChoseTheBottom() {
+        // A fresh install, and anyone who never chose: the top, next to the shade it's opened from.
+        assertTrue(config.panelAtTop)
+        config.panelAtTop = false
+        assertFalse(reopened().panelAtTop)
+        config.panelAtTop = true
+        assertTrue(reopened().panelAtTop)
+    }
 }

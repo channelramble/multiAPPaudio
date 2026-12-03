@@ -505,6 +505,15 @@ the app keeps playing silently.
     out to be another app's comes off at the scan that app's start causes, and isn't guessed
     again. Without media control there are no cues, and the first 0.1 to 0.2 s after an app
     starts stay at full volume **[observed: 202, 110 and 123 ms]**.
+  * **[source]** Why the Quick Settings tile shows the panel in a dialog (`MixerDialog`,
+    `TileService.showDialog`) and not as a screen: a tile that opens a screen gets SystemUI's
+    launch animation, and an app can't opt out. `CustomTile.startActivityAndCollapse` builds an
+    `ActivityTransitionAnimator.Controller` from the tile that was tapped; its ghost
+    (`GhostedViewTransitionAnimatorController`) draws the tile's own background, the accent colour
+    while the tile is active, growing to the opening window's bounds over 500 ms, under a layer
+    in the window's background colour (transparent for a translucent window, behind a flag) that
+    is then cut out to show the window (android16-release). For the see-through panel that was a
+    flash of colour across the whole screen. A tile's dialog is shown by the app itself.
   * **[observed]** A scan must not wait for the previous one's rest when a player has just
     started: with dumps of up to 230 ms, twice that again was up to half a second at full volume.
     Such a scan now starts as soon as the dump thread is free (`ScanScheduler`, urgent).
