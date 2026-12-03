@@ -5,13 +5,12 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-This build changes how the Quick Settings tile opens the panel (see below), and it went out
-without a run on a phone. Please try:
+This build changes how the Quick Settings tile opens the panel (see below). Please try:
 
 - **The tile:** tap **App volume** in Quick Settings with an app turned down (the tile lit). The
   panel should come in with no flash of colour across the screen.
-- **Closing it:** Back, a tap outside the panel, and a swipe on its handle should each close it.
-  Home should close it too, and so should turning the screen off.
+- **Closing it:** Back, a tap outside the panel, a swipe on its handle, Home, Recents, turning
+  the phone and turning the screen off should each close it.
 - **Settings** in the panel should open the app's main screen.
 - **From the notification**, the panel should open as it always has.
 <!-- End of the test-build part. -->
@@ -20,7 +19,9 @@ without a run on a phone. Please try:
 
 - **No flash of colour when the tile opens the panel.** Android grows a Quick Settings tile into
   the screen it opens, in the tile's own colour, which for this see-through panel was a flash of
-  accent colour across the whole screen. The tile now shows the panel directly instead.
+  accent colour across the whole screen. The tile now shows the panel directly instead. Nothing
+  else changes: it closes with Back, a tap outside, Home or Recents, as before. Checked on a
+  Pixel 10 Pro Fold with Android 17.
 
 ### New in 0.6.0
 

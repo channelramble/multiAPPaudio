@@ -57,4 +57,17 @@ class ScreenWindowsTest {
         assertTrue(open, Regex("""try\s*\{\s*showDialog\(MixerDialog\(""").containsMatchIn(open))
         assertTrue(open, open.substringAfter("catch").contains("MixerActivity::class.java"))
     }
+
+    @Test
+    fun theTilesDialogClosesWhenTheUserLeaves() {
+        // Nothing closes a tile's dialog for the user: it stays above the home screen and every
+        // app (seen on a Pixel 10 Pro Fold). Each of these was needed there.
+        val comments = Regex("""//[^\n]*|/\*[\s\S]*?\*/""")
+        val dialog = File(app, "src/main/java/io/github/channelramble/multiappaudio/MixerDialog.kt").readText().replace(comments, "")
+        assertTrue("Home and Recents", dialog.contains("addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)"))
+        assertTrue("the screen turning off", dialog.contains("addAction(Intent.ACTION_SCREEN_OFF)"))
+        assertTrue("the home gesture on the home screen", Regex("""ACTION_CANCEL -> if \(fromNavigationStrip""").containsMatchIn(dialog))
+        assertTrue("the screen turned or folded", dialog.contains("registerComponentCallbacks(reshaped)"))
+        assertTrue("another window in front", dialog.contains("postDelayed(focusGone"))
+    }
 }

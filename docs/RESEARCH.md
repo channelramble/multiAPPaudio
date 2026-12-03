@@ -514,6 +514,18 @@ the app keeps playing silently.
     in the window's background colour (transparent for a translucent window, behind a flag) that
     is then cut out to show the window (android16-release). For the see-through panel that was a
     flash of colour across the whole screen. A tile's dialog is shown by the app itself.
+  * **[observed: Pixel 10 Pro Fold, Android 17, tile recorded at 60 fps]** With the tile lit, the
+    screen-opening tile grew a square of the accent colour over the screen (up to a third of it
+    that colour in one frame); as a dialog nothing of the kind shows. The dialog's window is of
+    type `QS_DIALOG`: above every app, under the status bar and the shade, and it keeps the
+    focus while the app under it changes. So nothing closes it for the user, and it has to see
+    them leave: Home and Recents (key or gesture) arrive as `ACTION_CLOSE_SYSTEM_DIALOGS`
+    (the gesture's reason reads `recentapps`); none is sent as the dialog opens. The
+    home gesture on the home screen itself sends nothing; the dialog only gets a touch that
+    starts in the gesture strip and is then cancelled, and closes on that. Turning the screen
+    and switching between light and dark reach it as a configuration change (the launcher on
+    the folded Pixel doesn't turn; Settings does). `cmd statusbar click-tile` is no stand-in
+    for a tap: after the first few it stopped reaching the tile service.
   * **[observed]** A scan must not wait for the previous one's rest when a player has just
     started: with dumps of up to 230 ms, twice that again was up to half a second at full volume.
     Such a scan now starts as soon as the dump thread is free (`ScanScheduler`, urgent).
