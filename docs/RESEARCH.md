@@ -526,6 +526,17 @@ the app keeps playing silently.
     and switching between light and dark reach it as a configuration change (the launcher on
     the folded Pixel doesn't turn; Settings does). `cmd statusbar click-tile` is no stand-in
     for a tap: after the first few it stopped reaching the tile service.
+  * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
+    permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
+    Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest
+    first: texture tick (`CLOCK_TICK`, `SEGMENT_FREQUENT_TICK`; `TOGGLE_OFF` is a low tick), tick
+    (`CONTEXT_CLICK`, `SEGMENT_TICK`, `GESTURE_END`; `TOGGLE_ON` at half strength), click
+    (`VIRTUAL_KEY`, `CONFIRM`), heavy click (`LONG_PRESS`), double click (`REJECT`).
+    `TEXT_HANDLE_MOVE` only plays where the phone's configuration allows it, and `KEYBOARD_TAP`
+    follows the keyboard's vibration setting, so neither is used. `Switch` has no feedback of
+    its own. **Not yet felt on a phone:** the slider plays at most one grain every 28 ms, a
+    guess at what a motor can keep apart; SystemUI's own volume slider spaces its ticks by
+    progress instead.
   * **[observed]** A scan must not wait for the previous one's rest when a player has just
     started: with dumps of up to 230 ms, twice that again was up to half a second at full volume.
     Such a scan now starts as soon as the dump thread is free (`ScanScheduler`, urgent).

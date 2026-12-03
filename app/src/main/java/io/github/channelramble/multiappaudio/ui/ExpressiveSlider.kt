@@ -8,7 +8,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.Bundle
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -25,7 +25,8 @@ import kotlin.math.roundToInt
  * either side of it and a stop dot at the end of the inactive part. The handle thins while it's
  * held. Tap anywhere to jump there; drag sideways to slide (a vertical drag is left to the list
  * around it). [detent], when set, is marked on the track and holds the value briefly as you pass
- * it, with a tick.
+ * it. Under the finger it has a grain as it moves, a notch at the detent and a stop at each end
+ * (see [Haptics.Slide]).
  *
  * Reads to TalkBack as a seek bar, with the value from [describe].
  */
@@ -92,7 +93,9 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     private var downX = 0f
     private var downY = 0f
     private var dragging = false
-    private var atDetent = false
+
+    /** Made anew when a touch starts: [max] and [detent] can change between touches. */
+    private var slide = Haptics.Slide(max, detent)
 
     init {
         isFocusable = true
@@ -107,7 +110,6 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
         val next = v.coerceIn(0, max)
         if (next == value) return
         update(next)
-        atDetent = detent == next
         invalidate()
         listener?.onValueChanged(next, false)
     }
@@ -188,6 +190,7 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
                 downX = event.x
                 downY = event.y
                 dragging = false
+                slide = Haptics.Slide(max, detent)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -197,7 +200,7 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
                     if (dx > touchSlop && dx > dy) startDrag()
                     else if (dy > touchSlop) return false // a vertical drag belongs to the list
                 }
-                if (dragging) setFromX(event.x)
+                if (dragging) setFromX(event.x, tap = false)
             }
             MotionEvent.ACTION_UP -> {
                 if (dragging) {
@@ -205,7 +208,7 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
                 } else if (abs(event.x - downX) <= touchSlop && abs(event.y - downY) <= touchSlop) {
                     // A tap jumps there.
                     listener?.onStartTracking()
-                    setFromX(event.x)
+                    setFromX(event.x, tap = true)
                     listener?.onStopTracking()
                     performClick()
                 }
@@ -234,13 +237,13 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
         listener?.onStopTracking()
     }
 
-    private fun setFromX(x: Float) {
+    private fun setFromX(x: Float, tap: Boolean) {
         var v = SliderTrack.value(x, max, left, right, isRtl)
         val d = detent
         if (d != null && v != d && abs(v - d) <= DETENT_HOLD) v = d
-        if (d != null && v == d && !atDetent) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        if ((v == 0 || v == max) && v != value) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        atDetent = d != null && v == d
+        val feel = if (tap) slide.jumped(value, v) else slide.moved(value, v, SystemClock.uptimeMillis())
+        // Before the listener hears of the value: what it does with it mustn't hold the feel up.
+        if (feel != null) Haptics.play(this, feel)
         setFromUser(v)
     }
 

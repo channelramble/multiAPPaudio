@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
@@ -11,6 +12,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -54,6 +56,7 @@ import io.github.channelramble.multiappaudio.core.MultiVolume
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.ui.Expressive
 import io.github.channelramble.multiappaudio.ui.Expressive.style
+import io.github.channelramble.multiappaudio.ui.Haptics
 import io.github.channelramble.multiappaudio.ui.Palette
 import java.io.File
 import java.lang.ref.WeakReference
@@ -434,7 +437,10 @@ class MainActivity : Activity() {
                 minimumHeight = dp(TOUCH_DP)
                 setPadding(0, dp(14), dp(4), dp(14))
                 background = Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.10f), Expressive.shape(Color.WHITE, dp(12).toFloat()))
-                setOnClickListener { chooseStep() }
+                setOnClickListener {
+                    Haptics.play(it, Haptics.Feel.TAP)
+                    chooseStep()
+                }
                 addView(
                     text("Each - / + tap changes volume by", 15f).apply { setPadding(0, 0, dp(12), 0) },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -685,6 +691,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(16), 0, 0)
             minHeight = dp(TOUCH_DP) // the space goes below the line, which stays where it was
             setOnClickListener {
+                Haptics.play(it, Haptics.Feel.TAP)
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$link")))
             }
         })
@@ -1174,10 +1181,33 @@ class MainActivity : Activity() {
         }
         dialog.setOnDismissListener { if (picking == pick) picking = null }
         keep(dialog).show()
+        feel(dialog)
     }
 
     /** Shows [builder]'s dialog, to be closed with the activity. */
-    private fun show(builder: AlertDialog.Builder): Dialog = keep(builder.show())
+    private fun show(builder: AlertDialog.Builder): Dialog = keep(builder.show().also { feel(it) })
+
+    /**
+     * Gives a dialog that is showing the feel of the rest of the app: a tap on its buttons, a
+     * notch on a row of its list. Android handles those touches itself, so this listens beside
+     * it: for a button, a finger lifted inside it is what Android takes for the tap.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun feel(dialog: AlertDialog) {
+        for (which in intArrayOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_NEUTRAL)) {
+            dialog.getButton(which)?.setOnTouchListener { v, e ->
+                val inside = e.x >= 0 && e.x < v.width && e.y >= 0 && e.y < v.height
+                if (e.actionMasked == MotionEvent.ACTION_UP && inside) Haptics.play(v, Haptics.Feel.TAP)
+                false
+            }
+        }
+        val list = dialog.listView ?: return
+        val androids = list.onItemClickListener ?: return
+        list.setOnItemClickListener { parent, row, position, id ->
+            Haptics.play(row ?: parent, Haptics.Feel.NOTCH)
+            androids.onItemClick(parent, row, position, id)
+        }
+    }
 
     private fun keep(dialog: Dialog): Dialog {
         dialogs.removeAll { !it.isShowing }
@@ -1360,7 +1390,10 @@ class MainActivity : Activity() {
             val shape = Expressive.shape(container, dp(height / 2).toFloat())
             touchTarget(this, Expressive.ripple(shape, Palette.alpha(content, 0.14f)), height, sideDp = 22)
             morphOnPress(this, shape, height / 2, height / 4)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                Haptics.play(it, Haptics.Feel.TAP)
+                onClick()
+            }
         }
 
     /** The one filled button per card, for its main action. */
@@ -1389,7 +1422,10 @@ class MainActivity : Activity() {
             style(Expressive.Type.LABEL, palette.primary)
             val ripple = Expressive.ripple(null, Palette.alpha(palette.primary, 0.12f), Expressive.shape(Color.WHITE, dp(22).toFloat()))
             touchTarget(this, ripple, 44, sideDp = 12)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                Haptics.play(it, Haptics.Feel.TAP)
+                onClick()
+            }
             layoutParams = wrap().apply { marginStart = -dp(12) }
         }
 
@@ -1454,7 +1490,7 @@ class MainActivity : Activity() {
                 minimumHeight = dp(48)
                 background = Expressive.ripple(shape, Palette.alpha(palette.onSurface, 0.12f))
                 setOnClickListener {
-                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    if (chosen != i) Haptics.play(it, Haptics.Feel.NOTCH)
                     chosen = i
                     paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     onSelect(i)
@@ -1475,7 +1511,12 @@ class MainActivity : Activity() {
         minHeight = dp(52)
         switchPadding = dp(16)
         setPadding(0, dp(8), 0, dp(8))
-        setOnCheckedChangeListener { _, on -> if (!rendering) onChange(on) }
+        setOnCheckedChangeListener { view, on ->
+            if (!rendering) {
+                Haptics.play(view, if (on) Haptics.Feel.ON else Haptics.Feel.OFF)
+                onChange(on)
+            }
+        }
     }
 
     /** A "Read more" toggle with [content] folded underneath it; kept open across a recreation. */
@@ -1490,7 +1531,10 @@ class MainActivity : Activity() {
             touchTarget(this, Expressive.ripple(null, Palette.alpha(accent, 0.12f), Expressive.shape(Color.WHITE, dp(20).toFloat())), 40, sideDp = 12)
         }
         val fold = Fold(details, toggle, label).also { folds += it }
-        toggle.setOnClickListener { fold.open = !fold.open }
+        toggle.setOnClickListener {
+            Haptics.play(it, Haptics.Feel.TAP)
+            fold.open = !fold.open
+        }
         fold.open = false
         addView(toggle, wrap().apply { marginStart = -dp(12) })
         addView(details)

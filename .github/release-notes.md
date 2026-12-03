@@ -5,15 +5,26 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-This build changes how the Quick Settings tile opens the panel (see below). Please try:
+This build adds touch feedback (see below). It was written without a phone at hand, so how it
+feels is yours to judge. With **Touch feedback** on in the phone's vibration settings, please try:
 
-- **The tile:** tap **App volume** in Quick Settings with an app turned down (the tile lit). The
-  panel should come in with no flash of colour across the screen.
-- **Closing it:** Back, a tap outside the panel, a swipe on its handle, Home, Recents, turning
-  the phone and turning the screen off should each close it.
-- **Settings** in the panel should open the app's main screen.
-- **From the notification**, the panel should open as it always has.
+- **A slider:** drag it slowly, then fast. It should tick softly as it moves, bump at each end,
+  and with boost on click into place at 100%. It should never buzz or lag behind the finger.
+- **- and +:** a click for every step, a double knock when the level is at that end already.
+  Held for two seconds, a heavier press and then a tick for each step.
+- **Mute, the percentage, switches, buttons and dialogs** on the panel and the main screen.
+- Tell me which of these feel too strong, too weak or too busy: each is one line to change.
 <!-- End of the test-build part. -->
+
+### New in 0.6.2
+
+- **Touch feedback throughout.** A slider now feels like it moves: a soft tick for every percent
+  it passes, a bump at either end, and with boost on a notch at 100%. The - and + buttons click
+  for each step and knock twice when there's nowhere left to go. Mute, the percentage, switches,
+  buttons and dialogs answer the finger too, and dragging the panel shut you can feel the point
+  past which letting go closes it. It follows the phone's own touch feedback setting and needs
+  no new permission. The notification's - and + are the exception: Android runs those taps, not
+  the app.
 
 ### New in 0.6.1
 

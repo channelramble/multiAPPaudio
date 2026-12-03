@@ -17,7 +17,6 @@ import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -43,6 +42,7 @@ import io.github.channelramble.multiappaudio.core.Blocked
 import io.github.channelramble.multiappaudio.ui.Expressive
 import io.github.channelramble.multiappaudio.ui.Expressive.style
 import io.github.channelramble.multiappaudio.ui.ExpressiveSlider
+import io.github.channelramble.multiappaudio.ui.Haptics
 import io.github.channelramble.multiappaudio.ui.Palette
 
 /**
@@ -335,6 +335,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             scaleType = ImageView.ScaleType.CENTER
             setOnClickListener {
                 config.toggleMute(pkg)
+                Haptics.play(it, if (config.level(pkg) == 0) Haptics.Feel.OFF else Haptics.Feel.ON)
                 levelChanged(pkg)
             }
         }
@@ -360,7 +361,11 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             fontFeatureSettings = "tnum"
             background = touchArea(Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.12f),
                 Expressive.shape(Color.WHITE, dp(18).toFloat())), horizontal = false)
-            setOnClickListener { if (config.setLevel(pkg, 100)) levelChanged(pkg) }
+            setOnClickListener {
+                val reset = config.setLevel(pkg, 100)
+                Haptics.play(it, if (reset) Haptics.Feel.DONE else Haptics.Feel.TAP)
+                if (reset) levelChanged(pkg)
+            }
             // TalkBack reads the level shown, as a button that resets it.
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
@@ -487,9 +492,14 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         rows[pkg]?.let { showLevel(it, config.level(pkg)) }
     }
 
-    /** The - / + beside each slider: one step (Settings, 1% by default), like the notification's. */
-    private fun nudge(pkg: String, up: Boolean) {
-        if (config.stepLevel(pkg, up)) levelChanged(pkg)
+    /**
+     * The - / + beside each slider: one step (Settings, 1% by default), like the notification's.
+     * [button] gives the feel of it: a step, or a refusal when the level is at that end already.
+     */
+    private fun nudge(pkg: String, up: Boolean, button: View) {
+        val moved = config.stepLevel(pkg, up)
+        Haptics.play(button, if (moved) Haptics.Feel.STEP else Haptics.Feel.REFUSED)
+        if (moved) levelChanged(pkg)
     }
 
     private fun showLevel(row: Row, percent: Int) {
@@ -577,11 +587,15 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }
     }
 
-    /** Drag the sheet's handle or heading towards its edge to close it, or let go to settle back. */
+    /**
+     * Drag the sheet's handle or heading towards its edge to close it, or let go to settle back.
+     * The finger feels the point past which letting go closes it, both ways.
+     */
     private inner class SheetDrag : View.OnTouchListener {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private var startY = 0f
         private var tracking = false
+        private var past = false
         private var velocity: VelocityTracker? = null
 
         override fun onTouch(v: View, e: MotionEvent): Boolean {
@@ -590,6 +604,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 MotionEvent.ACTION_DOWN -> {
                     startY = e.rawY
                     tracking = false
+                    past = false
                     velocity?.recycle()
                     velocity = VelocityTracker.obtain().also { it.addMovement(e) }
                 }
@@ -602,6 +617,11 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                         val offset = if (toward >= 0) toward else toward * 0.15f
                         sheet.translationY = if (atTop) -offset else offset
                         scrim.alpha = (1f - toward.coerceAtLeast(0f) / sheet.height * 0.8f).coerceIn(0f, 1f)
+                        val nowPast = toward > sheet.height * DISMISS_FRACTION
+                        if (nowPast != past) {
+                            past = nowPast
+                            Haptics.play(sheet, if (nowPast) Haptics.Feel.PAST else Haptics.Feel.BACK)
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -612,7 +632,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                     velocity = null
                     val toward = towardEdge(e.rawY - startY)
                     if (tracking && (toward > sheet.height * DISMISS_FRACTION || fling > dp(FLING_DP_PER_S))) {
-                        sheet.performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
+                        // Past the point, the finger has felt it already.
+                        if (!past) Haptics.play(sheet, Haptics.Feel.FLUNG)
                         close()
                     } else if (tracking) {
                         sheet.animate().translationY(0f).setDuration(SETTLE_MS)
@@ -635,7 +656,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
 
     /**
      * Round tonal - / + button whose corners tighten while held. A tap moves one step; held for
-     * [HOLD_DELAY_MS] it keeps going by [HOLD_PERCENT] every [HOLD_REPEAT_MS] until let go.
+     * [HOLD_DELAY_MS] it keeps going by [HOLD_PERCENT] every [HOLD_REPEAT_MS] until let go: a
+     * heavier press as it starts to run, a notch for every step, a stop at the end, then nothing.
      */
     private fun stepButton(icon: Int, description: String, pkg: String, up: Boolean) = ImageButton(context).apply {
         setImageResource(icon)
@@ -648,12 +670,19 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         var held = false
         val repeat = object : Runnable {
             override fun run() {
-                if (!held) {
-                    held = true
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                }
+                val starting = !held
+                held = true
                 // Nothing is saved at either end, so holding + at 100% keeps a saved boost.
-                if (config.setLevel(pkg, config.level(pkg) + if (up) HOLD_PERCENT else -HOLD_PERCENT)) levelChanged(pkg)
+                val moved = config.setLevel(pkg, config.level(pkg) + if (up) HOLD_PERCENT else -HOLD_PERCENT)
+                val level = config.level(pkg)
+                val feel = when {
+                    starting -> if (moved) Haptics.Feel.HELD else Haptics.Feel.REFUSED
+                    !moved -> null
+                    level == 0 || level == config.maxPercent -> Haptics.Feel.STOP
+                    else -> Haptics.Feel.NOTCH
+                }
+                if (feel != null) Haptics.play(this@apply, feel)
+                if (moved) levelChanged(pkg)
                 main.postDelayed(this, HOLD_REPEAT_MS)
             }
         }
@@ -673,7 +702,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             }
             false // the button still draws its ripple and gets the tap
         }
-        setOnClickListener { if (!held) nudge(pkg, up) }
+        setOnClickListener { if (!held) nudge(pkg, up, it) }
         layoutParams = LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP))
     }
 
@@ -687,7 +716,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         setPadding(dp(16), 0, dp(16), 0) // after the background, which brings padding of its own
         isClickable = true
         isFocusable = true
-        setOnClickListener { onClick() }
+        setOnClickListener {
+            Haptics.play(it, Haptics.Feel.TAP)
+            onClick()
+        }
     }
 
     /**
