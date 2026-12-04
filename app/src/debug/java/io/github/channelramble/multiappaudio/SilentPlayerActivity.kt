@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
 import android.widget.TextView
@@ -15,7 +16,7 @@ import android.widget.TextView
  * and killed at will:
  *
  *     adb shell am start -n io.github.channelramble.multiappaudio.dev/io.github.channelramble.multiappaudio.SilentPlayerActivity
- *     adb shell am start -n ...SilentPlayerActivity --es do pause     (also: play, release)
+ *     adb shell am start -n ...SilentPlayerActivity --es do pause     (also: play, release, touch, idle)
  *     adb shell am force-stop io.github.channelramble.multiappaudio.dev
  */
 class SilentPlayerActivity : Activity() {
@@ -45,6 +46,9 @@ class SilentPlayerActivity : Activity() {
                 track?.release()
                 track = null
             }
+            // Uses audio without a player: enough to be listed among AudioFlinger's clients?
+            "touch" -> AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
+            "idle" -> Unit
             else -> play()
         }
         label.text = "Silent player: ${intent.getStringExtra("do") ?: "play"}"

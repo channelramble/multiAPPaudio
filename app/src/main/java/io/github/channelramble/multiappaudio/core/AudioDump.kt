@@ -105,11 +105,14 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
     /**
      * AudioFlinger's clients: every process that has used audio and is still alive, as its
-     * "Notification Clients" list has them. [uids] are theirs (AudioFlinger::dumpClients has
-     * listed them since Android 12 at least; seen on Android 16), null for a list of pids only.
-     * [server] is the audio server's own process, which is a client of itself, when it's listed.
+     * "Notification Clients" list has them. [byUid] has them by the uid they run as
+     * (AudioFlinger::dumpClients has listed it since Android 12 at least; seen on Android 16),
+     * null for a list of pids only. [server] is the audio server's own process, which is a
+     * client of itself, when it's listed.
      */
-    class Clients(val pids: Set<Int>, val uids: Set<Int>?, val server: Int? = null)
+    class Clients(val pids: Set<Int>, val byUid: Map<Int, Set<Int>>?, val server: Int? = null) {
+        val uids: Set<Int>? get() = byUid?.keys
+    }
 
     /**
      * The processes that use audio, when this is AudioFlinger's dump (see [clientsOf]); null
@@ -200,7 +203,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
             val from = audioFlingerDump.indexOf(CLIENTS)
             if (from < 0) return null
             val pids = HashSet<Int>()
-            val uids = HashSet<Int>()
+            val byUid = HashMap<Int, MutableSet<Int>>()
             var server: Int? = null
             var uidColumn = false
             for ((i, line) in audioFlingerDump.substring(from + CLIENTS.length).lineSequence().drop(1).withIndex()) {
@@ -209,7 +212,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
                 if (pid != null) {
                     pids += pid
                     val uid = match.groupValues[2].toIntOrNull()
-                    if (uid != null) uids += uid else uidColumn = false
+                    if (uid != null) byUid.getOrPut(uid) { HashSet() } += pid else uidColumn = false
                     if (uid == AUDIOSERVER_UID) server = pid
                 } else if (i == 0 && line.any { it.isLetter() }) {
                     uidColumn = Regex("""\buid\b""").containsMatchIn(line) // the column heading
@@ -217,7 +220,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     break
                 }
             }
-            return if (pids.isEmpty()) null else Clients(pids, uids.takeIf { uidColumn }, server.takeIf { uidColumn })
+            return if (pids.isEmpty()) null else Clients(pids, byUid.takeIf { uidColumn }, server.takeIf { uidColumn })
         }
 
         private const val FOCUS_EVENTS = "focus commands as seen by MediaFocusControl"

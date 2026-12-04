@@ -30,12 +30,12 @@ class Config(private val prefs: SharedPreferences) {
     val volumes: Map<String, Float>
         get() = if (allowBoost) savedVolumes else savedVolumes.mapValues { it.value.coerceAtMost(0f) }
 
-    fun setVolume(pkg: String, db: Float) {
+    fun setVolume(pkg: String, db: Float) = synchronized(LEVELS) {
         savedVolumes = savedVolumes + (pkg to db)
     }
 
     /** Every app back to 100%, boosts included. */
-    fun resetVolumes() {
+    fun resetVolumes() = synchronized(LEVELS) {
         savedVolumes = emptyMap()
     }
 
@@ -67,14 +67,14 @@ class Config(private val prefs: SharedPreferences) {
      * The panel's mute button: mutes [pkg], or brings it back to the level it had before, boost
      * included (see Levels.toggleMute), even after the panel has closed in between.
      */
-    fun toggleMute(pkg: String) {
+    fun toggleMute(pkg: String) = synchronized(LEVELS) {
         val (db, before) = Levels.toggleMute(savedVolumes[pkg] ?: 0f, levelsBeforeMute[pkg], maxPercent)
         savedVolumes = savedVolumes + (pkg to db)
         levelsBeforeMute = if (before != null) levelsBeforeMute + (pkg to before) else levelsBeforeMute - pkg
     }
 
     /** Saves [db] for [pkg] (null: no change). Any change but the mute button's forgets the level to unmute to. */
-    private fun saveLevel(pkg: String, db: Float?): Boolean {
+    private fun saveLevel(pkg: String, db: Float?): Boolean = synchronized(LEVELS) {
         if (db == null) return false
         savedVolumes = savedVolumes + (pkg to db)
         if (pkg in levelsBeforeMute) levelsBeforeMute = levelsBeforeMute - pkg
@@ -239,6 +239,12 @@ class Config(private val prefs: SharedPreferences) {
     }
 
     companion object {
+        /**
+         * Held while the saved levels are read and written back with one app's changed: the
+         * panel changes them on the main thread, the helper (an app that closed) on its own.
+         */
+        private val LEVELS = Any()
+
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_LEVELS_BEFORE_MUTE = "levels_before_mute"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"

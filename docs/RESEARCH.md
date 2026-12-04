@@ -532,15 +532,22 @@ the app keeps playing silently.
     in android12-release to android14-release; seen on a razr with Android 16: 28 processes,
     the audio server itself among them as uid 1041). A process is dropped from it when it dies.
     So an app whose uid is in no line has no process left that ever played: it has closed, or
-    has started again without a sound yet. Three things the list can't tell, each handled by
-    keeping the level: an app whose audio another process plays for it is never listed; the
-    list starts empty again when the audio server restarts (its own pid in the list changes),
-    and apps only rejoin as they next use audio; and a level can be set on an app before it
-    has played. The list costs one more AudioFlinger dump: every 5 minutes while an app with
-    a level could close, and 1.5 s and 8 s after a player or media session goes away.
-    **[observed: razr, Android 16]** With levels on three apps, two of them running, turning
-    the setting on put the one that wasn't running back to 100% within seconds and left the
-    other two. An app closing while the helper watches has only been run in unit tests.
+    has started again without a sound yet. What the list can't tell, each handled by keeping
+    the level: an app that is open and hasn't played, or whose audio comes from a helper
+    process of its own that it replaces while it stays open (its media session, readable with
+    notification access, shows that it runs); an app whose audio another process plays for it
+    is never listed; the list starts empty again when the audio server restarts (its own pid
+    in the list changes), and apps only rejoin as they next use audio. A process that has
+    only called `AudioTrack.getNativeOutputSampleRate` is listed too, which is how the helper
+    makes sure it is in the list itself before it trusts one. Nothing tells an app that
+    another has closed, so the list is read 1.5 s and 8 s after a hint (a player or media
+    session gone, a level set), then every 15 s, doubling up to 5 minutes; at once when an
+    app plays from a process the last reading didn't have.
+    **[observed: razr, Android 16, with a debug build that plays silence]** Turning the
+    setting on put an app that wasn't running back to 100% within seconds and left two
+    running ones. A playing app that was killed went back within 3 s. Paused, and with its
+    player released but its process alive, it kept its level. Left out in Choose apps, it
+    kept its level when killed, and went back 2 s after it was ticked again.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest

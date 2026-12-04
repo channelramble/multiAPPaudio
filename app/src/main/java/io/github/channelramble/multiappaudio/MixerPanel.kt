@@ -300,7 +300,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val item = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = itemBackground
-            setPaddingRelative(dp(8), dp(4), dp(6), dp(6))
+            setPaddingRelative(dp(8), dp(2), dp(6), dp(4))
         }
 
         val top = LinearLayout(context).apply {
@@ -322,6 +322,11 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val state = TextView(context).apply {
             style(Expressive.Type.LABEL_SMALL, palette.onSurfaceVariant)
             setPadding(dp(10), dp(4), dp(10), dp(4))
+            // A long state ("Muted by Android", large text) gives way before it pushes the
+            // level off the item's edge: the name shrinks first, then this.
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = (context.resources.displayMetrics.widthPixels * STATE_MAX_SCREEN_FRACTION).toInt()
         }
 
         val bottom = LinearLayout(context).apply {
@@ -381,10 +386,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         // A fixed width, so the state and mute beside it stay put as the digits change.
         top.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(2) })
         item.addView(top)
-        // The two lines' touch areas overlap by the few dp neither draws in, which keeps the
-        // item as tall as it was with the level on the slider's line.
-        item.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = -dp(4) })
+        item.addView(bottom)
 
         val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, down, up)
         showState(row, app)
@@ -526,8 +528,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         for (control in listOf(row.mute, row.down, row.slider, row.up, row.percent)) control.isEnabled = enabled
         val alpha = if (enabled) 1f else DISABLED_ALPHA
         row.controls.alpha = alpha
-        row.mute.alpha = alpha
         row.percent.alpha = alpha
+        // Muted by Android: this app's own mute has nothing to say, and the name needs the room.
+        row.mute.visibility = if (enabled) View.VISIBLE else View.GONE
     }
 
     private fun showState(row: Row, app: ActiveApps.App) {
@@ -772,6 +775,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         private const val SHEET_PADDING_DP = 12
         private const val LIST_MAX_SCREEN_FRACTION = 0.6f
         private const val DISMISS_FRACTION = 0.25f
+
+        /** The most of the screen's width an app's state takes on its item's top line. */
+        private const val STATE_MAX_SCREEN_FRACTION = 0.34f
         private const val FLING_DP_PER_S = 900
 
         /** Android's minimum touch target, and how big the round buttons are drawn inside it. */
