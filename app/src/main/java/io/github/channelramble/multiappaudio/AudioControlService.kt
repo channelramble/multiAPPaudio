@@ -227,9 +227,6 @@ class AudioControlService : Service() {
     /** The apps with a media session as last taken in (see [noteSessions]). */
     private var sessionApps: Set<String> = emptySet()
 
-    /** Whether this process has made sure it is among AudioFlinger's clients. Dump thread only. */
-    private var joinedAudioClients = false
-
     /** How long until the next look for closed apps by itself (see [lookForClosedApps]). */
     private var closedLookEvery = CLOSED_LOOK_MIN_MS
 
@@ -1184,13 +1181,14 @@ class AudioControlService : Service() {
         dumpHandler.post {
             if (stopping) return@post
             log.guard("closed apps") {
+                var raw = AudioDump.raw(this, AudioDump.AUDIO_FLINGER) ?: return@guard
                 // This process is in the list once it has used audio itself, which is how a
-                // list is known to have been read right. Right after it starts it may not have.
-                if (!joinedAudioClients) {
+                // list is known to have been read right. It may not have yet: right after it
+                // starts, or since the audio server last started. One call puts it there.
+                if (AudioDump.clientsOf(raw)?.pids?.contains(own) == false) {
                     AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
-                    joinedAudioClients = true
+                    raw = AudioDump.raw(this, AudioDump.AUDIO_FLINGER) ?: return@guard
                 }
-                val raw = AudioDump.raw(this, AudioDump.AUDIO_FLINGER) ?: return@guard
                 val clients = AudioDump.clientsOf(raw)?.takeIf { own in it.pids } ?: return@guard
                 val players = AudioDump.parse(raw, AudioDump.AUDIO_FLINGER).takeIf { it.unparsed == null }?.players
                 handler.post { live("closed apps") { resetClosedApps(clients, players) } }

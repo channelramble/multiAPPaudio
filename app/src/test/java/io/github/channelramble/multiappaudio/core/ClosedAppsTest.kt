@@ -107,6 +107,15 @@ class ClosedAppsTest {
     }
 
     @Test
+    fun aMediaSessionOnlyVouchesForAnAppThatHadItAllAlong() {
+        // No player, no media session, killed without a sign; opened again with a session
+        // before the next look. Nothing says it's the same run.
+        val on = setOf("music")
+        assertEquals(none, look(on, clients(10387 to 31079), sessions = none))
+        assertEquals(on, look(on, clients(10387 to 32100), playing = on, sessions = on))
+    }
+
+    @Test
     fun aMediaSessionThatComesBackInTheSameProcessIsNotAClosing() {
         val on = setOf("music")
         assertEquals(none, look(on, clients(10387 to 31079), sessions = on))
@@ -191,6 +200,19 @@ class ClosedAppsTest {
         // media session of its own proves nothing about an app that may be paused.
         assertEquals(setOf("music"), look(both, clients(server = 9001)))
         assertEquals(none, look(setOf("video"), clients(server = 9001), sessions = none))
+    }
+
+    @Test
+    fun afterARestartAMediaSessionThatGoesLaterProvesNothingEither() {
+        val on = setOf("music")
+        assertEquals(none, look(on, clients(10387 to 31079), sessions = on))
+        // The audio server restarts while the app is paused; it has its session still.
+        assertEquals(none, look(on, clients(server = 9001), sessions = on))
+        // It drops the session and stays open: missing from the list means nothing yet.
+        assertEquals(none, look(on, clients(server = 9001), sessions = none))
+        // It plays again (seen in the list), then really closes.
+        assertEquals(none, look(on, clients(10387 to 31079, server = 9001), playing = on, sessions = none))
+        assertEquals(on, look(on, clients(server = 9001), sessions = none))
     }
 
     @Test

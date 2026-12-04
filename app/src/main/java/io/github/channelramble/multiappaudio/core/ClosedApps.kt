@@ -18,8 +18,8 @@ package io.github.channelramble.multiappaudio.core
  *
  * * **It has a media session** (readable with notification access). That covers an app that is
  *   open and hasn't played yet, and one whose sound comes from a helper process of its own that
- *   it ends and starts again (a browser, some players) while the app itself stays: for those,
- *   new processes only mean "closed in between" if the media session went away in between too.
+ *   it ends and starts again (a browser, some players) while the app itself stays: new
+ *   processes don't mean "closed in between" for an app that had its media session all along.
  * * **Its level was set just now** and it hasn't been seen in a list since: whatever closed
  *   before, the user chose this level for the app as it is now.
  * * **It has a player and still isn't in the list**: its sound is played for it by another
@@ -29,9 +29,10 @@ package io.github.channelramble.multiappaudio.core
  *   before leaving it means anything.
  * * The list has no uids, or the app can't be found.
  *
- * Without notification access there are no media sessions to go by, and an app that keeps its
- * audio in a helper process can lose its level while it's still open. The user can leave such
- * an app out.
+ * An app that keeps its audio in a helper process can still lose its level while it's open:
+ * when the helper goes and no media session is left (a browser tab closed), or always where
+ * there's no notification access and so no media sessions to go by. The user can leave such an
+ * app out.
  *
  * Not thread-safe: the service's thread only.
  */
@@ -50,6 +51,9 @@ class ClosedApps {
 
     /** The listed apps' processes at the last look. */
     private val processes = HashMap<String, Set<Int>>()
+
+    /** The apps that had a media session at the last look. */
+    private val withSession = HashSet<String>()
 
     private var lastPids: Set<Int> = emptySet()
     private var lastServer: Int? = null
@@ -72,6 +76,7 @@ class ClosedApps {
         unproven.retainAll(adjusted)
         unlisted.retainAll(adjusted)
         ended.retainAll(adjusted)
+        withSession.retainAll(adjusted)
         processes.keys.retainAll(adjusted)
         // Without looks in between, an old list says nothing about a restart (see serverRestarted).
         if (adjusted.isEmpty()) lastPids = emptySet()
@@ -112,15 +117,17 @@ class ClosedApps {
                     unproven -= pkg
                     unlisted -= pkg
                     val others = before != null && before.none { it in now }
-                    // Other processes than last time: it closed in between, unless its media
-                    // session stayed, which says it only replaced a process of its own.
-                    if (others && !restarted && (hasSession != true || pkg in ended)) closed += pkg
+                    // Other processes than last time: it closed in between, unless it had its
+                    // media session all along, which says it only replaced a process of its own.
+                    val sameRun = hasSession == true && pkg in withSession && pkg !in ended
+                    if (others && !restarted && !sameRun) closed += pkg
                     // In the same processes with a media session (again): it never closed.
                     else if (!others && hasSession == true) ended -= pkg
                 }
                 pkg in playing -> unlisted += pkg
-                hasSession == true -> Unit
+                // Before its media session is asked: that one may go while the app stays.
                 restarted -> unproven += pkg
+                hasSession == true -> Unit
                 pkg in unlisted || pkg in unproven -> Unit
                 // Its level was set on a row that a media session put in the panel, and those
                 // can't be read any more: nothing to go by.
@@ -130,6 +137,8 @@ class ClosedApps {
             if (now.isEmpty()) processes -= pkg
         }
         ended.removeAll(closed)
+        withSession.clear()
+        if (sessions != null) adjusted.filterTo(withSession) { it in sessions && it !in closed }
         return closed
     }
 
