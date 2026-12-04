@@ -534,9 +534,10 @@ the app keeps playing silently.
     (`VIRTUAL_KEY`, `CONFIRM`), heavy click (`LONG_PRESS`), double click (`REJECT`).
     `TEXT_HANDLE_MOVE` only plays where the phone's configuration allows it, and `KEYBOARD_TAP`
     follows the keyboard's vibration setting, so neither is used. `Switch` has no feedback of
-    its own. **Not yet felt on a phone:** the slider plays at most one grain every 28 ms, a
-    guess at what a motor can keep apart; SystemUI's own volume slider spaces its ticks by
-    progress instead.
+    its own. The slider plays at most one grain every 28 ms, so that
+    a fast drag doesn't run them into a buzz (SystemUI's own volume slider spaces its ticks by
+    progress instead). **[observed]** Tried by the user on a Moto razr fold (Android 16) and
+    kept as it is.
   * **[observed]** A scan must not wait for the previous one's rest when a player has just
     started: with dumps of up to 230 ms, twice that again was up to half a second at full volume.
     Such a scan now starts as soon as the dump thread is free (`ScanScheduler`, urgent).
