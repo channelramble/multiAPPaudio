@@ -19,8 +19,8 @@ class ClosedAppsTest {
             server = server,
         )
 
-    private fun look(adjusted: Set<String>, clients: AudioDump.Clients, playing: Set<String> = none) =
-        closed.look(adjusted, uids::get, clients, playing)
+    private fun look(adjusted: Set<String>, clients: AudioDump.Clients, playing: Set<String> = none, sessions: Set<String>? = null) =
+        closed.look(adjusted, uids::get, clients, playing, sessions)
 
     @Test
     fun anAppGoneFromTheListHasClosed() {
@@ -67,6 +67,23 @@ class ClosedAppsTest {
     }
 
     @Test
+    fun anAppTurnedDownBeforeItEverPlayedHasClosedWhenItsMediaSessionIsGone() {
+        look(setOf("video"), clients(10221 to 400))
+        closed.levelSet("music")
+        // Open and silent: it runs, and its media session shows it.
+        assertEquals(none, look(setOf("music"), clients(10221 to 400), sessions = setOf("music")))
+        // Swiped away without a sound: the session went with it.
+        assertEquals(setOf("music"), look(setOf("music"), clients(10221 to 400), sessions = setOf("video")))
+    }
+
+    @Test
+    fun withoutMediaSessionsToGoByItKeepsItsLevel() {
+        look(setOf("video"), clients(10221 to 400))
+        closed.levelSet("music")
+        assertEquals(none, look(setOf("music"), clients(10221 to 400), sessions = null))
+    }
+
+    @Test
     fun aLevelSetOnARunningAppNeedsNoSecondLook() {
         look(setOf("music"), clients(10387 to 31079))
         assertFalse(closed.levelSet("music"))
@@ -90,9 +107,10 @@ class ClosedAppsTest {
         // The list starts empty again; the apps join it as they next use audio.
         assertEquals(none, look(both, clients(server = 9001)))
         assertEquals(none, look(both, clients(10387 to 31079, server = 9001)))
-        // Music was seen again and then left: closed. Video hasn't been seen since.
+        // Music was seen again and then left: closed. Video hasn't been seen since, and no
+        // media session of its own proves nothing about an app that may be paused.
         assertEquals(setOf("music"), look(both, clients(server = 9001)))
-        assertEquals(none, look(setOf("video"), clients(server = 9001)))
+        assertEquals(none, look(setOf("video"), clients(server = 9001), sessions = none))
     }
 
     @Test

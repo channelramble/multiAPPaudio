@@ -1107,6 +1107,7 @@ class AudioControlService : Service() {
      * closed since its level was set, so none of them counts as set just now.
      */
     private fun watchForClosing(cfg: Config, before: Map<String, Float>) {
+        val added = cfg.resettable - resettable
         resettable = cfg.resettable
         if (resettable.isEmpty()) {
             handler.removeCallbacks(closedLook)
@@ -1119,7 +1120,8 @@ class AudioControlService : Service() {
                     if (before[pkg] != volumes.targets[pkg] && closedApps.levelSet(pkg)) lookSoon = true
                 }
             }
-            if (lookSoon) closedLookSoon()
+            // An app that joins them (the setting went on, or it was ticked) may have closed already.
+            if (lookSoon || levelsLoaded && added.isNotEmpty()) closedLookSoon()
             else if (!handler.hasCallbacks(closedLook)) handler.postDelayed(closedLook, CLOSED_FIRST_LOOK_MS)
         }
         levelsLoaded = true
@@ -1182,7 +1184,7 @@ class AudioControlService : Service() {
         if (apps.isEmpty()) return
         // Both readings of the players count: either may be the newer one.
         val playing = playingAmong(players, apps) + playingAmong(lastDump?.players.orEmpty(), apps)
-        val closed = closedApps.look(apps, ::uidOf, clients, playing)
+        val closed = closedApps.look(apps, ::uidOf, clients, playing, sessions.takeIf { it.isRunning }?.packages())
         if (closed.isEmpty()) return
         val cfg = Config.of(this)
         var any = false

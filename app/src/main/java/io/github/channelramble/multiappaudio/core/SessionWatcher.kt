@@ -157,6 +157,9 @@ class SessionWatcher(
         return runCatching { t.session.pause(); true }.getOrDefault(false)
     }
 
+    /** The apps with a media session, whatever its state. */
+    fun packages(): Set<String> = tracked.values.mapTo(HashSet()) { it.pkg }
+
     fun playingPackages(): Set<String> =
         tracked.values.filter { it.state == PlaybackState.STATE_PLAYING }.map { it.pkg }.toSet()
 

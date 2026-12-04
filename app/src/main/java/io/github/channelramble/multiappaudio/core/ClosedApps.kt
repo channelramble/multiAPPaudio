@@ -12,19 +12,24 @@ package io.github.channelramble.multiappaudio.core
  *
  * Where the list can't speak for an app, its level stays:
  *
- * * Its level was set while it wasn't in the list (a paused app's row in the panel, before it
- *   has played): it has to be seen in a list once before leaving it means anything.
+ * * Its level was set while it wasn't in the list: an app that hasn't played yet in this
+ *   process, listed in the panel for its media session. It may be running, so it counts as
+ *   closed only once that media session is gone too, or after it was seen in a list and left.
  * * It has a player and still isn't in the list: its sound is played for it by another process
  *   (Android's media player service). Its level stays until the user resets it.
  * * The audio server has started anew, which empties the list until each app next uses audio:
- *   an app missing from it then may well be running. Every app has to be seen again first.
+ *   an app missing from it then may well be running. Every app has to be seen in a list again
+ *   before leaving it means anything.
  * * The list has no uids, or the app can't be found.
  *
  * Not thread-safe: the service's thread only.
  */
 class ClosedApps {
-    /** Apps that must be seen in a list before missing from one counts as closed. */
+    /** Apps whose level was set while they weren't in the list, until they are seen in one. */
     private val unseen = HashSet<String>()
+
+    /** Apps missing from the list since the audio server restarted, until they are seen in one. */
+    private val unproven = HashSet<String>()
 
     /** Apps seen with a player while not in the list. */
     private val unlisted = HashSet<String>()
@@ -47,10 +52,18 @@ class ClosedApps {
 
     /**
      * The apps among [adjusted] that have closed, going by [clients]. [uidOf] gives an installed
-     * app's uid (null when it can't be found), [playing] the apps with a player right now.
+     * app's uid (null when it can't be found), [playing] the apps with a player right now, and
+     * [sessions] the apps with a media session, or null when media sessions can't be read.
      */
-    fun look(adjusted: Set<String>, uidOf: (String) -> Int?, clients: AudioDump.Clients, playing: Set<String>): Set<String> {
+    fun look(
+        adjusted: Set<String>,
+        uidOf: (String) -> Int?,
+        clients: AudioDump.Clients,
+        playing: Set<String>,
+        sessions: Set<String>?,
+    ): Set<String> {
         unseen.retainAll(adjusted)
+        unproven.retainAll(adjusted)
         unlisted.retainAll(adjusted)
         val appIds = clients.uids?.mapTo(HashSet()) { it % PER_USER } ?: return emptySet()
         val restarted = serverRestarted(clients)
@@ -62,14 +75,17 @@ class ClosedApps {
                 listed == true -> {
                     nowRunning += pkg
                     unseen -= pkg
+                    unproven -= pkg
                     unlisted -= pkg
                 }
                 pkg in playing -> {
                     nowRunning += pkg
                     unlisted += pkg
                 }
-                restarted -> unseen += pkg
-                listed == null || pkg in unlisted || pkg in unseen -> Unit
+                restarted -> unproven += pkg
+                listed == null || pkg in unlisted || pkg in unproven -> Unit
+                // Never seen running: what listed it was its media session, so that decides.
+                pkg in unseen && (sessions == null || pkg in sessions) -> Unit
                 else -> closed += pkg
             }
         }
