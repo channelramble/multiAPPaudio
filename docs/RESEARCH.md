@@ -538,6 +538,9 @@ the app keeps playing silently.
     and apps only rejoin as they next use audio; and a level can be set on an app before it
     has played. The list costs one more AudioFlinger dump: every 5 minutes while an app with
     a level could close, and 1.5 s and 8 s after a player or media session goes away.
+    **[observed: razr, Android 16]** With levels on three apps, two of them running, turning
+    the setting on put the one that wasn't running back to 100% within seconds and left the
+    other two. An app closing while the helper watches has only been run in unit tests.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest
