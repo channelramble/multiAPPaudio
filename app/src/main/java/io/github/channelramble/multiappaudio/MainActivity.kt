@@ -118,7 +118,13 @@ class MainActivity : Activity() {
     }
 
     /** The two app pickers. */
-    private enum class Pick(val title: String) { PASS_THROUGH("Pass-through apps"), MUTE("Mute apps") }
+    private enum class Pick(val title: String) {
+        PASS_THROUGH("Pass-through apps"),
+        MUTE("Mute apps"),
+
+        /** Ticked: the apps that go back to 100% when they close. What is saved is the rest. */
+        RESET("Reset when closed"),
+    }
 
     /** What the screen reads for itself, off the main thread (see [refreshReadings]). */
     private class Readings(val capture: AudioDump.Capture, val multiVolume: MultiVolume.Seen?, val savedReports: Int)
@@ -182,6 +188,9 @@ class MainActivity : Activity() {
     private lateinit var volumeDetail: TextView
     private lateinit var notificationSwitch: Switch
     private lateinit var boostSwitch: Switch
+    private lateinit var resetOnCloseSwitch: Switch
+    private lateinit var resetOnCloseBox: View
+    private lateinit var resetOnCloseStatus: TextView
     private lateinit var stepValue: TextView
     private lateinit var multiStatus: TextView
     private lateinit var multiNote: TextView
@@ -409,7 +418,14 @@ class MainActivity : Activity() {
                 addView(flatButton("Open Multi-volume settings") { MultiVolume.openSettings(this@MainActivity) })
             }
             addView(multiVolumeBox)
-            resetVolumes = flatButton("Reset all to 100%") { confirmReset() }.also { addView(it) }
+            // Shown while any app has a level: also the way out for one that isn't running,
+            // which the panel doesn't list.
+            resetVolumes = tonalButton("Reset all to 100%") { confirmReset() }.also {
+                addView(it, wrap().apply {
+                    topMargin = dp(6)
+                    bottomMargin = dp(8)
+                })
+            }
             addView(summary("Turn apps that are playing up or down, right from the notification shade."))
             addView(button("Open App volume") { startActivity(Intent(this@MainActivity, MixerActivity::class.java)) })
             addView(text("The volume panel opens from", 15f).apply { setPadding(0, dp(14), 0, dp(6)) })
@@ -430,6 +446,27 @@ class MainActivity : Activity() {
                 render()
             }
             addView(boostSwitch)
+            resetOnCloseSwitch = switch("Reset an app to 100% when it closes", config.resetOnClose) { on ->
+                config.resetOnClose = on
+                // The helper looks right away: an app that isn't running goes back at once.
+                AudioControlService.volumesChanged(this@MainActivity)
+                render()
+            }
+            addView(resetOnCloseSwitch)
+            resetOnCloseBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                resetOnCloseStatus = summary("").also { addView(it) }
+                addView(
+                    summary(
+                        "Closed means ended: swiped away, stopped, or cleared from memory by Android " +
+                            "after a while in the background. An app that is paused but still running " +
+                            "keeps its level."
+                    )
+                )
+                addView(flatButton("Choose apps") { pickApps(Pick.RESET) })
+            }
+            addView(resetOnCloseBox)
             stepValue = TextView(this@MainActivity).apply { style(Expressive.Type.LABEL, accent) }
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -453,7 +490,9 @@ class MainActivity : Activity() {
                     detail(
                         "Expand the App volume notification for - and + buttons, or tap it for sliders. " +
                             "The Quick Settings tile opens the same sliders. Only apps playing right now " +
-                            "are listed; an app's level is kept and applies again whenever it plays."
+                            "are listed; an app's level is kept and applies again whenever it plays, " +
+                            "unless you have it reset when the app closes. \"Reset all to 100%\" above " +
+                            "also reaches apps that aren't running."
                     )
                 )
                 addView(
@@ -855,6 +894,9 @@ class MainActivity : Activity() {
             resetVolumes.visibility = if (changed.isEmpty()) View.GONE else View.VISIBLE
             notificationSwitch.isChecked = config.volumeNotification
             boostSwitch.isChecked = config.allowBoost
+            resetOnCloseSwitch.isChecked = config.resetOnClose
+            resetOnCloseBox.visibility = if (config.resetOnClose) View.VISIBLE else View.GONE
+            if (config.resetOnClose) resetOnCloseStatus.text = MainStatus.resetOnClose(config.keepOnClose.map(::label).sorted())
             stepValue.update("${config.volumeStep}%")
 
             val stored = storedMultiFocus()
@@ -1152,13 +1194,16 @@ class MainActivity : Activity() {
         val current = when (pick) {
             Pick.PASS_THROUGH -> config.passThroughPackages
             Pick.MUTE -> config.mutedPackages
+            Pick.RESET -> config.keepOnClose
         }
         val app = applicationContext
         io.execute {
             val apps = runCatching { AppPicker.load(app, current) }.getOrNull()
             ui.post {
                 pickerLoading = false
-                if (apps != null) live()?.showPicker(pick, apps, ticked ?: current)
+                // For Pick.RESET the apps saved are the ones left out: every other one is ticked.
+                val chosen = if (pick == Pick.RESET) apps?.mapTo(HashSet()) { it.pkg }.orEmpty() - current else current
+                if (apps != null) live()?.showPicker(pick, apps, ticked ?: chosen)
             }
         }
     }
@@ -1176,6 +1221,11 @@ class MainActivity : Activity() {
                 Pick.MUTE -> {
                     config.mutedPackages = chosen
                     render()
+                }
+                Pick.RESET -> {
+                    config.keepOnClose = apps.mapTo(HashSet()) { it.pkg } - chosen
+                    render()
+                    AudioControlService.volumesChanged(this)
                 }
             }
         }

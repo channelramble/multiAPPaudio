@@ -526,6 +526,18 @@ the app keeps playing silently.
     and switching between light and dark reach it as a configuration change (the launcher on
     the folded Pixel doesn't turn; Settings does). `cmd statusbar click-tile` is no stand-in
     for a tap: after the first few it stopped reaching the tile service.
+  * **[source + observed]** Telling that an app has closed (`core/ClosedApps`, for "reset to
+    100% when it closes"): AudioFlinger's dump lists its "Notification Clients", one line per
+    live process that has used audio, as `pid uid name` (`AudioFlinger::dumpClients`, the same
+    in android12-release to android14-release; seen on a razr with Android 16: 28 processes,
+    the audio server itself among them as uid 1041). A process is dropped from it when it dies.
+    So an app whose uid is in no line has no process left that ever played: it has closed, or
+    has started again without a sound yet. Three things the list can't tell, each handled by
+    keeping the level: an app whose audio another process plays for it is never listed; the
+    list starts empty again when the audio server restarts (its own pid in the list changes),
+    and apps only rejoin as they next use audio; and a level can be set on an app before it
+    has played. The list costs one more AudioFlinger dump: every 5 minutes while an app with
+    a level could close, and 1.5 s and 8 s after a player or media session goes away.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest

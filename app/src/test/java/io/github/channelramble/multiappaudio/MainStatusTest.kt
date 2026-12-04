@@ -449,4 +449,10 @@ class MainStatusTest {
         assertEquals("A and B", MainStatus.join(listOf("A", "B")))
         assertEquals("A, B and C", MainStatus.join(listOf("A", "B", "C")))
     }
+
+    @Test
+    fun saysWhichAppsGoBackTo100WhenTheyClose() {
+        assertEquals("On for every app.", MainStatus.resetOnClose(emptyList()))
+        assertEquals("On for every app except Spotify and YouTube.", MainStatus.resetOnClose(listOf("Spotify", "YouTube")))
+    }
 }

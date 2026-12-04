@@ -221,6 +221,13 @@ object MainStatus {
     }
 
     /**
+     * The line under "Reset an app to 100% when it closes" while it's on. [kept] are the names of
+     * the apps the user left out, which keep their level.
+     */
+    fun resetOnClose(kept: List<String>): String =
+        if (kept.isEmpty()) "On for every app." else "On for every app except ${join(kept)}."
+
+    /**
      * A card's status line for its [chosen] apps: [none] when there are none, [done] before the
      * apps that are set ("Pass-through: "), [notYet] before the ones still waiting for their
      * command ("Not set yet for "). [names] turns packages into what the user reads.

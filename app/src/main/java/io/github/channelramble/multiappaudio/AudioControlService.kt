@@ -32,6 +32,7 @@ import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.AutoSwitchGuard
 import io.github.channelramble.multiappaudio.core.CarWatcher
+import io.github.channelramble.multiappaudio.core.ClosedApps
 import io.github.channelramble.multiappaudio.core.EventLog
 import io.github.channelramble.multiappaudio.core.FocusProxy
 import io.github.channelramble.multiappaudio.core.FocusRequests
@@ -211,6 +212,17 @@ class AudioControlService : Service() {
      */
     private var listenedFor: Set<String>? = null
 
+    private val closedApps = ClosedApps()
+
+    /** The apps that go back to 100% when they close (Config.resettable), as of the last change. */
+    private var resettable: Set<String> = emptySet()
+
+    /** The ones of them with a player at the last scan. */
+    private var playingResettable: Set<String> = emptySet()
+
+    /** Whether the saved levels have been taken in once (see [watchForClosing]). */
+    private var levelsLoaded = false
+
     /** Keeps notification updates under Android's rate limit, the last one always landing. */
     private val pacer = NotificationPacer()
 
@@ -317,6 +329,10 @@ class AudioControlService : Service() {
 
     private val retryRescan = Runnable { live("retry") { requestScans(0) } }
 
+    /** The regular look for apps that have closed, and the second of the two after a hint. */
+    private val closedLook = Runnable { live("closed apps") { lookForClosedApps() } }
+    private val closedLookAgain = Runnable { live("closed apps") { lookForClosedApps() } }
+
     private val notificationUpdate = Runnable { live("notification") { postNotification(confirm = false) } }
 
     /** Posts the notification once more after a quick run of updates (see NotificationPacer). */
@@ -378,7 +394,11 @@ class AudioControlService : Service() {
 
                 // A session found playing, or one gone, is news for the car helper either way.
                 // Asking again changes nothing unless it has a fresh reason (FocusProxy).
-                override fun onSessionsChanged() = live("sessions") { updateProxy() }
+                override fun onSessionsChanged() = live("sessions") {
+                    updateProxy()
+                    // A media session that went away may be an app closing.
+                    closedLookSoon()
+                }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
         proxy = FocusProxy(focusRequests, log)
@@ -512,7 +532,9 @@ class AudioControlService : Service() {
             return
         }
 
+        val before = volumes.targets
         volumes.targets = cfg.volumes
+        watchForClosing(cfg, before)
         listenedFor = adjustedApps(cfg)
         updatePlaybackCallback(cfg)
 
@@ -1045,7 +1067,9 @@ class AudioControlService : Service() {
 
     private fun applyVolumesFromConfig() {
         val cfg = Config.of(this)
+        val before = volumes.targets
         volumes.targets = cfg.volumes
+        watchForClosing(cfg, before)
         // Slider drags come this way. The callback and the session watcher only change when an
         // app gets a level or goes back to 100%, and checking them costs calls into Android.
         val adjusted = adjustedApps(cfg)
@@ -1073,6 +1097,106 @@ class AudioControlService : Service() {
 
     /** The apps with a level other than 100%. */
     private fun adjustedApps(cfg: Config): Set<String> = cfg.volumes.filterValues { it != 0f }.keys
+
+    // ------------------------------------------------------------------ back to 100% on closing
+
+    /**
+     * The levels or the setting changed: which apps go back to 100% when they close (see
+     * ClosedApps), and a regular look for the ones that have, for as long as there are any.
+     * The first time, the levels are the saved ones: an app that isn't running by then has
+     * closed since its level was set, so none of them counts as set just now.
+     */
+    private fun watchForClosing(cfg: Config, before: Map<String, Float>) {
+        resettable = cfg.resettable
+        if (resettable.isEmpty()) {
+            handler.removeCallbacks(closedLook)
+            handler.removeCallbacks(closedLookAgain)
+            playingResettable = emptySet()
+        } else {
+            var lookSoon = false
+            if (levelsLoaded) {
+                for (pkg in resettable) {
+                    if (before[pkg] != volumes.targets[pkg] && closedApps.levelSet(pkg)) lookSoon = true
+                }
+            }
+            if (lookSoon) closedLookSoon()
+            else if (!handler.hasCallbacks(closedLook)) handler.postDelayed(closedLook, CLOSED_FIRST_LOOK_MS)
+        }
+        levelsLoaded = true
+    }
+
+    /** Something hints that an app may have closed, or should be seen running: look shortly, and once more. */
+    private fun closedLookSoon() {
+        if (resettable.isEmpty()) return
+        handler.removeCallbacks(closedLook)
+        handler.removeCallbacks(closedLookAgain)
+        handler.postDelayed(closedLook, CLOSED_LOOK_SOON_MS)
+        // A process can outlive its last player or media session by a few seconds.
+        handler.postDelayed(closedLookAgain, CLOSED_LOOK_AGAIN_MS)
+    }
+
+    /**
+     * Reads which apps still run, on the dump thread like every dump, and puts the ones that
+     * have closed back to 100%. AudioFlinger's dump has the running processes and, in the same
+     * reading, the players, so an app that plays is never taken for a closed one.
+     */
+    private fun lookForClosedApps() {
+        handler.removeCallbacks(closedLook)
+        if (resettable.isEmpty()) return
+        handler.postDelayed(closedLook, CLOSED_LOOK_MS)
+        val own = Process.myPid()
+        dumpHandler.post {
+            if (stopping) return@post
+            log.guard("closed apps") {
+                val raw = AudioDump.raw(this, AudioDump.AUDIO_FLINGER) ?: return@guard
+                val clients = AudioDump.clientsOf(raw)?.takeIf { own in it.pids } ?: return@guard
+                val players = AudioDump.parse(raw, AudioDump.AUDIO_FLINGER).takeIf { it.unparsed == null }?.players.orEmpty()
+                handler.post { live("closed apps") { resetClosedApps(clients, players) } }
+            }
+        }
+    }
+
+    /** After a scan: notes which resettable apps play, and looks for closed ones when one stopped. */
+    private fun watchPlayers(dump: AudioDump) {
+        if (resettable.isEmpty()) return
+        val playing = playingAmong(dump.players, resettable)
+        val stopped = (playingResettable - playing).isNotEmpty()
+        playingResettable = playing
+        // Android 17's scan is AudioFlinger's dump: it says who runs in the same breath.
+        val clients = dump.clients?.takeIf { Process.myPid() in it.pids }
+        if (clients != null) resetClosedApps(clients, dump.players)
+        if (stopped) closedLookSoon()
+    }
+
+    private fun playingAmong(players: List<AudioDump.Player>, apps: Set<String>): Set<String> {
+        val playing = HashSet<String>()
+        for (p in players) {
+            if (p.state == "released") continue
+            for (pkg in uidPackages.get(p.uid)) if (pkg in apps) playing += pkg
+        }
+        return playing
+    }
+
+    private fun resetClosedApps(clients: AudioDump.Clients, players: List<AudioDump.Player>) {
+        val apps = resettable
+        if (apps.isEmpty()) return
+        // Both readings of the players count: either may be the newer one.
+        val playing = playingAmong(players, apps) + playingAmong(lastDump?.players.orEmpty(), apps)
+        val closed = closedApps.look(apps, ::uidOf, clients, playing)
+        if (closed.isEmpty()) return
+        val cfg = Config.of(this)
+        var any = false
+        for (pkg in closed.sorted()) {
+            val was = cfg.level(pkg)
+            if (cfg.setLevel(pkg, 100)) {
+                any = true
+                log.add("volume", "${labels.label(pkg)} has closed: back to 100% (was ${MixerNotification.percentText(was)})")
+            }
+        }
+        if (any) applyVolumesFromConfig()
+    }
+
+    private fun uidOf(pkg: String): Int? = runCatching { packageManager.getPackageUid(pkg, 0) }.getOrNull()
 
     private fun syncVolumes(dump: AudioDump) {
         val now = SystemClock.elapsedRealtime()
@@ -1193,6 +1317,7 @@ class AudioControlService : Service() {
         warnedNoDump = false
         syncVolumes(dump)
         checkProcesses(dump)
+        watchPlayers(dump)
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
         updateProxy()
         publishApps()
@@ -1322,6 +1447,14 @@ class AudioControlService : Service() {
         /** Scans after the outputs changed: the session moves to its new output within a moment. */
         private val OUTPUT_SCANS_MS = longArrayOf(150, 700, 2_000)
         private const val FOLLOW_UP_SCAN_MS = 400L
+
+        /** Looking for closed apps: after the helper starts or the setting goes on, then regularly. */
+        private const val CLOSED_FIRST_LOOK_MS = 3_000L
+        private const val CLOSED_LOOK_MS = 5 * 60_000L
+
+        /** After a hint (a player or media session gone, a level set on an app not seen running). */
+        private const val CLOSED_LOOK_SOON_MS = 1_500L
+        private const val CLOSED_LOOK_AGAIN_MS = 8_000L
         private const val VERIFY_WINDOW_MS = 3_000L
 
         /**

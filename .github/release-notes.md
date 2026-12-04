@@ -5,17 +5,14 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-This build adds touch feedback (see below). It was written without a phone at hand, so how it
-feels is yours to judge. With **Touch feedback** on in the phone's vibration settings, please try:
-
-- **A slider:** drag it slowly, then fast. It should tick softly as it moves, bump at each end,
-  and with boost on click into place at 100%. It should never buzz or lag behind the finger.
-- **- and +:** a click for every step, a double knock when the level is at that end already.
-  Held for two seconds, a heavier press and then a tick for each step.
-- **Mute, the percentage, switches, buttons and dialogs** on the panel and the main screen.
-- Tell me which of these feel too strong, too weak or too busy: each is one line to change.
-- **The panel's rows** are laid out anew (see below): check that nothing is cut off or crowded,
-  also with a long app name.
+- **Reset when an app closes** (new, off until you turn it on in the App volume card): turn an
+  app down, close it for good (swipe it away and wait a few seconds, or Force stop), and its
+  level should be back at 100% the next time it plays. An app that is only paused must keep its
+  level. Turning the switch on should at once reset apps that aren't running.
+- **Choose apps** under that switch: an app you untick keeps its level when it closes.
+- **Reset all to 100%** is now a proper button in the App volume card, shown while any app has
+  a level.
+- **Touch feedback and the longer slider** from the earlier test builds are unchanged.
 <!-- End of the test-build part. -->
 
 ### New in 0.6.2
@@ -30,6 +27,13 @@ feels is yours to judge. With **Touch feedback** on in the phone's vibration set
 
 - **A longer slider.** Mute and the percentage moved up beside the app's state, so the slider's
   line holds only -, the slider and +.
+- **Reset an app to 100% when it closes** (optional, in the App volume card). The panel only
+  lists apps that are playing, so a level left on an app that has since closed was out of reach
+  there. With this on, an app goes back to 100% once Android has ended it: swiped away, stopped,
+  or cleared from memory in the background. A paused app that still runs keeps its level.
+  **Choose apps** picks the ones it applies to.
+- **Reset all to 100%** is easier to find: a button in the App volume card whenever any app has
+  a level, running or not.
 
 ### New in 0.6.1
 

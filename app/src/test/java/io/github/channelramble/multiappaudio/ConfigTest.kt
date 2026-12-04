@@ -142,4 +142,21 @@ class ConfigTest {
         config.panelAtTop = true
         assertTrue(reopened().panelAtTop)
     }
+
+    @Test
+    fun levelsStayWithTheirAppsUnlessTheUserHasThemReset() {
+        config.setLevel("a", 24)
+        config.setLevel("b", 50)
+        assertFalse("off until turned on", config.resetOnClose)
+        assertEquals(emptySet<String>(), config.resettable)
+        config.resetOnClose = true
+        assertEquals(setOf("a", "b"), reopened().resettable)
+        config.keepOnClose = setOf("b", "never.adjusted")
+        assertEquals(setOf("a"), reopened().resettable)
+        // An app at 100% has nothing to reset.
+        config.setLevel("a", 100)
+        assertEquals(emptySet<String>(), config.resettable)
+        config.resetOnClose = false
+        assertEquals(setOf("b", "never.adjusted"), reopened().keepOnClose)
+    }
 }

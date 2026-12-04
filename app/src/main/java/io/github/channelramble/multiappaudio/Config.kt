@@ -108,6 +108,23 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_VOLUME_NOTIFICATION, true)
         set(v) = prefs.edit().putBoolean(KEY_VOLUME_NOTIFICATION, v).apply()
 
+    /**
+     * Put an app back to 100% once it has closed (see ClosedApps). Off unless the user turns it
+     * on: a level otherwise stays with its app until it's changed.
+     */
+    var resetOnClose: Boolean
+        get() = prefs.getBoolean(KEY_RESET_ON_CLOSE, false)
+        set(v) = prefs.edit().putBoolean(KEY_RESET_ON_CLOSE, v).apply()
+
+    /** The apps that keep their level when they close, while [resetOnClose] is on. */
+    var keepOnClose: Set<String>
+        get() = prefs.getStringSet(KEY_KEEP_ON_CLOSE, emptySet()).orEmpty().toSet()
+        set(v) = prefs.edit().putStringSet(KEY_KEEP_ON_CLOSE, v.toSet()).apply()
+
+    /** The apps with a level now that go back to 100% when they close. */
+    val resettable: Set<String>
+        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose
+
     /** Apps set to "never take audio focus" (the ADB AppOps command); also protected by the guard. */
     var passThroughPackages: Set<String>
         get() = prefs.getStringSet(KEY_PASS_THROUGH, null)?.toSet() ?: DEFAULT_PASS_THROUGH
@@ -205,6 +222,7 @@ class Config(private val prefs: SharedPreferences) {
     fun describe(context: Context): String = buildString {
         appendLine("DUMP=${AudioDump.hasPermission(context)} notificationAccess=${hasNotificationAccess(context)}")
         appendLine("volumes=$volumes passThrough=$passThroughPackages muted=$mutedPackages")
+        appendLine("resetOnClose=$resetOnClose keepOnClose=$keepOnClose")
         appendLine("app-ops: " + (knownPassThrough.map { it to AppOpModes.TAKE_AUDIO_FOCUS } +
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
@@ -227,6 +245,8 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_PANEL_AT_TOP = "panel_at_top"
         private const val KEY_ALLOW_BOOST = "allow_boost"
         private const val KEY_VOLUME_STEP = "volume_step"
+        private const val KEY_RESET_ON_CLOSE = "reset_on_close"
+        private const val KEY_KEEP_ON_CLOSE = "keep_on_close"
         const val DEFAULT_VOLUME_STEP = 1
         val VOLUME_STEPS = listOf(1, 2, 5, 10, 20, 25)
         private const val KEY_PASS_THROUGH = "pass_through_pkgs"

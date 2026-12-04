@@ -450,7 +450,31 @@ class AudioDumpTest {
     }
 
     @Test
+    fun readsWhoseProcessesTheyAre() {
+        val list = "Notification Clients:\n   pid    uid  name\n  2439   1041  audioserver\n  3808   1000  android.uid.system\n" +
+            " 31079  10387  com.google.android.apps.youtube.music\n 31502  10387  com.google.android.apps.youtube.music\nGlobal session refs:\n"
+        val clients = AudioDump.clientsOf(list)!!
+        assertEquals(setOf(2439, 3808, 31079, 31502), clients.pids)
+        assertEquals(setOf(1041, 1000, 10387), clients.uids)
+        assertEquals("the audio server's own process", 2439, clients.server)
+        assertEquals(setOf(1041, 1000, 10387), AudioDump.parse(list, AudioDump.AUDIO_FLINGER).clients?.uids)
+    }
+
+    @Test
+    fun aSecondNumberIsOnlyAUidUnderThatHeading() {
+        // No heading, or one without the column: the numbers after the pid could be anything.
+        assertNull(AudioDump.clientsOf("Notification Clients:\n   612   1041\n  1873  10200\nGlobal session refs:\n")!!.uids)
+        assertNull(AudioDump.clientsOf("Notification Clients:\n   pid  heap\n   612   1041\nGlobal session refs:\n")!!.uids)
+        // A line without one under the heading: the list isn't what it's taken for.
+        val ragged = AudioDump.clientsOf("Notification Clients:\n   pid    uid  name\n   612   1041  audioserver\n  1873\nGlobal session refs:\n")!!
+        assertEquals(setOf(612, 1873), ragged.pids)
+        assertNull(ragged.uids)
+        assertNull(ragged.server)
+    }
+
+    @Test
     fun readsAnOlderListWithPidsAlone() {
+        assertNull(AudioDump.clientsOf("Notification Clients:\n     pid\n     612\n    1873\nGlobal session refs:\n")!!.uids)
         assertEquals(setOf(612, 1873), AudioDump.clientPidsOf("Notification Clients:\n     pid\n     612\n    1873\nGlobal session refs:\n  session   pid count\n       17  1873     1\n"))
     }
 

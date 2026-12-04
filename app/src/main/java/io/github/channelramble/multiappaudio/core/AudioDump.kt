@@ -104,10 +104,20 @@ class AudioDump private constructor(private val raw: String, val source: String)
         if (!focusReadable) emptyList() else focusEventsOf(section(raw, FOCUS_EVENTS, listOf("\n\n")))
 
     /**
-     * The processes that use audio, when this is AudioFlinger's dump (see [clientPidsOf]); null
+     * AudioFlinger's clients: every process that has used audio and is still alive, as its
+     * "Notification Clients" list has them. [uids] are theirs (AudioFlinger::dumpClients has
+     * listed them since Android 12 at least; seen on Android 16), null for a list of pids only.
+     * [server] is the audio server's own process, which is a client of itself, when it's listed.
+     */
+    class Clients(val pids: Set<Int>, val uids: Set<Int>?, val server: Int? = null)
+
+    /**
+     * The processes that use audio, when this is AudioFlinger's dump (see [clientsOf]); null
      * for AudioService's dump or when the list isn't there.
      */
-    val clientPids: Set<Int>? = if (source == AUDIO_FLINGER) clientPidsOf(raw) else null
+    val clients: Clients? = if (source == AUDIO_FLINGER) clientsOf(raw) else null
+
+    val clientPids: Set<Int>? get() = clients?.pids
 
     /** Apps holding focus side by side in multi-audio-focus mode. */
     val multiFocusList: List<FocusEntry> = focusEntries(section(raw, "Multi Audio Focus List:", listOf("\n\n")))
@@ -168,7 +178,10 @@ class AudioDump private constructor(private val raw: String, val source: String)
         const val UNREADABLE_USAGE = "USAGE_-1"
 
         private const val CLIENTS = "Notification Clients:"
-        private val CLIENT_PID = Regex("""^\s*(\d+)(\s|$)""")
+
+        /** AID_AUDIOSERVER: the uid Android's audio server runs as. */
+        private const val AUDIOSERVER_UID = 1041
+        private val CLIENT = Regex("""^\s*(\d+)(?:\s+(\d+))?(\s|$)""")
 
         /**
          * The process ids in the "Notification Clients" list of an AudioFlinger dump: every process
@@ -176,16 +189,35 @@ class AudioDump private constructor(private val raw: String, val source: String)
          * audio, and AudioFlinger drops it when its binder dies). Each line starts with the pid;
          * newer builds add the uid and a name. Null when the list isn't in [audioFlingerDump].
          */
-        fun clientPidsOf(audioFlingerDump: String): Set<Int>? {
+        fun clientPidsOf(audioFlingerDump: String): Set<Int>? = clientsOf(audioFlingerDump)?.pids
+
+        /**
+         * The same list with the uids, which are only taken from a list whose heading names the
+         * column and whose every line has one: a second number that is something else must not
+         * pass for a uid.
+         */
+        fun clientsOf(audioFlingerDump: String): Clients? {
             val from = audioFlingerDump.indexOf(CLIENTS)
             if (from < 0) return null
             val pids = HashSet<Int>()
+            val uids = HashSet<Int>()
+            var server: Int? = null
+            var uidColumn = false
             for ((i, line) in audioFlingerDump.substring(from + CLIENTS.length).lineSequence().drop(1).withIndex()) {
-                val pid = CLIENT_PID.find(line)?.groupValues?.get(1)?.toIntOrNull()
-                if (pid != null) pids += pid
-                else if (i > 0 || line.none { it.isLetter() }) break // the column header may come first
+                val match = CLIENT.find(line)
+                val pid = match?.groupValues?.get(1)?.toIntOrNull()
+                if (pid != null) {
+                    pids += pid
+                    val uid = match.groupValues[2].toIntOrNull()
+                    if (uid != null) uids += uid else uidColumn = false
+                    if (uid == AUDIOSERVER_UID) server = pid
+                } else if (i == 0 && line.any { it.isLetter() }) {
+                    uidColumn = Regex("""\buid\b""").containsMatchIn(line) // the column heading
+                } else {
+                    break
+                }
             }
-            return pids.takeIf { it.isNotEmpty() }
+            return if (pids.isEmpty()) null else Clients(pids, uids.takeIf { uidColumn }, server.takeIf { uidColumn })
         }
 
         private const val FOCUS_EVENTS = "focus commands as seen by MediaFocusControl"

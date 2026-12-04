@@ -121,7 +121,8 @@ so the next track starts at your level instead of at full volume.
 
 * **App volume:** where the volume panel opens (top or bottom), **Allow boost above 100%** (up to
   200%), **Each - / + tap changes volume by** (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the
-  App volume notification**, and **Reset all to 100%**.
+  App volume notification**, **Reset an app to 100% when it closes** (off by default; **Choose
+  apps** picks which), and **Reset all to 100%**, which also reaches apps that aren't running.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
 * **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
   pass-through apps in the car on their own**, **Undo automatic source switches**, **Pause
