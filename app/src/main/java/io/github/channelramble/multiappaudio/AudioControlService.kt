@@ -340,9 +340,9 @@ class AudioControlService : Service() {
     private val retryRescan = Runnable { live("retry") { requestScans(0) } }
 
     /** The regular look for apps that have closed, and the second of the two after a hint. */
-    private val closedLook = Runnable { live("closed apps") { lookForClosedApps() } }
-    private val closedLookAgain = Runnable { live("closed apps") { lookForClosedApps() } }
-    private val closedLookNow = Runnable { live("closed apps") { lookForClosedApps() } }
+    private val closedLook = Runnable { live("closed apps") { lookForClosedApps(regular = true) } }
+    private val closedLookAgain = Runnable { live("closed apps") { lookForClosedApps(regular = false) } }
+    private val closedLookNow = Runnable { live("closed apps") { lookForClosedApps(regular = false) } }
 
     private val notificationUpdate = Runnable { live("notification") { postNotification(confirm = false) } }
 
@@ -1170,13 +1170,16 @@ class AudioControlService : Service() {
      * Nothing tells an app that another one has closed, and one that sits there without a
      * player or media session gives no hint when it goes. So the looks go on by themselves:
      * closely after the last hint, when an app is most likely to be closed, then less and less
-     * often, up to [CLOSED_LOOK_MS]. The timers don't run while the phone sleeps.
+     * often, up to [CLOSED_LOOK_MS]. The timers don't run while the phone sleeps. A [regular]
+     * look sets the next one; a look in between leaves the next one where it is.
      */
-    private fun lookForClosedApps() {
-        handler.removeCallbacks(closedLook)
+    private fun lookForClosedApps(regular: Boolean) {
         if (resettable.isEmpty()) return
-        handler.postDelayed(closedLook, closedLookEvery)
-        closedLookEvery = (closedLookEvery * 2).coerceAtMost(CLOSED_LOOK_MS)
+        if (regular || !handler.hasCallbacks(closedLook)) {
+            handler.removeCallbacks(closedLook)
+            handler.postDelayed(closedLook, closedLookEvery)
+            closedLookEvery = (closedLookEvery * 2).coerceAtMost(CLOSED_LOOK_MS)
+        }
         val own = Process.myPid()
         dumpHandler.post {
             if (stopping) return@post

@@ -31,7 +31,8 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
   lists apps that are playing, so a level left on an app that has since closed was out of reach
   there. With this on, an app goes back to 100% once Android has ended it: swiped away, stopped,
   or cleared from memory in the background. A paused app that still runs keeps its level.
-  **Choose apps** picks the ones it applies to.
+  **Choose apps** picks the ones it applies to. It is most exact with media control granted
+  (notification access): an app's media session then shows that it's still open.
 - **Reset all to 100%** is easier to find: a button in the App volume card whenever any app has
   a level, running or not.
 
