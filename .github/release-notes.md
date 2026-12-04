@@ -14,6 +14,8 @@ feels is yours to judge. With **Touch feedback** on in the phone's vibration set
   Held for two seconds, a heavier press and then a tick for each step.
 - **Mute, the percentage, switches, buttons and dialogs** on the panel and the main screen.
 - Tell me which of these feel too strong, too weak or too busy: each is one line to change.
+- **The panel's rows** are laid out anew (see below): check that nothing is cut off or crowded,
+  also with a long app name.
 <!-- End of the test-build part. -->
 
 ### New in 0.6.2
@@ -25,6 +27,9 @@ feels is yours to judge. With **Touch feedback** on in the phone's vibration set
   past which letting go closes it. It follows the phone's own touch feedback setting and needs
   no new permission. The notification's - and + are the exception: Android runs those taps, not
   the app.
+
+- **A longer slider.** Mute and the percentage moved up beside the app's state, so the slider's
+  line holds only -, the slider and +.
 
 ### New in 0.6.1
 

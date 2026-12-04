@@ -74,7 +74,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val item: LinearLayout,
         val itemBackground: GradientDrawable,
         val state: TextView,
-        /** The level controls' line: mute, -, slider, + and the percentage. */
+        /** The level's own line: -, the slider and +, with the whole width for the slider. */
         val controls: LinearLayout,
         val slider: ExpressiveSlider,
         val percent: TextView,
@@ -293,18 +293,21 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val pkg = app.pkg
         val name = labels.label(pkg)
         val itemBackground = Expressive.shape(palette.surfaceContainerHighest, dp(ITEM_RADIUS_DP).toFloat())
-        // The buttons' 48dp touch areas reach into the item's side padding, so the padding is
-        // narrow and the top line adds its own.
+        // Two lines. On top: the app, then mute, its state and its level, which is also the
+        // button that resets it. Below: - and + with the slider between them and nothing else,
+        // so the slider is as long as the item allows. The buttons' 48dp touch areas reach into
+        // the item's padding, which is narrow for that.
         val item = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = itemBackground
-            setPaddingRelative(dp(8), dp(12), dp(6), dp(6))
+            setPaddingRelative(dp(8), dp(4), dp(6), dp(6))
         }
 
         val top = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(dp(8), 0, dp(4), 0)
+            // The icon's edge over the - button's, 4dp into its touch area.
+            setPaddingRelative(dp(4), 0, 0, 0)
         }
         top.addView(ImageView(context).apply {
             setImageDrawable(runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull())
@@ -320,13 +323,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             style(Expressive.Type.LABEL_SMALL, palette.onSurfaceVariant)
             setPadding(dp(10), dp(4), dp(10), dp(4))
         }
-        top.addView(state)
-        item.addView(top)
 
         val bottom = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, 0)
         }
         val muteBackground = Expressive.shape(Color.TRANSPARENT, dp(20).toFloat())
         val mute = ImageButton(context).apply {
@@ -339,8 +339,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 levelChanged(pkg)
             }
         }
-        // The speaker lines up under the app icon (both centred 32dp in).
-        bottom.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
+        // Mute, the state, the level: the state between the two things that change it.
+        top.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
+        top.addView(state)
         val down = stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false)
         bottom.addView(down)
         val slider = ExpressiveSlider(context, palette).apply {
@@ -377,9 +378,13 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 }
             }
         }
-        // Spaced from + so that a tap just past it doesn't reset the level.
-        bottom.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(8) })
-        item.addView(bottom)
+        // A fixed width, so the state and mute beside it stay put as the digits change.
+        top.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(2) })
+        item.addView(top)
+        // The two lines' touch areas overlap by the few dp neither draws in, which keeps the
+        // item as tall as it was with the level on the slider's line.
+        item.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = -dp(4) })
 
         val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, down, up)
         showState(row, app)
@@ -519,7 +524,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         if (row.enabled == enabled) return
         row.enabled = enabled
         for (control in listOf(row.mute, row.down, row.slider, row.up, row.percent)) control.isEnabled = enabled
-        row.controls.alpha = if (enabled) 1f else DISABLED_ALPHA
+        val alpha = if (enabled) 1f else DISABLED_ALPHA
+        row.controls.alpha = alpha
+        row.mute.alpha = alpha
+        row.percent.alpha = alpha
     }
 
     private fun showState(row: Row, app: ActiveApps.App) {
