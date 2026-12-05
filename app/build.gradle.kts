@@ -14,7 +14,7 @@ val releaseKeystore: String? = System.getenv("MMA_KEYSTORE")
 // (release.yml sets MMA_VERSION_NAME: v0.6.0-rc3 -> 0.6.0-rc3), which must be this version or a
 // test build of it, so a tag can't ship under another version's name. Other builds are "-dev",
 // plus the commit when CI builds them.
-val baseVersion = "0.6.2"
+val baseVersion = "0.6.3"
 val tagVersion: String? = System.getenv("MMA_VERSION_NAME")?.takeIf { it.isNotBlank() }
 if (tagVersion != null && tagVersion.substringBefore('-') != baseVersion) {
     throw GradleException("Tag version $tagVersion doesn't match baseVersion $baseVersion in app/build.gradle.kts: update it first")

@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -14,6 +15,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -88,6 +90,19 @@ class MixerPanel(private val context: Context, private val window: Window, priva
 
         /** Whether the level controls take input; not while Android mutes the app. */
         var enabled = true
+
+        /** What the state button shows now: its text and whether it is a button, to redo it only on a change. */
+        var shownState: String? = null
+
+        /** Whether the app plays, as the state button shows it: what a tap on it turns around. */
+        var playing = false
+
+        /**
+         * The state a tap on the button just asked for, shown until [expectedUntil] (uptimeMillis)
+         * or until the app has followed: it takes a moment, and the button mustn't flick back.
+         */
+        var expected: ActiveApps.State? = null
+        var expectedUntil = 0L
     }
 
     private val config by lazy { Config.of(context) }
@@ -327,16 +342,18 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = (context.resources.displayMetrics.widthPixels * STATE_MAX_SCREEN_FRACTION).toInt()
+            gravity = Gravity.CENTER
         }
 
         val bottom = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val muteBackground = Expressive.shape(Color.TRANSPARENT, dp(20).toFloat())
+        // Mute and the level look like what they are, buttons: filled like - and +.
+        val muteBackground = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
         val mute = ImageButton(context).apply {
-            background = touchArea(Expressive.ripple(muteBackground, Palette.alpha(palette.onSurface, 0.12f),
-                Expressive.shape(Color.WHITE, dp(20).toFloat())))
+            background = touchArea(Expressive.ripple(muteBackground, Palette.alpha(palette.onSecondaryContainer, 0.12f)))
+            morphOnPress(this, muteBackground)
             scaleType = ImageView.ScaleType.CENTER
             setOnClickListener {
                 config.toggleMute(pkg)
@@ -346,7 +363,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }
         // Mute, the state, the level: the state between the two things that change it.
         top.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
-        top.addView(state)
+        top.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = dp(4) })
         val down = stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false)
         bottom.addView(down)
         val slider = ExpressiveSlider(context, palette).apply {
@@ -361,12 +379,15 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         bottom.addView(slider, LinearLayout.LayoutParams(0, dp(TOUCH_DP), 1f))
         val up = stepButton(R.drawable.ic_add, "$name louder", pkg, up = true)
         bottom.addView(up)
+        val percentBackground = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
         val percent = TextView(context).apply {
-            style(Expressive.Type.LABEL, palette.onSurface)
+            style(Expressive.Type.LABEL, palette.onSecondaryContainer)
             gravity = Gravity.CENTER
             fontFeatureSettings = "tnum"
-            background = touchArea(Expressive.ripple(null, Palette.alpha(palette.onSurface, 0.12f),
-                Expressive.shape(Color.WHITE, dp(18).toFloat())), horizontal = false)
+            background = touchArea(Expressive.ripple(percentBackground, Palette.alpha(palette.onSecondaryContainer, 0.12f)), horizontal = false)
+            morphOnPress(this, percentBackground)
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
                 val reset = config.setLevel(pkg, 100)
                 Haptics.play(it, if (reset) Haptics.Feel.DONE else Haptics.Feel.TAP)
@@ -384,11 +405,22 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             }
         }
         // A fixed width, so the state and mute beside it stay put as the digits change.
-        top.addView(percent, LinearLayout.LayoutParams(dp(56), dp(TOUCH_DP)).apply { marginStart = dp(2) })
+        top.addView(percent, LinearLayout.LayoutParams(dp(60), dp(TOUCH_DP)).apply { marginStart = dp(8) })
         item.addView(top)
         item.addView(bottom)
 
         val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, down, up)
+        // Playing: pauses the app. Paused or stopped: has it play. Only a button while the app
+        // has a media session to do that through (see showState).
+        state.setOnClickListener {
+            val play = !row.playing
+            Haptics.play(it, if (play) Haptics.Feel.ON else Haptics.Feel.OFF)
+            AudioControlService.instance?.setPlaying(pkg, play)
+            row.expected = if (play) ActiveApps.State.PLAYING else ActiveApps.State.PAUSED
+            row.expectedUntil = SystemClock.uptimeMillis() + EXPECTED_STATE_MS
+            render()
+        }
+        state.isClickable = false
         showState(row, app)
         showLevel(row, config.level(pkg))
         showEnabled(row, !app.muted)
@@ -516,8 +548,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         row.percent.text = MixerNotification.percentText(percent)
         val muted = percent == 0
         row.mute.setImageResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
-        row.mute.imageTintList = ColorStateList.valueOf(if (muted) palette.onPrimaryContainer else palette.onSurfaceVariant)
-        row.muteBackground.setColor(if (muted) palette.primaryContainer else Color.TRANSPARENT)
+        row.mute.imageTintList = ColorStateList.valueOf(if (muted) palette.onPrimaryContainer else palette.onSecondaryContainer)
+        row.muteBackground.setColor(if (muted) palette.primaryContainer else palette.secondaryContainer)
         row.mute.contentDescription = if (muted) "Unmute ${row.name}" else "Mute ${row.name}"
     }
 
@@ -533,18 +565,62 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         row.mute.visibility = if (enabled) View.VISIBLE else View.GONE
     }
 
+    /**
+     * The app's state, which is also the button that pauses it and plays it again where the app
+     * has a media session for that (media control granted): then it looks like a button, filled
+     * and as tall as the others. Without one, and for "Muted by Android" and "Can't adjust",
+     * which say something else, it stays the small label it was.
+     */
     private fun showState(row: Row, app: ActiveApps.App) {
+        // What a tap just asked for stands until the app has followed, or has had its time.
+        if (row.expected == app.state || SystemClock.uptimeMillis() >= row.expectedUntil) row.expected = null
+        val state = row.expected ?: app.state
+        val button = app.controllable && !app.muted && !app.blocked
+        val quiet = if (button) palette.onSecondaryContainer to palette.secondaryContainer else palette.onSurfaceVariant to Color.TRANSPARENT
         val (label, fg, bg) = when {
             // Not just "Muted": the percentage says that at 0%, which is the app's own level.
             app.muted -> Triple("Muted by Android", palette.onTertiaryContainer, palette.tertiaryContainer)
             app.blocked -> Triple("Can't adjust", palette.onErrorContainer, palette.errorContainer)
-            app.state == ActiveApps.State.PLAYING -> Triple("Playing", palette.onPrimaryContainer, palette.primaryContainer)
-            app.state == ActiveApps.State.PAUSED -> Triple("Paused", palette.onSurfaceVariant, Color.TRANSPARENT)
-            else -> Triple("Stopped", palette.onSurfaceVariant, Color.TRANSPARENT)
+            state == ActiveApps.State.PLAYING -> Triple("Playing", palette.onPrimaryContainer, palette.primaryContainer)
+            state == ActiveApps.State.PAUSED -> Triple("Paused", quiet.first, quiet.second)
+            else -> Triple("Stopped", quiet.first, quiet.second)
         }
+        row.playing = state == ActiveApps.State.PLAYING
+        val shown = "$label/$button"
+        if (shown == row.shownState) return
+        row.shownState = shown
         row.state.text = label
         row.state.setTextColor(fg)
-        row.state.background = Expressive.shape(bg, dp(12).toFloat())
+        row.state.isClickable = button
+        row.state.isFocusable = button
+        if (button) {
+            val shape = Expressive.shape(bg, dp(16).toFloat())
+            val inset = dp((TOUCH_DP - STATE_BUTTON_DP) / 2)
+            row.state.background = InsetDrawable(Expressive.ripple(shape, Palette.alpha(fg, 0.12f)), 0, inset, 0, inset)
+            row.state.style(Expressive.Type.LABEL, fg)
+            row.state.minHeight = dp(TOUCH_DP)
+            row.state.setPadding(dp(14), 0, dp(14), 0) // after the background, which brings padding of its own
+            row.state.contentDescription = if (row.playing) "Playing. Pause ${row.name}" else "$label. Play ${row.name}"
+        } else {
+            row.state.background = Expressive.shape(bg, dp(12).toFloat())
+            row.state.style(Expressive.Type.LABEL_SMALL, fg)
+            row.state.minHeight = 0
+            row.state.setPadding(dp(10), dp(4), dp(10), dp(4))
+            row.state.contentDescription = null
+        }
+    }
+
+    /** The expressive press of - and +, for the other round buttons: [shape]'s corners tighten while [view] is held. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun morphOnPress(view: View, shape: GradientDrawable) {
+        val morph = Expressive.PressMorph(shape, dp(20).toFloat(), dp(10).toFloat())
+        view.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> morph.press()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> morph.release()
+            }
+            false
+        }
     }
 
     // ------------------------------------------------------------------------------ actions
@@ -775,6 +851,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         private const val SHEET_PADDING_DP = 12
         private const val LIST_MAX_SCREEN_FRACTION = 0.6f
         private const val DISMISS_FRACTION = 0.25f
+
+        /** How tall the state is drawn while it's a button (in the usual touch height), and how long a tap's wish stands. */
+        private const val STATE_BUTTON_DP = 32
+        private const val EXPECTED_STATE_MS = 2_500L
 
         /** The most of the screen's width an app's state takes on its item's top line. */
         private const val STATE_MAX_SCREEN_FRACTION = 0.34f

@@ -215,6 +215,14 @@ class AudioControlService : Service() {
 
     private val closedApps = ClosedApps()
 
+    /** An app paused with the panel's button at [at] (elapsedRealtime); [stopped] once it was seen not playing. */
+    private class PausedHere(val at: Long) {
+        var stopped = false
+    }
+
+    /** The apps paused with the panel's button and listed for it (see [setPlaying]). Service thread only. */
+    private val pausedHere = HashMap<String, PausedHere>()
+
     /** The apps that go back to 100% when they close (Config.resettable), as of the last change. */
     private var resettable: Set<String> = emptySet()
 
@@ -407,6 +415,8 @@ class AudioControlService : Service() {
                     // A media session that went away may be an app closing.
                     noteSessions()
                     closedLookSoon()
+                    // And an app paused from the panel is only listed while it has one.
+                    if (pausedHere.isNotEmpty()) publishApps(readMediaVolume = false)
                 }
             })
         guard = AutoSwitchGuard(sessions, handler, log)
@@ -1065,6 +1075,25 @@ class AudioControlService : Service() {
     }
 
     /**
+     * The panel's Playing / Paused button: pauses [pkg], or has it play again, through its media
+     * session. An app paused here stays in the list, as paused, until it plays again or its
+     * media session goes: the list is then where it is played again from. Safe from any thread.
+     */
+    fun setPlaying(pkg: String, play: Boolean) {
+        handler.post {
+            live("play or pause") {
+                if (!sessions.isRunning) return@live
+                if (play) {
+                    sessions.play(pkg, "App volume's button")
+                } else if (sessions.pause(pkg, "App volume's button")) {
+                    pausedHere[pkg] = PausedHere(SystemClock.elapsedRealtime())
+                }
+                publishApps(readMediaVolume = false)
+            }
+        }
+    }
+
+    /**
      * Applies the saved volumes right away (slider drags, notification buttons) against the last
      * known players instead of re-reading `dumpsys audio`; new players arrive through the playback
      * callback. Bursts collapse into one pass. Safe from any thread.
@@ -1268,9 +1297,23 @@ class AudioControlService : Service() {
         val now = SystemClock.elapsedRealtime()
         val reasons = volumes.blockReasons()
         val muted = mutedByAndroid(now)
-        mixerApps = activeApps.list(now, labels::label).map { app ->
+        val controllable = sessions.isRunning
+        val playingNow = activeApps.playingNow()
+        pausedHere.entries.removeAll { (pkg, since) ->
+            when {
+                // Its media session is gone, and with it the way to play it again.
+                !controllable || !sessions.has(pkg) -> true
+                pkg !in playingNow -> false.also { since.stopped = true }
+                // It plays again, or never stopped: an app may take a moment, not forever.
+                else -> since.stopped || now - since.at >= PAUSED_HERE_GRACE_MS
+            }
+        }
+        mixerApps = activeApps.list(now, pausedHere.keys, labels::label).map { app ->
             val reason = reasons[app.pkg]
-            app.copy(blocked = reason != null, blockReason = reason, muted = app.muted || app.pkg in muted)
+            app.copy(
+                blocked = reason != null, blockReason = reason, muted = app.muted || app.pkg in muted,
+                controllable = controllable && sessions.has(app.pkg),
+            )
         }
         if (readMediaVolume) {
             val silent = mixerApps.any { it.state == ActiveApps.State.PLAYING } &&
@@ -1498,6 +1541,9 @@ class AudioControlService : Service() {
         /** Scans after the outputs changed: the session moves to its new output within a moment. */
         private val OUTPUT_SCANS_MS = longArrayOf(150, 700, 2_000)
         private const val FOLLOW_UP_SCAN_MS = 400L
+
+        /** How long an app has to stop playing after the panel's button paused it, before it's taken to play on. */
+        private const val PAUSED_HERE_GRACE_MS = 5_000L
 
         /**
          * Looking for closed apps: after the helper starts or the setting goes on, then by itself

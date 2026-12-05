@@ -3,8 +3,10 @@ package io.github.channelramble.multiappaudio.core
 /**
  * The apps the App volume controls list: the ones playing right now. An app that stops stays
  * listed for a few seconds (as paused or stopped), so a buffering pause or a track change doesn't
- * make its row flicker. Fed from the same player list that per-app volume uses, with the same idea
- * of what an app's own audio is ([AppAudio]).
+ * make its row flicker. An app the user paused from the list itself stays for as long as the
+ * caller holds it there, so that it can be played again from the same place. Fed from the same
+ * player list that per-app volume uses, with the same idea of what an app's own audio is
+ * ([AppAudio]).
  */
 class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val ownPackage: String) {
 
@@ -17,6 +19,8 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
      * is heard whatever its level. From the dump where it reports it (`dumpsys audio`, Android
      * 14-16); elsewhere (AudioFlinger on Android 17, AudioService before Android 14)
      * AudioControlService sets it from the PLAY_AUDIO app-op of the apps chosen to be muted.
+     * [controllable]: it has a media session the app can reach, so it can be paused and played
+     * from the list.
      */
     data class App(
         val pkg: String,
@@ -24,6 +28,7 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
         val blocked: Boolean = false,
         val muted: Boolean = false,
         val blockReason: AppVolumes.Block? = null,
+        val controllable: Boolean = false,
     )
 
     private var playing: Set<String> = emptySet()
@@ -58,15 +63,16 @@ class ActiveApps(private val packagesForUid: (Int) -> List<String>, private val 
     /**
      * Playing apps plus ones that stopped moments ago, alphabetical so rows don't jump around.
      * Each name is asked for once: an app's name can change between two asks (AppLabels.clear
-     * after an update), and the sort needs one answer per app.
+     * after an update), and the sort needs one answer per app. [held] are apps to list though
+     * they don't play: paused, whatever their players say.
      */
-    fun list(now: Long, label: (String) -> String): List<App> {
+    fun list(now: Long, held: Set<String> = emptySet(), label: (String) -> String): List<App> {
         stoppedAt.values.removeAll { now - it >= LINGER_MS }
-        val names = (playing + stoppedAt.keys).associateWith { label(it).lowercase() }
+        val names = (playing + stoppedAt.keys + held).associateWith { label(it).lowercase() }
         return names.keys.sortedBy { names.getValue(it) }.map { pkg ->
             val state = when (pkg) {
                 in playing -> State.PLAYING
-                in paused -> State.PAUSED
+                in paused, in held -> State.PAUSED
                 else -> State.STOPPED
             }
             App(pkg, state, muted = pkg in muted)

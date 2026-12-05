@@ -157,6 +157,9 @@ class SessionWatcher(
         return runCatching { t.session.pause(); true }.getOrDefault(false)
     }
 
+    /** Whether [pkg] has a media session, which [play] and [pause] act on. */
+    fun has(pkg: String): Boolean = tracked.values.any { it.pkg == pkg }
+
     /** The apps with a media session, whatever its state. */
     fun packages(): Set<String> = tracked.values.mapTo(HashSet()) { it.pkg }
 

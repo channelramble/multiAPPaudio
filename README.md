@@ -110,11 +110,13 @@ Android stores each of these and re-applies it at every boot.
 * Expand it for **-** and **+** on each app.
 * Tap it for sliders, with **-** and **+** beside each for fine steps; hold one for 2 seconds and it
   keeps going by 1% every half second. Tap an app's speaker icon to mute it, and again to bring it
-  back to where it was. Tap its percentage to reset it to 100%.
+  back to where it was. Tap its percentage to reset it to 100%. With media control granted, tap
+  **Playing** to pause the app and **Paused** to play it again.
 * The Quick Settings tile opens the same sliders.
 
-Only apps playing right now are listed. An app drops off a few seconds after it stops, and its
-level comes back when it plays again. The level stays attached to the app's audio between tracks,
+Only apps playing right now are listed. An app drops off a few seconds after it stops (one you
+paused from the panel stays until it plays again or closes), and its level comes back when it
+plays again. The level stays attached to the app's audio between tracks,
 so the next track starts at your level instead of at full volume.
 
 **In the Multi-App Audio app:**

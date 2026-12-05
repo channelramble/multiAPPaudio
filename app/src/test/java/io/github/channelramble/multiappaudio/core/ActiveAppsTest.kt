@@ -116,4 +116,20 @@ class ActiveAppsTest {
         const val OWN = "io.github.channelramble.multiappaudio"
         const val OTHER_USER_SYSTEM_UID = 10 * 100_000 + 1_000
     }
+
+    @Test
+    fun anAppHeldInTheListStaysAsPausedUntilItPlaysAgain() {
+        val apps = ActiveApps({ uid -> listOf("app$uid") }, "own")
+        fun player(state: String) = AudioDump.Player(piid = 1, uid = 10001, pid = 50, state = state, usage = "USAGE_MEDIA", sessionId = 7, muted = "")
+        apps.update(listOf(player("started")), now = 0)
+        apps.update(listOf(player("paused")), now = 1_000)
+        // Long after it would have dropped off: still there for the one who paused it.
+        assertEquals(emptyList<ActiveApps.App>(), apps.list(60_000) { it })
+        assertEquals(listOf(ActiveApps.App("app10001", ActiveApps.State.PAUSED)), apps.list(60_000, setOf("app10001")) { it })
+        // Without a player at all, the same.
+        apps.update(emptyList(), now = 61_000)
+        assertEquals(listOf(ActiveApps.App("app10001", ActiveApps.State.PAUSED)), apps.list(120_000, setOf("app10001")) { it })
+        apps.update(listOf(player("started")), now = 121_000)
+        assertEquals(listOf(ActiveApps.App("app10001", ActiveApps.State.PLAYING)), apps.list(121_000, setOf("app10001")) { it })
+    }
 }

@@ -5,15 +5,19 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-- **Reset when an app closes** (new, off until you turn it on in the App volume card): turn an
-  app down, close it for good (swipe it away and wait a few seconds, or Force stop), and its
-  level should be back at 100% the next time it plays. An app that is only paused must keep its
-  level. Turning the switch on should at once reset apps that aren't running.
-- **Choose apps** under that switch: an app you untick keeps its level when it closes.
-- **Reset all to 100%** is now a proper button in the App volume card, shown while any app has
-  a level.
-- **Touch feedback and the longer slider** from the earlier test builds are unchanged.
+- **Playing / Paused** on an app's row is now a button (with media control granted): tap
+  **Playing** and the app should pause and the button read **Paused**; tap it again and it
+  should play. A paused app should stay in the list until you play it again or close it.
+- **Mute and the percentage** now look like buttons, filled like - and +. They do what they did.
 <!-- End of the test-build part. -->
+
+### New in 0.6.3
+
+- **Pause and play from the panel.** An app's **Playing** label is now a button: tap it to pause
+  the app, tap **Paused** to play it again. An app you paused there stays in the list until it
+  plays again or closes, so it can be picked up where it was left. Needs media control
+  (notification access); without it the label stays a label.
+- **Mute and the percentage look like the buttons they are**, filled like - and +.
 
 ### New in 0.6.2
 
