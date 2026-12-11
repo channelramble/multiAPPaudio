@@ -569,6 +569,17 @@ the app keeps playing silently.
       `L dB` / `R dB` the app's own, `VS dB` the volume shaper's, each printed `%5.2g`. A
       reading from a session without this app's effect has `G - (L + VS)` taken off again: the
       phone's part. The table is read again whenever the media volume has changed.
+    * Which sessions have a volume controller is in the dump too: each effect is listed under
+      its session with its state and its flags in hex, where `(flags & 0x1C0) == 0x40` is
+      `EFFECT_FLAG_VOLUME_CTRL`. On a razr the app sessions also carry Qualcomm's volume
+      listener and Dolby's effect, which only ask to be told the volume (0x80) and hold
+      nothing. Another app's DynamicsProcessing (an equalizer app's) does hold it, so a
+      primary session with one is read as "before all volume" as well.
+    * Android ducks and fades a player with a volume shaper (`VS dB`), not with the track's
+      own volume. The background app's reading leaves it out, or the balance would turn the
+      music back up under a navigation prompt; the primary's keeps it, since a faded-out
+      video is a quieter one. Prompts themselves (navigation, assistant) aren't measured as
+      primary audio.
     * Creating a visualizer needs RECORD_AUDIO on any session
       (`AudioFlinger::createEffect`), by a check that passes for any app holding the
       permission, in front or not (`recordingAllowed`: only a hard denial fails it), and that

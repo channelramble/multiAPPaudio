@@ -203,6 +203,46 @@ class ConfigTest {
     }
 
     @Test
+    fun aRowsButtonTurnsTheBalanceOnForThatAppAlone() {
+        config.setBalanced("music", true)
+        config.setBalanced("radio", true)
+        config.musicBalance = false
+        // The main screen's switch brings both back...
+        config.musicBalance = true
+        assertEquals(setOf("music", "radio"), config.balancing)
+        // ...a tap on another app's button, while it is off, only that app.
+        config.musicBalance = false
+        config.setBalanced("podcasts", true)
+        assertEquals(setOf("podcasts"), reopened().balancing)
+    }
+
+    @Test
+    fun whereAnAppWasHeldIsKeptWithWhatWasLearned() {
+        config.setBalanced("music", true)
+        config.setBalanced("radio", true)
+        config.balanceTrims = mapOf("music" to -7.5f, "radio" to 2f)
+        assertEquals(mapOf("music" to -7.5f, "radio" to 2f), reopened().balanceTrims)
+        config.setBalanced("music", false)
+        assertEquals(mapOf("radio" to 2f), reopened().balanceTrims)
+        config.musicBalance = false
+        config.musicBalance = true
+        assertEquals(emptyMap<String, Float>(), reopened().balanceTrims)
+    }
+
+    @Test
+    fun thePanelsRequestOnlyStandsForAMinute() {
+        config.requestBalance("music", now = 1_000_000)
+        assertEquals("music", reopened().takeBalanceRequest(now = 1_030_000))
+        assertEquals("taken once", null, config.takeBalanceRequest(now = 1_031_000))
+        config.requestBalance("music", now = 1_000_000)
+        assertEquals(null, config.takeBalanceRequest(now = 1_000_000 + Config.BALANCE_REQUEST_MS + 1))
+        assertEquals("and it is gone, not waiting", null, config.takeBalanceRequest(now = 1_000_500))
+        // A clock set back in between proves nothing either.
+        config.requestBalance("music", now = 1_000_000)
+        assertEquals(null, config.takeBalanceRequest(now = 999_000))
+    }
+
+    @Test
     fun aBackgroundAppsLevelIsNotResetWhenItCloses() {
         config.setLevel("music", 30)
         config.setLevel("video", 80)

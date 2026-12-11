@@ -72,6 +72,27 @@ class LevelMetersTest {
     }
 
     @Test
+    fun knowsWhenAMeterWentOn() {
+        meters.sync(mapOf(7 to "music"), now = 1_000)
+        meters.sync(mapOf(7 to "music", 9 to "video"), now = 4_000)
+        assertEquals(1_000L, meters.since(7))
+        assertEquals(4_000L, meters.since(9))
+        assertNull(meters.since(8))
+    }
+
+    @Test
+    fun takesOffMetersAStoppedHelperLeftBehind() {
+        meters.sync(mapOf(7 to "music"), now = 0)
+        refuse += 12
+        meters.clearLeftovers(listOf(7, 9, 12, 0))
+        // Only where it has none of its own; put on and let go of at once.
+        assertEquals(listOf(7, 9), made.map { it.session })
+        assertEquals(true, made.first { it.session == 9 }.released)
+        assertEquals(false, made.first { it.session == 7 }.released)
+        assertEquals(1, log.dump().lines().count { it.contains("took off 1 meter(s)") })
+    }
+
+    @Test
     fun theVisualizersFloorIsNoSound() {
         assertNull(VisualizerMeter.dbOf(-9600))
         assertEquals(-23.5f, VisualizerMeter.dbOf(-2350)!!, 0.001f)

@@ -157,6 +157,22 @@ class AppVolumesTest {
     }
 
     @Test
+    fun aLevelWaitingForTheNextSoundMovesWithTheTrim() {
+        volumes.targets = mapOf(SPOTIFY to -10f)
+        volumes.balanced = setOf(SPOTIFY)
+        volumes.applyTrims(mapOf(SPOTIFY to -2f))
+        // Put on a session ahead of the app's next track, at the gain of that moment.
+        volumes.expect(SPOTIFY, fresh = listOf(329), known = emptySet(), now = 0)
+        assertEquals(-12f, effectOn(329).engineGain)
+        // Minutes pass, the trim moves on: so does the level that waits there.
+        volumes.applyTrims(mapOf(SPOTIFY to -8f))
+        assertEquals(-18f, effectOn(329).engineGain)
+        volumes.sync(listOf(player(SPOTIFY_UID, 329)), now = 60_000)
+        assertEquals(-18f, effectOn(329).engineGain)
+        assertEquals("the same effect, not a new one", 1, created.size)
+    }
+
+    @Test
     fun aDeadEffectDoesNotStopTheOthersFromMoving() {
         volumes.targets = mapOf(SPOTIFY to -10f)
         volumes.balanced = setOf(SPOTIFY)

@@ -1326,8 +1326,9 @@ class AudioControlService : Service() {
             if (pkg in balancing) {
                 // Without this app's effect on it there is nothing to hold it with.
                 if (ours == null) continue
-                val waiting = row == null && rowsAt < (meters.since(session) ?: 0L) + ROWS_WAIT_MS &&
-                    now < (meters.since(session) ?: 0L) + ROWS_WAIT_MS
+                // No line for its track, and no list has come back since its meter went on.
+                val since = meters.since(session) ?: 0L
+                val waiting = row == null && rowsAt < since && now - since < ROWS_WAIT_MS
                 background[pkg] = MusicBalance.sum(background[pkg], if (waiting) null else level?.plus(row?.trackDb ?: 0f))
             } else if (level != null) {
                 val mixer = row?.mixerDb

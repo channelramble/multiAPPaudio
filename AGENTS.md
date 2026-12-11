@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 510 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 520 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -258,13 +258,17 @@ stay reachable and nothing is rewritten. CI skips these branches.
 feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr fold 2026
 (Android 16); earlier versions also on a Pixel 10 Pro Fold (Android 17).
 
-**In testing: 0.7.0** on the branch `music-balance`.
+**In testing: 0.7.0** on the branch `music-balance`; `v0.7.0-rc1` was published as a test build
+on 2026-12-10 and smoke-tested, as published, on the Android 16 emulator. No phone has had it.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
 * On top of it, Music balance: the engine, the meters, the service wiring, the panel's balance
   button and slider marker, the main screen's card and permission prompt, and
-  `tools/autosync.sh`. Unit tests pass (510).
+  `tools/autosync.sh`. Unit tests pass (520). An independent review of the code found
+  eleven edge cases (a helper restart losing where an app was held, prompts and ducking
+  misleading the balance, a missing track line read as full volume, another app's effect on
+  the primary's session, and smaller ones); all are fixed and tested.
 
 **Run on emulators (Android 16 and 17, 2026-12-10), with noise of known levels from two test
 players:** the permission flow from the panel's button and from the main screen; measuring
@@ -273,14 +277,17 @@ gain and of the media volume; the primary's reading right with and without this 
 an app's own track volume counted; a louder "song" down within about a second, a quieter one up
 over half a minute, a quiet break left alone; a quieter "video" taking the music down by 0.7 of
 the difference and a loud one lifting it by at most 6 dB; pausing, muting, the slider and
-turning it off; a helper restart keeping what was learned; the row's top line at 411dp and
-360dp with a two-line name. Also, for the first time on anything: Playing / Paused as a
+turning it off; a helper restart, and a helper killed mid-song, coming back at the gain it
+held; meters and effects a killed helper left behind taken off again; the audio server
+restarted under it; the row's top line at 411dp and 360dp with a two-line name; the tile's
+dialog with the new button. Also, for the first time on anything: Playing / Paused as a
 button (Android 16), and reset on closing on Android 17.
 
 **Not run anywhere yet:** a real phone; real music and video apps (do YouTube and YouTube
 Music normalise loudness as track volume or in their own processing?); how it sounds, and so
 whether the time constants and the 0.7 in `MusicBalance` are right by ear; Bluetooth and the
-car; the tile's dialog with the new button; touch feedback on the new buttons.
+car; Android ducking the music under a navigation prompt; an equalizer app's effect on the
+primary's session; touch feedback on the new buttons.
 
 **Decisions made without asking, to confirm with the owner:** reset on closing is off by
 default; tapping "Paused" plays the app again and a paused app stays listed; Music balance

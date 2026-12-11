@@ -58,6 +58,23 @@ class LeftoverEffectsTest {
     }
 
     @Test
+    fun findsMetersNobodyHolds() {
+        val withMeters = listOf(
+            "  3 Effect Chains",
+            chain(
+                417,
+                effect(1620, 417, VISUALIZER, "Visualizer", clients = 0), // left by a stopped helper
+                effect(1603, 417, DYNAMICS, "DynamicsProcessing", clients = 0),
+            ),
+            chain(673, effect(1701, 673, VISUALIZER, "Visualizer", clients = 1)), // a running app's own
+            chain(0, effect(12, 0, VISUALIZER, "Visualizer", clients = 0)), // the output mix is nobody's session
+        ).joinToString("\n")
+        assertEquals(setOf(417), LeftoverEffects.parseMeters(withMeters))
+        assertEquals("each kind by itself", setOf(417), LeftoverEffects.parse(withMeters))
+        assertTrue(LeftoverEffects.parseMeters(dump).isEmpty())
+    }
+
+    @Test
     fun findsNothingInADumpWithoutEffects() {
         assertTrue(LeftoverEffects.parse("Output thread 0x1, name AudioOut_D, tid 1, type 0 (MIXER):\n  0 Effect Chains\n").isEmpty())
         assertTrue(LeftoverEffects.parse("").isEmpty())
@@ -65,6 +82,7 @@ class LeftoverEffectsTest {
 
     private companion object {
         const val DYNAMICS = "7261676f-6d75-7369-6364-28e2fd3ac39e"
+        const val VISUALIZER = "e46b26a0-dddd-11db-8afd-0002a5d5c51b"
         const val QTI_LISTENER = "08b8b058-0590-11e5-ac71-0025b32654a0"
         const val DAP = "fa81dbde-588b-11ed-9b6a-0242ac120002"
     }
