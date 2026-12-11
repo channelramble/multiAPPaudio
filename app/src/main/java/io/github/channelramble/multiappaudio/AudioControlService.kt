@@ -1492,24 +1492,19 @@ class AudioControlService : Service() {
         val now = SystemClock.elapsedRealtime()
         val levels = meters.read()
         val rowsFresh = rowsVolume == audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        // A track's line only counts once it was read after its session got its meter: the
-        // line of a player that was paused says nothing about the one that plays now. Until
-        // then the list is read again and again; a player's first seconds (apps fade in) get
-        // another look every second; after that every [ROWS_REFRESH_MS] will do.
+        // A track's line only counts once it was read a moment after its session got its
+        // meter: the line of a player that was paused says nothing about the one that plays
+        // now, and a track that has only just started is still on its way up to its volume
+        // (read then, a "video" at -20 dB came out as louder than full scale, or as nothing
+        // for a second). Until there is such a line the list is read again and again; a
+        // player's first seconds (apps fade in) get another look every second; after that
+        // every [ROWS_REFRESH_MS] will do.
         val sessions = meters.sessions()
         val youngest = sessions.keys.maxOfOrNull { meters.since(it) ?: 0L } ?: 0L
-        val missing = sessions.keys.any { session ->
+        var missing = sessions.keys.any { session ->
             val since = meters.since(session) ?: 0L
-            // No line yet, an older one, or one read in the moment before the track began to
-            // play (Android calls a player started a little before its track is).
-            now - since < ROWS_WAIT_MS && (rowsAt < since || trackRows[session]?.state != "started")
+            now - since < ROWS_WAIT_MS && (rowsAt - since < ROWS_SETTLE_MS || trackRows[session]?.state != "started")
         }
-        val every = when {
-            missing -> ROWS_MISSING_MS
-            now - youngest < ROWS_YOUNG_MS -> ROWS_YOUNG_REFRESH_MS
-            else -> ROWS_REFRESH_MS
-        }
-        if (now >= rowsRetryAt && (!rowsFresh || now - rowsAt >= every)) askRows()
         val heard = HashMap<String, Float?>()
         val read = HashSet<String>() // the background apps with a reading that counts, sound or silence
         var primary: Float? = null
@@ -1528,7 +1523,7 @@ class AudioControlService : Service() {
             } else if (level != null) {
                 // The line of a track that didn't play when the list was read has no volume
                 // to go by: a paused track's is on its way to nothing.
-                val current = row?.takeIf { rowsAt >= since && it.state == "started" }
+                val current = row?.takeIf { rowsAt - since >= ROWS_SETTLE_MS && it.state == "started" }
                 val mixer = current?.mixerDb
                 // What the app itself and Android's fades make of it, before the phone's volume.
                 val own = current?.let { (it.trackDb ?: 0f) + (it.shaperDb ?: 0f) }
@@ -1538,7 +1533,9 @@ class AudioControlService : Service() {
                     current != null && session in volumeHeld -> level + (own ?: 0f)
                     // Sound can't be louder than full scale before the phone's volume: a
                     // reading that says so was taken against the wrong volume, and is none.
-                    rowsFresh && mixer != null && own != null -> (level - (mixer - own)).takeIf { it <= IMPOSSIBLE_DB }
+                    // The list is read again for it right away.
+                    rowsFresh && mixer != null && own != null ->
+                        (level - (mixer - own)).takeIf { it <= IMPOSSIBLE_DB }.also { if (it == null) missing = true }
                     else -> null
                 }
                 primary = MusicBalance.sum(primary, made)
@@ -1550,6 +1547,12 @@ class AudioControlService : Service() {
             // Measured for a while now, and nothing has come out of it.
             if (pkg !in balancing && now - maxOf(since, primaryHeardAt[session] ?: 0L) >= SILENT_AFTER_MS) silentSessions += session
         }
+        val every = when {
+            missing -> ROWS_MISSING_MS
+            now - youngest < ROWS_YOUNG_MS -> ROWS_YOUNG_REFRESH_MS
+            else -> ROWS_REFRESH_MS
+        }
+        if (now >= rowsRetryAt && (!rowsFresh || now - rowsAt >= every)) askRows()
         // Every background app that plays is in it, measured or not: one that can't be
         // measured isn't taken down, and one that was is still let go.
         val background = playingBackground.associateWith {
@@ -1698,6 +1701,7 @@ class AudioControlService : Service() {
         if (rowsAsked) return
         rowsAsked = true
         val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val asked = SystemClock.elapsedRealtime()
         dumpHandler.post {
             var dump: AudioDump? = null
             if (!stopping) {
@@ -1711,7 +1715,7 @@ class AudioControlService : Service() {
                 live("track volumes") {
                     val read = dump
                     if (read != null) {
-                        takeRows(read.players, read.volumeHeld, volume)
+                        takeRows(read.players, read.volumeHeld, volume, asked)
                     } else {
                         // Couldn't be read: what was known stays (an app's own volume doesn't
                         // change with the phone's), and it's asked again after a while.
@@ -1726,8 +1730,9 @@ class AudioControlService : Service() {
      * [players] as AudioFlinger printed them while the phone's media volume was [volume], and
      * the sessions whose volume an effect holds ([held]).
      */
-    private fun takeRows(players: List<AudioDump.Player>, held: Set<Int>, volume: Int) {
-        rowsAt = SystemClock.elapsedRealtime()
+    private fun takeRows(players: List<AudioDump.Player>, held: Set<Int>, volume: Int, at: Long = SystemClock.elapsedRealtime()) {
+        // When the list was asked for, where that is known: what it says is from then.
+        rowsAt = at
         rowsVolume = volume
         volumeHeld = held
         trackRows = players.filter { it.sessionId > 0 && it.mixerDb != null }.groupBy { it.sessionId }
@@ -2183,7 +2188,10 @@ class AudioControlService : Service() {
          * read again meanwhile, and how long a failed reading of the list waits for the next.
          */
         private const val ROWS_WAIT_MS = 3_000L
-        private const val ROWS_MISSING_MS = 200L
+        private const val ROWS_MISSING_MS = 120L
+
+        /** A line read sooner than this after its session got its meter isn't gone by (see balanceStepNow). */
+        private const val ROWS_SETTLE_MS = 150L
         private const val ROWS_RETRY_MS = 3_000L
 
         /** A player's first seconds, in which the list is read again this often (see balanceStepNow). */

@@ -605,17 +605,21 @@ the app keeps playing silently.
       **[observed: Android 16 emulator]** Read against the line of the same session from
       while its player was paused, a "video" that had just resumed measured +67 dB, and the
       music stayed loud for seconds until the next reading of the table. A line now counts
-      only when the table was read after the session got its meter; the table is read again
-      every second during a player's first six (apps fade in with a volume shaper), then every
-      15 s; and a reading above full scale before the phone's volume is thrown away.
+      only when the table was read after the session got its meter and the track played
+      then; the table is read again every second during a player's first six (apps fade in
+      with a volume shaper), then every 15 s; and a reading above full scale before the
+      phone's volume is thrown away. **[observed: the same]** A line read in the first
+      moment of a track is no better: AudioService calls a player started a little before
+      its track is active, and a track that has just become active is still on its way up to
+      its volume, so that the same "video" read as louder than full scale in two starts out
+      of five. A line counts from 150 ms after the session got its meter.
     * **[observed: the same emulator images, 2026-12-10 and -11, with the build that holds a
       background app only while something else sounds]** "Music" (noise at -14 dB) alone, with
       the balance on: no visualizer on any session, no steps. A "video" (noise at -20 dB)
-      started in the other test player: its loudness was on hand about 0.1 s after the helper
-      saw the player start (Android 16 needs one more reading of AudioFlinger's table for it,
-      which `dumpsys audio` doesn't have; that took 50 ms there), the music went down 1.5 dB
-      every 50 ms from then, and was 6 dB under the video, at -11.5 dB, half a second after
-      the video started. A "song" 6 dB louder was down within a second; one 6 dB quieter came
+      started in the other test player: its loudness was on hand 0.2 to 0.3 s after the helper
+      saw the player start (the track's line has to be read a moment after the track began,
+      see above; five runs on Android 16), the music went down 1.6 dB every 50 ms from then,
+      and was 6 dB under the video, at -11.5 dB, 0.6 to 0.7 s after the video started. A "song" 6 dB louder was down within a second; one 6 dB quieter came
       up 3.8 dB in 10 s and 5.2 dB in 20 s. The video paused: the music stayed for 30 s, then
       came up 2 dB a second, and the visualizers were gone. The next "video" 10 dB quieter,
       after a pause of 2 s: the music was 6 dB further down 2 s after it started, stayed
