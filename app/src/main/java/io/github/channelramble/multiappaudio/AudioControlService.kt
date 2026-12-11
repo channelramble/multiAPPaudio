@@ -235,9 +235,21 @@ class AudioControlService : Service() {
     /** Whether the balance is stepping: a background app plays while another app does, or is still held. */
     private var balanceStepping = false
 
-    /** As of the last scan: the background apps that play, and the other apps that play media. */
+    /**
+     * As of the last scan: the background apps that play, the other apps that play media, and
+     * the sessions those play on.
+     */
     private var playingBackground: Set<String> = emptySet()
     private var primaryApps: Set<String> = emptySet()
+    private var primarySessions: Set<Int> = emptySet()
+
+    /**
+     * The sessions among [primarySessions] that were measured and gave no sound for a while (a
+     * video on mute, an app that keeps a silent player open), and when each last gave any.
+     * Nothing is put under those ahead of time (see [meterPlayers]).
+     */
+    private val silentSessions = HashSet<Int>()
+    private val primaryHeardAt = HashMap<Int, Long>()
 
     /** Whether everything is to be let go once nothing has played for a while (see [balanceRelease]). */
     private var releaseArmed = false
@@ -1231,6 +1243,9 @@ class AudioControlService : Service() {
     private fun watchBalance(cfg: Config) {
         val wanted = if (Config.canMeasure(this)) cfg.balancing else emptySet()
         for (pkg in balancing - wanted) balance.release(pkg)
+        // An app that becomes a background app may be the very one the others were held
+        // under: what was heard as "everything else" is heard anew, without it.
+        if (balancing.isNotEmpty() && (wanted - balancing).isNotEmpty()) balance.forgetPrimary(SystemClock.elapsedRealtime())
         if (wanted != balancing) {
             log.add("balance", if (wanted.isEmpty()) "off" else "holding ${wanted.sorted().joinToString()} under whatever else plays")
         }
@@ -1238,8 +1253,13 @@ class AudioControlService : Service() {
         volumes.balanced = wanted
         if (wanted.isEmpty()) {
             stopBalance()
+            balance.releaseAll()
+            disarmRelease()
             playingBackground = emptySet()
             primaryApps = emptySet()
+            primarySessions = emptySet()
+            silentSessions.clear()
+            primaryHeardAt.clear()
         }
         // What is held goes on with the first effect put on (after a restart, too), not after it.
         applyHolds()
@@ -1260,6 +1280,7 @@ class AudioControlService : Service() {
         val wanted = HashMap<Int, String>()
         val background = HashSet<String>()
         val primary = HashSet<String>()
+        val sessions = HashSet<Int>()
         for (p in dump.players) {
             if (p.state != "started" || p.sessionId <= 0) continue
             if (!AppAudio.isAppUid(p.uid) || !AppAudio.isAppUsage(p.usage)) continue
@@ -1269,16 +1290,27 @@ class AudioControlService : Service() {
                 pkg == packageName -> continue
                 pkg in balancing -> background += pkg
                 p.usage in NOT_PRIMARY_USAGES -> continue
-                else -> primary += pkg
+                else -> {
+                    primary += pkg
+                    sessions += p.sessionId
+                }
             }
             wanted[p.sessionId] = pkg
         }
+        // A player that has just started (or started again) may be as loud as the last one or
+        // not at all: how loud it is, is found quickly again.
+        if ((sessions - primarySessions).isNotEmpty()) balance.primaryStarted()
+        silentSessions.retainAll(sessions)
+        primaryHeardAt.keys.retainAll(sessions)
         // A background app that doesn't play goes where it was last held for as long as
         // something else plays: its next song then starts there, not at its own level. One
         // that has only just started is no further than its first moment: the same for it.
-        if (primary.isNotEmpty()) balance.prime(balancing - background + (background - playingBackground))
+        // Not under a player that is known to give no sound: the music would start quiet
+        // for nothing, every time.
+        if (sessions.any { it !in silentSessions }) balance.prime(balancing - background + (background - playingBackground))
         playingBackground = background
         primaryApps = primary
+        primarySessions = sessions
         when {
             background.isEmpty() -> {
                 stopBalance()
@@ -1452,7 +1484,13 @@ class AudioControlService : Service() {
                     else -> null
                 }
                 primary = MusicBalance.sum(primary, made)
+                if (made != null && made > MusicBalance.PRIMARY_GATE_DB) {
+                    primaryHeardAt[session] = now
+                    silentSessions -= session
+                }
             }
+            // Measured for a while now, and nothing has come out of it.
+            if (pkg !in balancing && now - maxOf(since, primaryHeardAt[session] ?: 0L) >= SILENT_AFTER_MS) silentSessions += session
         }
         // Every background app that plays is in it, measured or not: one that can't be
         // measured isn't taken down, and one that was is still let go.
@@ -1461,8 +1499,10 @@ class AudioControlService : Service() {
         applyHolds()
         if (balance.changed) saveBalance()
         saveHolds(now, force = false)
-        // For a look at what it does on a phone: adb shell setprop log.tag.MAABalance DEBUG
-        if (now - balanceLoggedAt >= BALANCE_LOG_MS) {
+        // For a look at what it does on a phone: adb shell setprop log.tag.MAABalance DEBUG.
+        // Once a second, and every step while an app is on its way down: how fast that goes
+        // is the thing to see.
+        if (now - balanceLoggedAt >= BALANCE_LOG_MS || balance.hurry) {
             balanceLoggedAt = now
             if (Log.isLoggable(BALANCE_LOG_TAG, Log.DEBUG)) {
                 Log.d(BALANCE_LOG_TAG, "background=$heard primary=$primary gains=$gains rows=${if (rowsFresh) trackRows.size else -1} | ${balance.summary(now).joinToString("; ")}")
@@ -1471,7 +1511,10 @@ class AudioControlService : Service() {
         // The other app is gone and everything is back at its own level: nothing left to do
         // until a scan finds another.
         if (primaryApps.isEmpty() && !balance.busy) stopBalance()
-        return if (balance.hurry) BALANCE_HURRY_MS else BALANCE_STEP_MS
+        // Another app has just started and how loud it is isn't on hand yet: the sooner it
+        // is, the shorter the music plays over it at its own level.
+        val waiting = primaryApps.isNotEmpty() && primary == null && now - youngest < ROWS_WAIT_MS
+        return if (balance.hurry || waiting) BALANCE_HURRY_MS else BALANCE_STEP_MS
     }
 
     /**
@@ -2077,6 +2120,9 @@ class AudioControlService : Service() {
 
         /** Louder than this before the phone's volume, a primary app's reading is a mistake. */
         private const val IMPOSSIBLE_DB = 3f
+
+        /** A measured session that gave no sound for this long counts as silent (see silentSessions). */
+        private const val SILENT_AFTER_MS = 3_000L
 
         /** How far a held app has to move, and how long apart, to be saved again. */
         private const val HOLD_SAVE_DB = 1f

@@ -36,8 +36,11 @@ class MusicBalanceTest {
         assertTrue("expected about $expected, got $actual", abs(expected - actual!!) <= within)
     }
 
-    /** Music at -14 dB held under a video at -20 dB for a while: 8 dB under it, at -14 dB. */
-    private fun held(): MusicBalance = MusicBalance().also {
+    /** Where music at -14 dB is held under a video at -20 dB when nobody has said how far under. */
+    private val usual = -20f - MusicBalance.DEFAULT_OFFSET_DB + 14f
+
+    /** Music at -14 dB held under a video at -20 dB for a while, 8 dB under it: at -14 dB. */
+    private fun held(): MusicBalance = MusicBalance(offsets = mapOf("music" to 8f)).also {
         it.play(2_000, music = -14f)
         it.play(40_000, music = -14f, video = -20f)
     }
@@ -69,10 +72,10 @@ class MusicBalanceTest {
     fun aVideoStartsAndTheMusicDipsUnderItWithinASecond() {
         val balance = MusicBalance()
         balance.play(5_000, music = -14f)
-        // 8 dB under the video's -20 is -28; the music's own sound is -14: 14 dB down.
+        // The usual distance under the video's -20, less the music's own -14.
         val soon = balance.play(1_000, music = -14f, video = -20f)
-        near(-14f, soon, 1f)
-        near(-14f, balance.play(10_000, music = -14f, video = -20f), 0.2f)
+        near(usual, soon, 1f)
+        near(usual, balance.play(10_000, music = -14f, video = -20f), 0.2f)
         assertTrue(balance.busy)
         assertEquals(mapOf("music" to MusicBalance.DEFAULT_OFFSET_DB), balance.offsets())
         assertTrue("an offset to save", balance.changed)
@@ -138,6 +141,24 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun aNewQuieterVideoIsFoundWithinSeconds() {
+        val balance = held()
+        // The next one starts right away, 10 dB quieter: the music is well on its way
+        // under it after a few seconds, not after half a minute.
+        balance.primaryStarted()
+        near(-14f, balance.play(400, music = -14f, video = -30f), 0.1f) // its first moment proves nothing
+        assertTrue(balance.play(4_000, music = -14f, video = -30f)!! < -21.5f)
+        near(-24f, balance.play(20_000, music = -14f, video = -30f))
+    }
+
+    @Test
+    fun soundAfterALongSilenceIsFoundQuicklyToo() {
+        val balance = held()
+        balance.play(MusicBalance.REACQUIRE_GAP_MS + 1_000, music = -14f)
+        assertTrue(balance.play(4_000, music = -14f, video = -30f)!! < -21.5f)
+    }
+
+    @Test
     fun aPauseBetweenSentencesIsNotAQuieterVideo() {
         val balance = held()
         // Speech: two seconds on, a second of nothing but the room, for a minute.
@@ -200,8 +221,8 @@ class MusicBalanceTest {
                 now, mapOf("music" to MusicBalance.Sound(-14f, 0f), "radio" to MusicBalance.Sound(-8f, 0f)), -20f,
             )
         }
-        near(-14f, balance.held("music"), 0.3f)
-        near(-20f, balance.held("radio"), 0.3f)
+        near(usual, balance.held("music"), 0.3f)
+        near(usual - 6f, balance.held("radio"), 0.3f)
     }
 
     // ------------------------------------------------------------------ and back
@@ -246,7 +267,7 @@ class MusicBalanceTest {
         val balance = MusicBalance()
         balance.play(2_000, music = -14f)
         balance.play(10_000, music = -14f, video = -20f)
-        near(-14f, balance.play(9_000, music = -14f), 0.2f)
+        near(usual, balance.play(9_000, music = -14f), 0.2f)
         assertNull(balance.play(10_000, music = -14f))
     }
 
@@ -292,7 +313,7 @@ class MusicBalanceTest {
         val balance = MusicBalance()
         val own = -2f // 80%: louder than the video still
         balance.play(2_000, music = -14f, own = own)
-        near(-14f, balance.play(20_000, music = -14f, video = -20f, own = own), 0.3f)
+        near(usual, balance.play(20_000, music = -14f, video = -20f, own = own), 0.3f)
         assertEquals(MusicBalance.DEFAULT_OFFSET_DB, balance.offsets().getValue("music"), 0.01f)
     }
 
@@ -342,8 +363,8 @@ class MusicBalanceTest {
         balance.changed = false
         balance.resetOffset("music")
         assertTrue(balance.changed)
-        // Up 12 dB in one step: the user asked for it.
-        near(-14f, balance.play(200, music = -14f, video = -20f), 0.3f)
+        // Up all the way in one step: the user asked for it.
+        near(usual, balance.play(200, music = -14f, video = -20f), 0.3f)
     }
 
     @Test
@@ -414,6 +435,19 @@ class MusicBalanceTest {
         val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f))
         assertNull(balance.held("music"))
         assertEquals(mapOf("music" to -14f), balance.last())
+    }
+
+    @Test
+    fun whenTheBackgroundAppsChangeWhatWasHeardIsForgotten() {
+        // The radio was what the music was held under; now the radio is a background app too.
+        val balance = held()
+        balance.forgetPrimary(now)
+        near(-14f, balance.play(MusicBalance.GRACE_MS - 200, music = -14f), 0.1f)
+        assertNull(balance.play(10_000, music = -14f))
+        // With a video still playing it is heard again at once, and nothing moves.
+        val other = held()
+        other.forgetPrimary(now)
+        near(-14f, other.play(3_000, music = -14f, video = -20f), 0.3f)
     }
 
     @Test

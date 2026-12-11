@@ -265,13 +265,13 @@ class MusicBalance(
         val sound = heardDb.coerceIn(PRIMARY_MIN_DB, 0f)
         val level = primary
         val known = heardAt != NEVER && now - heardAt < holdMs()
+        // Sound again after a silence longer than a pause in speech: likely something else.
+        if (known && now - heardAt >= REACQUIRE_GAP_MS) primaryStarted()
         when {
             level == null || !known -> {
                 // Something new plays: how loud the last one was says nothing about it.
                 primary = sound
-                primaryQuietMs = 0
-                acquiredMs = 0
-                for (app in apps.values) app.wait = app.gain != null
+                primaryStarted()
             }
             // Its first seconds: found quickly, the music waits on it.
             acquiredMs < ACQUIRE_MS ->
@@ -293,6 +293,31 @@ class MusicBalance(
         acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
+    }
+
+    /**
+     * Another app has just started to play, or to play again: how loud the primary audio is
+     * now is found as quickly as the first time, from what it was. Without this the music
+     * would follow a new, quieter video only over many seconds, and step on it meanwhile.
+     */
+    fun primaryStarted() {
+        acquiredMs = 0
+        primaryQuietMs = 0
+        for (app in apps.values) app.wait = app.gain != null
+    }
+
+    /**
+     * The background apps are others now: what was heard as primary audio may have been one
+     * of them, so it is forgotten, and heard anew if it still plays. What is held is given
+     * the usual moment for that ([GRACE_MS]) before it is let go.
+     */
+    fun forgetPrimary(now: Long) {
+        primary = null
+        primaryQuietMs = 0
+        acquiredMs = 0
+        soundedMs = 0
+        heardAt = NEVER
+        if (busy) graceUntil = now + GRACE_MS
     }
 
     /**
@@ -426,7 +451,7 @@ class MusicBalance(
         const val PRIMARY_MIN_DB = -45f
 
         /** How far under the primary audio a background app is held unless the user says otherwise. */
-        const val DEFAULT_OFFSET_DB = 8f
+        const val DEFAULT_OFFSET_DB = 6f
         const val MIN_OFFSET_DB = -12f
         const val MAX_OFFSET_DB = 40f
 
@@ -453,7 +478,7 @@ class MusicBalance(
         const val QUIET_HOLD_MS = 5_000L
 
         /** How fast a held app's gain moves: down at once, up slowly; and back up when let go. */
-        const val DOWN_DB_PER_S = 20f
+        const val DOWN_DB_PER_S = 30f
         const val UP_DB_PER_S = 1.5f
         const val RELEASE_DB_PER_S = 2f
 
@@ -472,6 +497,9 @@ class MusicBalance(
         const val PRIMARY_FALL_MS = 8_000L
         const val PRIMARY_QUIET_DB = 15f
         const val PRIMARY_QUIET_MS = 4_000L
+
+        /** Silence this long before the primary audio sounds again, and it is found anew (see [primaryStarted]). */
+        const val REACQUIRE_GAP_MS = 4_000L
 
         /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
         const val MIN_HOLD_MS = 2_500L
