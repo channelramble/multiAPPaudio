@@ -601,6 +601,29 @@ the app keeps playing silently.
       set its own volume to half (`AudioTrack.setVolume(0.5)`) prints `L dB` and `R dB` as -6
       and counts as 6 dB quieter. AudioFlinger lists the visualizer before DynamicsProcessing
       on the shared session. The helper's steps cost under 1% of one core.
+    * A track's line in that table describes the track at the moment the table was printed.
+      **[observed: Android 16 emulator]** Read against the line of the same session from
+      while its player was paused, a "video" that had just resumed measured +67 dB, and the
+      music stayed loud for seconds until the next reading of the table. A line now counts
+      only when the table was read after the session got its meter; the table is read again
+      every second during a player's first six (apps fade in with a volume shaper), then every
+      15 s; and a reading above full scale before the phone's volume is thrown away.
+    * **[observed: the same emulator images, 2026-12-10, with the build that holds a
+      background app only while something else sounds]** "Music" (noise at -14 dB) alone, with
+      the balance on: no visualizer on any session, no steps. A "video" (noise at -20 dB)
+      started in the other test player: its loudness was on hand 0.6 s after its player
+      started on Android 16 (one more reading of AudioFlinger's table, which `dumpsys audio`
+      doesn't have) and 0.1 s after on Android 17 (where the scan is that table), and the
+      music was 8 dB under it, at -13.5 dB, 1.3 s and 1.1 s after the video started. A "song"
+      6 dB louder was down within a second; one 6 dB quieter came up 4 dB in 10 s. The video
+      paused: the music stayed for 30 s, then came up 2 dB a second, and the visualizers were
+      gone. A sound of one second from the other player: down, then back up from 4 s later
+      (2.5 s since). The music started under a video that already played: its effect was at
+      the last held gain before its first sound. The helper killed, and replaced by an
+      update, while it held the music: the new one put its effect on at the held gain. The
+      phone's volume moved by 4 and 8 steps: the video's loudness read within 0.7 dB of
+      before. An app at 30% by hand: untouched for 11 s of both playing, then held at that
+      very level, 4.9 dB under the video.
     * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation
       as the track's volume (then it is counted, see above) or inside their own audio
       processing (then it is in the reading anyway); and how any of this sounds, since the

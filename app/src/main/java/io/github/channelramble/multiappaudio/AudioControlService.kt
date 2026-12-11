@@ -1560,6 +1560,24 @@ class AudioControlService : Service() {
         handler.post { live("level") { levelResetByHand(pkg) } }
     }
 
+    /**
+     * One - / + tap of the notification for [pkg], from the level it plays at as this thread
+     * knows it: taps in quick succession each count, where a level read on the way in could
+     * be the one from before the last tap. Safe from any thread.
+     */
+    fun stepLevelByHand(pkg: String, up: Boolean) {
+        handler.post {
+            live("level") {
+                val cfg = Config.of(this)
+                val held = balance.held(pkg)?.takeIf { pkg in balancing }
+                    ?.let { AppVolumes.dbToPercent(it.coerceAtLeast(AppVolumes.QUIETEST_HELD_DB)) }
+                val from = Levels.shown(cfg.level(pkg), held)
+                val to = AppVolumes.stepPercent(from, up, cfg.maxPercent, cfg.volumeStep)
+                if (to != from) levelSetByHand(pkg, to)
+            }
+        }
+    }
+
     /** Reads AudioFlinger's track list for each track's volume, on the dump thread like every dump. */
     private fun askRows() {
         if (rowsAsked) return
@@ -2259,16 +2277,15 @@ class AudioControlService : Service() {
             return true
         }
 
-        /** One - / + tap for [pkg], of the step in Settings, from the level it shows. Returns whether it moved. */
-        fun stepLevelByHand(context: Context, pkg: String, up: Boolean, shown: Int? = null): Boolean {
+        /** One - / + tap of the notification for [pkg], of the step in Settings, from the level it plays at. */
+        fun stepLevelByHand(context: Context, pkg: String, up: Boolean) {
             val cfg = Config.of(context)
-            if (instance == null || pkg !in cfg.balancing) {
-                if (!cfg.stepLevel(pkg, up)) return false
-                volumesChanged(context)
-                return true
+            val service = instance
+            if (service == null || pkg !in cfg.balancing) {
+                if (cfg.stepLevel(pkg, up)) volumesChanged(context)
+            } else {
+                service.stepLevelByHand(pkg, up)
             }
-            val from = shown ?: shownLevel(cfg, pkg)
-            return setLevelByHand(context, pkg, AppVolumes.stepPercent(from, up, cfg.maxPercent, cfg.volumeStep), from)
         }
     }
 }

@@ -5,38 +5,49 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-Music balance is new. It has run on Android 16 and Android 17 emulators with test signals, where
-it measured and corrected as it should; it has not run on a phone, with a real music or video
-app, or been heard by anyone. How it sounds is yours to judge.
+Music balance is new, and this build changes how it works: nothing is turned down until
+something else plays. It has run on Android 16 and Android 17 emulators with test signals, where
+it measured and held as it should; it has not run on a phone, with a real music or video app,
+or been heard by anyone. How it sounds is yours to judge.
 
 - **Turn it on:** tap the balance button (a beam with two weights, beside an app's speaker in
-  the App volume panel) on your music app while a video plays in another app, or use **Music
-  balance** on the app's main screen. The first time, the app opens to ask for a permission
-  (see below for why). A music app at 100% should drop to 30% at that moment (one you had
-  turned down already should stay where it was), and nothing else should change.
-- **Songs:** over the next songs, a louder one should come down within a second or so and a
-  quieter one come up over half a minute, so the music stays where you set it. The dot on the
-  app's slider shows where it is held; the slider itself still sets how loud you want it.
-- **The video:** a clearly quieter video should take the music down with it after some seconds,
-  and a louder one let it come up a little.
-- **Off:** tap the button again; the app should be back at the level its slider shows.
+  the App volume panel) on your music app, or use **Music balance** on the app's main screen.
+  The first time, the app opens to ask for a permission (see below for why). Playing alone, the
+  music should stay exactly as loud as it was.
+- **Start a video in another app:** the music should dip under it within about a second, and
+  its slider should show where it now is. Over the next songs, a louder one should come down
+  within a second or so and a quieter one come up over some seconds.
+- **Too loud or too quiet under the video?** Move the music's slider while both play. It should
+  stay that far under the video from then on, also for the next song and the next video.
+  Tapping its percentage should put it back to normal.
+- **Pause the video:** nothing should change for half a minute; then the music should come back
+  up to its own level over a few seconds. Play the video again and it should dip again.
+- **Start the music while a video already plays:** it should start under the video, not at
+  full level.
+- **A music app you had turned down by hand** (say to 30%) before turning the balance on should
+  stay exactly where it was under the video. Its own level is the most it is ever played at:
+  tap its percentage, or set it to 100% while it plays alone, to give the balance room.
+- **Off:** tap the button again; the app should be back at its own level.
 - If it does nothing, or does the wrong thing, **Copy report** on the main screen has what it
   measured; `adb shell setprop log.tag.MAABalance DEBUG` makes it log each second.
-- From the last test build, still to try: **Playing / Paused** as a button, and mute and the
+- From an earlier test build, still to try: **Playing / Paused** as a button, and mute and the
   percentage looking like buttons.
 <!-- End of the test-build part. -->
 
 ### New in 0.7.0
 
-- **Music balance.** Keeps music in the background. An app you choose (the balance button beside
-  its speaker in the panel, or **Music balance** on the main screen) is held at a steady level
-  under whatever else plays: a quieter song comes up, a louder one comes down, and when the
-  main audio gets quieter or louder the music follows it part of the way. An app at full level
-  is first taken down to 30%; from there you set the level once, and the dot on the slider
-  shows where the app is held right now. Every other app is left alone. It can't know a song before it plays, so the first second of a much louder song is
-  still loud. To measure how loud apps play, Android requires the Record audio permission,
-  which the app asks for when you turn this on; it doesn't use the microphone and keeps no
-  sound. Games and apps with low-latency or direct audio can't be measured.
+- **Music balance.** Keeps music in the background, with nothing to set. Choose your music app
+  (the balance button beside its speaker in the panel, or **Music balance** on the main
+  screen). Alone, it plays at its own level as always. When a video or a podcast starts in
+  another app, the music dips under it within about a second and is kept there: a louder song
+  comes down, a quieter one comes up, and a quieter or louder video takes the music with it.
+  Half a minute after the other app has gone quiet, the music comes back up. While it is held,
+  the music's slider shows where it is, and moving it sets how far under it stays from then
+  on; tapping its percentage puts it back to normal. Every other app is left alone. It can't
+  know a song before it plays, so the first moment of a much louder song is still loud. To
+  measure how loud apps play, Android requires the Record audio permission, which the app asks
+  for when you turn this on; it doesn't use the microphone and keeps no sound. Games and apps
+  with low-latency or direct audio can't be measured.
 - **Pause and play from the panel.** An app's **Playing** label is now a button: tap it to pause
   the app, tap **Paused** to play it again. An app you paused there stays in the list until it
   plays again or closes, so it can be picked up where it was left. Needs media control

@@ -474,7 +474,7 @@ class MusicBalance(
         const val PRIMARY_QUIET_MS = 4_000L
 
         /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
-        const val MIN_HOLD_MS = 4_000L
+        const val MIN_HOLD_MS = 2_500L
         const val HOLD_MS = 30_000L
 
         /** How long what was held when the steps began stays held without the primary being heard. */
