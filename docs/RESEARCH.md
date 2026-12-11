@@ -608,23 +608,30 @@ the app keeps playing silently.
       only when the table was read after the session got its meter; the table is read again
       every second during a player's first six (apps fade in with a volume shaper), then every
       15 s; and a reading above full scale before the phone's volume is thrown away.
-    * **[observed: the same emulator images, 2026-12-10, with the build that holds a
+    * **[observed: the same emulator images, 2026-12-10 and -11, with the build that holds a
       background app only while something else sounds]** "Music" (noise at -14 dB) alone, with
       the balance on: no visualizer on any session, no steps. A "video" (noise at -20 dB)
-      started in the other test player: its loudness was on hand 0.6 s after its player
-      started on Android 16 (one more reading of AudioFlinger's table, which `dumpsys audio`
-      doesn't have) and 0.1 s after on Android 17 (where the scan is that table), and the
-      music was 8 dB under it, at -13.5 dB, 1.3 s and 1.1 s after the video started. A "song"
-      6 dB louder was down within a second; one 6 dB quieter came up 3.8 dB in 10 s and 5.2 dB
-      in 20 s. The video paused: the music stayed for 30 s, then came up 2 dB a second, and
-      the visualizers were gone. A sound of about a second from the other player: the music
-      went down, was on its way back some 3 s after the sound ended, and at its own level 9 s
-      after it began. The music started under a video that already played: its effect was at
-      the last held gain before its first sound. The helper killed, and replaced by an
-      update, while it held the music: the new one put its effect on at the held gain. The
-      phone's volume moved by 4 and 8 steps: the video's loudness read within 0.8 dB of
-      before. An app at 30% by hand: untouched for 11 s of both playing, then held at that
-      very level, 4.9 dB under the video.
+      started in the other test player: its loudness was on hand about 0.1 s after the helper
+      saw the player start (Android 16 needs one more reading of AudioFlinger's table for it,
+      which `dumpsys audio` doesn't have; that took 50 ms there), the music went down 1.5 dB
+      every 50 ms from then, and was 6 dB under the video, at -11.5 dB, half a second after
+      the video started. A "song" 6 dB louder was down within a second; one 6 dB quieter came
+      up 3.8 dB in 10 s and 5.2 dB in 20 s. The video paused: the music stayed for 30 s, then
+      came up 2 dB a second, and the visualizers were gone. The next "video" 10 dB quieter,
+      after a pause of 2 s: the music was 6 dB further down 2 s after it started and within
+      1 dB of its place after 4 s. One 16 dB louder in the same player, with no pause: the
+      music came up over some 15 s. A sound of about a second from the other player: the
+      music went down, was on its way back some 3 s after the sound ended, and at its own
+      level about 9 s after it began. The music started under a video that already played:
+      its effect was at the last held gain before its first sound. Started under a player
+      that had been measured and gave no sound: at its own level from the start, and held
+      within a second of that player starting to sound. Two background apps under one video:
+      each held by its own loudness. The app the music was held under made a background app
+      as well: it stayed at its own level, and the music came back up from 3 s later. The
+      helper killed, and replaced by an update, while it held the music: the new one put its
+      effect on at the held gain. The phone's volume moved by 4 and 8 steps: the video's
+      loudness read within 0.8 dB of before. An app at 30% by hand: untouched for 11 s of
+      both playing, then held at that very level, 4.9 dB under the video.
     * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation
       as the track's volume (then it is counted, see above) or inside their own audio
       processing (then it is in the reading anyway); and how any of this sounds, since the

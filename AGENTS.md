@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 520 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 547 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -280,7 +280,7 @@ Music balance; `v0.7.0-rc2` (2026-12-11) has the one described here. No phone ha
   that one sounds, and comes back up half a minute after. Nothing to set; the slider of a held
   app shows where it is and sets how far under it stays (kept per app).
 * Two independent reviews of the code (one per design) and two rounds on emulators found the
-  bugs listed in the commits; all are fixed and tested. Unit tests: TESTCOUNT.
+  bugs listed in the commits; all are fixed and tested. Unit tests: 547.
 
 **Run on emulators (Android 16 and 17, 2026-12-10 and -11), with noise of known levels from
 test players** (details and numbers in `docs/RESEARCH.md`): the permission flow; measuring
