@@ -217,15 +217,6 @@ class ConfigTest {
     }
 
     @Test
-    fun whatWasLearnedOfTracksIsKeptInOrder() {
-        assertEquals(emptyMap<String, Float>(), config.balanceTracks)
-        val tracks = linkedMapOf("1f" to -11.5f, "a0" to -16f, "77" to -9.5f)
-        config.balanceTracks = tracks
-        assertEquals(tracks, reopened().balanceTracks)
-        assertEquals("oldest first", listOf("1f", "a0", "77"), reopened().balanceTracks.keys.toList())
-    }
-
-    @Test
     fun unmutingGoesBackToTheLevelFromBeforeAndNeverTo100ByItself() {
         config.setLevel("music", 40)
         config.unmute("music", 25)

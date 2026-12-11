@@ -58,6 +58,13 @@ class MusicBalance(
      */
     class Sound(val level: Float?, val own: Float, val measured: Boolean = true)
 
+    /**
+     * What was heard of a track: [loudDb] is the level its loud parts reached. [whole]: most
+     * of the track was heard, so that is how loud it gets; otherwise it only gets at least
+     * that loud (its first forty seconds may have been its intro).
+     */
+    class Learned(val key: String, val loudDb: Float, val whole: Boolean)
+
     private class Background {
         /** How far under the primary audio it is held; null until its first time under one. */
         var offset: Float? = null
@@ -71,6 +78,13 @@ class MusicBalance(
          */
         val heard = FloatArray(HEARD_STEPS)
         var heardS = 0f
+
+        /** How many seconds of this track were heard, each for one; and how long the track is, where its app says. */
+        var heardWhole = 0
+        var lengthS: Float? = null
+
+        /** How loud the loud parts of this app's tracks have mostly been: where one that isn't known starts. */
+        var usual = USUAL_LOUD_DB
 
         /** The loudest reading of the second under way, and how much of that second has passed. */
         var second: Float? = null
@@ -155,7 +169,10 @@ class MusicBalance(
     init {
         // The first test builds wrote down their starting offset for every app; that is no
         // choice of the user's, and it gives way to the one that came of listening.
-        for ((pkg, offset) in offsets) if (offset != FIRST_DEFAULT_OFFSET_DB) app(pkg).offset = offset.coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+        for ((pkg, offset) in offsets) {
+            app(pkg).offset = if (offset == FIRST_DEFAULT_OFFSET_DB) DEFAULT_OFFSET_DB else offset.coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+            if (offset == FIRST_DEFAULT_OFFSET_DB) changed = true
+        }
         for ((pkg, gain) in last) app(pkg).last = gain.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
         // Without these, a song held well down would play at its own level after a restart of
         // the helper, too loud until the first steps had taken it down again.
@@ -353,11 +370,15 @@ class MusicBalance(
         when {
             // Its first sound may be an intro: until more is known, a track is taken to
             // get about as loud as most music does.
-            level == null -> app.loud = maxOf(sound, app.known ?: USUAL_LOUD_DB)
+            level == null -> app.loud = maxOf(sound, app.known ?: app.usual)
             sound >= level -> app.loud = level + (sound - level) * share(dt, RISE_MS)
             else -> {
                 // Down, slowly, as far as this track's loud parts as they are known so far.
-                val to = maxOf(parts ?: sound, app.known ?: Float.NEGATIVE_INFINITY)
+                // What was known of it from before holds for its first minute (its intro);
+                // after that the track speaks for itself, or one wrong memory would hold a
+                // radio station or an hour's mix down for good.
+                val before = app.known?.takeIf { app.heardWhole < KNOWN_HOLDS_S }
+                val to = maxOf(parts ?: sound, before ?: Float.NEGATIVE_INFINITY)
                 if (to < level) app.loud = maxOf(to, level - FALL_DB_PER_S * dt / 1000f)
             }
         }
@@ -365,11 +386,15 @@ class MusicBalance(
 
     /** One more second of [app]'s track heard at [level]. */
     private fun count(app: Background, level: Float) {
+        // An app that doesn't name its tracks, and plays them without a silence between,
+        // has to forget the last one by itself, and sooner.
+        val fade = if (app.track == null) UNNAMED_FADE else HEARD_FADE
         var sum = 0f
         for (i in app.heard.indices) {
-            app.heard[i] *= HEARD_FADE
+            app.heard[i] *= fade
             sum += app.heard[i]
         }
+        app.heardWhole++
         val step = (level - HEARD_MIN_DB).toInt().coerceIn(0, HEARD_STEPS - 1)
         app.heard[step] += 1f
         app.heardS = sum + 1f
@@ -389,40 +414,52 @@ class MusicBalance(
     private fun forgetTrack(app: Background) {
         app.heard.fill(0f)
         app.heardS = 0f
+        app.heardWhole = 0
+        app.lengthS = null
         app.second = null
         app.secondMs = 0
         app.track = null
         app.known = null
     }
 
-    /**
-     * [pkg] has gone on to another track: [key] names it (null: it isn't known which), and
-     * [known] is how loud its loud parts were found to be the last time, if it was heard
-     * before. A track that is known is held to that from its first second; one that isn't
-     * starts from how loud the last one was. Returns the name and the loudness of the track
-     * that has ended, to be remembered, when enough of it was heard to tell.
-     */
-    fun trackChanged(pkg: String, key: String?, known: Float?): Pair<String, Float>? {
-        val app = app(pkg)
-        app.named = app.named || key != null
-        if (key != null && key == app.track) return null
-        val ended = app.track
-        val parts = loudParts(app)
-        val learned = if (ended != null && parts != null && app.heardS >= MIN_TRACK_S) ended to parts else null
-        forgetTrack(app)
-        app.track = key
-        app.known = known
-        if (known != null) app.loud = known
-        return learned
-    }
-
-    /** What [trackChanged] would return for [pkg]'s track if it ended now: for saving it when the measuring stops. */
-    fun trackSoFar(pkg: String): Pair<String, Float>? {
-        val app = apps[pkg] ?: return null
+    private fun learned(app: Background): Learned? {
         val track = app.track ?: return null
         val parts = loudParts(app) ?: return null
-        return if (app.heardS >= MIN_TRACK_S) track to parts else null
+        if (app.heardWhole < MIN_TRACK_S) return null
+        val whole = app.heardWhole >= (app.lengthS?.times(WHOLE_SHARE) ?: WHOLE_S)
+        return Learned(track, parts, whole)
     }
+
+    /**
+     * [pkg] has gone on to another track: [key] names it (null: its app doesn't say which, or
+     * no longer does), [known] is how loud its loud parts were found to be before, if it was
+     * heard, and [lengthMs] how long it is, where the app says. A track that is known is held
+     * to that from its first second. One that isn't starts from how loud the last one was, but
+     * no quieter than this app's tracks mostly are: after a quiet track that was known, the
+     * next one would otherwise start turned up. Returns what was heard of the track that has
+     * ended, to be remembered, if it was enough to tell.
+     */
+    fun trackChanged(pkg: String, key: String?, known: Float?, lengthMs: Long? = null): Learned? {
+        val app = app(pkg)
+        val length = lengthMs?.takeIf { it > 0 }?.let { it / 1000f }
+        if (key != null && key == app.track) {
+            // Its app only said it again, perhaps with its length this time.
+            if (length != null) app.lengthS = length
+            return null
+        }
+        val ended = learned(app)
+        if (ended != null) app.usual += USUAL_SHARE * (ended.loudDb - app.usual)
+        forgetTrack(app)
+        app.named = key != null
+        app.track = key
+        app.lengthS = length
+        app.known = known?.takeIf { it.isFinite() }?.coerceIn(HEARD_MIN_DB, 0f)
+        app.loud = app.known ?: app.loud?.let { maxOf(it, app.usual) }
+        return ended
+    }
+
+    /** What [trackChanged] would return for [pkg]'s track if it ended now: for keeping it when the measuring stops. */
+    fun trackSoFar(pkg: String): Learned? = apps[pkg]?.let(::learned)
 
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
         for (app in apps.values) app.free = false
@@ -671,8 +708,14 @@ class MusicBalance(
         const val HEARD_MIN_DB = -60f
         private const val HEARD_STEPS = 61
 
-        /** A second heard three minutes ago counts half: an app that never says when its track changes forgets the last one. */
+        /**
+         * A second heard three minutes ago counts half (so the loud parts of a track that
+         * began loud are still its loud parts ten minutes on); for an app that never says
+         * when its track changes, one heard a minute ago does: it has to forget the last
+         * track by this alone, and still takes some three minutes over it.
+         */
         private const val HEARD_FADE = 0.99616f
+        private const val UNNAMED_FADE = 0.98851f
 
         /** A track's loud parts are its loudest tenth, told from this many seconds of it on. */
         private const val LOUD_SHARE = 0.1f
@@ -681,8 +724,20 @@ class MusicBalance(
         /** How loud the loud parts of music mostly are, as it is measured here: taken for a track nothing is known of yet. */
         const val USUAL_LOUD_DB = -14f
 
-        /** A track is remembered once this much of it was heard. */
-        const val MIN_TRACK_S = 30f
+        /**
+         * A track is remembered once this many seconds of it were heard, as at least that
+         * loud; as that loud and no more once most of it was, or this much of one whose
+         * length isn't known (see [Learned]).
+         */
+        const val MIN_TRACK_S = 30
+        const val WHOLE_SHARE = 0.6f
+        const val WHOLE_S = 150f
+
+        /** For how much of a track what was known of it from before stands, before what is heard of it does. */
+        const val KNOWN_HOLDS_S = 60
+
+        /** How much of the way an app's usual loudness goes to each track that ends. */
+        private const val USUAL_SHARE = 0.3f
 
         /** A silence this long between sounds is the next track, for an app that doesn't name its tracks. */
         const val TRACK_GAP_MS = 700L

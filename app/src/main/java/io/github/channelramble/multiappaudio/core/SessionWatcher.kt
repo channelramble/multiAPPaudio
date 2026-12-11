@@ -133,6 +133,8 @@ class SessionWatcher(
         started = false
         runCatching { source.stop() }
         tracked.values.forEach { runCatching { it.session.unwatch() } }
+        // Nobody says what plays any more.
+        for (pkg in packages()) listener.onTrack(pkg, null)
         tracked.clear()
     }
 
@@ -200,10 +202,13 @@ class SessionWatcher(
             session.watch(eventsFor(key))
             log.add("session", "+ ${t.pkg} (${stateName(t.state)})")
             listener.onActivity(t.pkg)
-            if (t.track != null) listener.onTrack(t.pkg, t.track)
+            if (t.track != null && pick(t.pkg) === t) listener.onTrack(t.pkg, t.track)
         }
         for (key in tracked.keys.filter { it !in live }) {
-            tracked.remove(key)?.let { gone -> runCatching { gone.session.unwatch() } }
+            val gone = tracked.remove(key) ?: continue
+            runCatching { gone.session.unwatch() }
+            // Its app has another session to speak for it, or nobody says what it plays now.
+            listener.onTrack(gone.pkg, pick(gone.pkg)?.track)
         }
         val after = states()
         for (pkg in before.keys + after.keys) {
@@ -250,7 +255,9 @@ class SessionWatcher(
         t.trackSeen = true
         t.track = track
         listener.onActivity(t.pkg)
-        listener.onTrack(t.pkg, track)
+        // Only the session that counts for its app: a second one (a paused tab, a cast) with
+        // a new title says nothing about what is heard.
+        if (pick(t.pkg) === t) listener.onTrack(t.pkg, track)
     }
 
     companion object {

@@ -189,19 +189,6 @@ class Config(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putStringSet(KEY_BALANCE_LAST, v.map { "${it.key}=${it.value}" }.toSet()).apply()
 
     /**
-     * How loud the loud parts of tracks were found to be (MusicBalance.trackChanged), by a
-     * hash of what names the track: a song heard before is held right from its first second.
-     * Oldest first; the helper keeps it short.
-     */
-    var balanceTracks: Map<String, Float>
-        get() = LinkedHashMap<String, Float>().also { map ->
-            for (entry in prefs.getString(KEY_BALANCE_TRACKS, "").orEmpty().split(';')) {
-                entry.substringAfter('=', "").toFloatOrNull()?.let { map[entry.substringBefore('=')] = it }
-            }
-        }
-        set(v) = prefs.edit().putString(KEY_BALANCE_TRACKS, v.entries.joinToString(";") { "${it.key}=${it.value}" }).apply()
-
-    /**
      * The apps Music balance held when [at] (the wall clock, in ms) was written: a helper that
      * restarts a moment later holds them where they were ([balanceLast]) from its first effect.
      */
@@ -376,7 +363,6 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_BALANCED = "balanced_pkgs"
         private const val KEY_BALANCE_OFFSETS = "balance_offsets"
         private const val KEY_BALANCE_LAST = "balance_last"
-        private const val KEY_BALANCE_TRACKS = "balance_tracks"
         private const val KEY_BALANCE_HELD = "balance_held"
         private const val KEY_BALANCE_HELD_AT = "balance_held_at"
         private const val KEY_BALANCE_REQUEST = "balance_request"

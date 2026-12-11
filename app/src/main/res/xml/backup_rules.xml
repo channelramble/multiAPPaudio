@@ -3,4 +3,5 @@
      everything except the automatic problem reports. -->
 <full-backup-content>
     <exclude domain="external" path="reports/" />
+    <exclude domain="sharedpref" path="tracks.xml" />
 </full-backup-content>
