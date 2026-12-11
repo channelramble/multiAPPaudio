@@ -271,7 +271,9 @@ feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr f
 
 **In testing: 0.7.0** on the branch `music-balance`. `v0.7.0-rc1` (2026-12-10) had the first
 Music balance; `v0.7.0-rc2` and `v0.7.0-rc3` (2026-12-11) have the one described here, rc3
-with what the second review found. No phone has had any of them.
+with what the second review found. rc3 is the one to test: it was smoke-tested as published
+(checksum, certificate, the balance end to end) on the Android 17 emulator. No phone has had
+any of them.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
@@ -300,7 +302,9 @@ another app; two background apps; the slider, - / +, the level button and mute o
 in the panel, the tile's dialog and the notification; a level moved while the video is paused;
 an app the user had at 30% keeping its relation; the helper killed, and updated, while it
 holds an app; both apps paused and the music played alone later; the phone's volume changed
-under it.
+under it; the balance switched off, and the permission taken away, while it holds an app; a
+held app's slider taken through 0 and dragged past its mark; a video that opens on a quiet
+second.
 
 **Not run anywhere yet:** a real phone; real music and video apps (do YouTube and YouTube
 Music normalise loudness as track volume or in their own processing? does YouTube keep one
@@ -308,7 +312,8 @@ audio session from video to video?); how it sounds, and so whether the offset of
 `MusicBalance.DEFAULT_OFFSET_DB` and the speeds are right by ear, and whether a gain moved in
 steps can be heard as steps; Bluetooth and the car; Android ducking the music under a
 navigation prompt; an equalizer app's effect on the primary's session; touch feedback on the
-new buttons.
+new buttons. From the second review, not yet looked at: the release timer and a phone that
+sleeps (covered by a point in time now, never run); more than eight sessions wanting a meter.
 
 **Decisions made without asking, to confirm with the owner:** reset on closing is off by
 default; tapping "Paused" plays the app again and a paused app stays listed. Music balance:
