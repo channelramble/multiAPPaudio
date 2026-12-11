@@ -147,13 +147,32 @@ class Config(private val prefs: SharedPreferences) {
 
     /**
      * Makes [pkg] a background app, or an ordinary one again. Making it one turns Music balance
-     * on if it was off, and starts the app's balance afresh either way.
+     * on if it was off, and starts the app's balance afresh either way. An app that was at 100%
+     * (or boosted) is taken down to [BACKGROUND_PERCENT] as it becomes one: at full level
+     * nothing would be in the background, and the button would seem to do nothing. One the user
+     * had turned down already keeps its level, and so does one that stops being a background
+     * app: its level is never raised here.
      */
     fun setBalanced(pkg: String, on: Boolean) {
         if (on && !musicBalance) musicBalance = true
+        val joins = on && pkg !in balancedPackages
         balancedPackages = if (on) balancedPackages + pkg else balancedPackages - pkg
         balanceRefs = balanceRefs - pkg
+        if (joins && level(pkg) >= 100) setLevel(pkg, BACKGROUND_PERCENT)
     }
+
+    /**
+     * An app the panel's balance button was tapped for while Android hadn't yet let the app
+     * measure sound. Only the main screen can ask for that, so the panel leaves the app's name
+     * here and opens it. Kept here and not in the Intent: any app could send one.
+     */
+    var balanceRequest: String?
+        get() = prefs.getString(KEY_BALANCE_REQUEST, null)
+        set(v) {
+            val edit = prefs.edit()
+            if (v == null) edit.remove(KEY_BALANCE_REQUEST) else edit.putString(KEY_BALANCE_REQUEST, v)
+            edit.apply()
+        }
 
     /** Whether any app has a level of its own or is held by Music balance: work for the helper. */
     val hasLevels: Boolean
@@ -303,6 +322,9 @@ class Config(private val prefs: SharedPreferences) {
          */
         private val LEVELS = Any()
 
+        /** The level an app at 100% is given as it becomes a background app: where music usually sits under speech. */
+        const val BACKGROUND_PERCENT = 30
+
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_LEVELS_BEFORE_MUTE = "levels_before_mute"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"
@@ -314,6 +336,7 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_BALANCED = "balanced_pkgs"
         private const val KEY_BALANCE_REFS = "balance_refs"
         private const val KEY_BALANCE_PRIMARY_REF = "balance_primary_ref"
+        private const val KEY_BALANCE_REQUEST = "balance_request"
         private const val KEY_KEEP_ON_CLOSE = "keep_on_close"
         const val DEFAULT_VOLUME_STEP = 1
         val VOLUME_STEPS = listOf(1, 2, 5, 10, 20, 25)

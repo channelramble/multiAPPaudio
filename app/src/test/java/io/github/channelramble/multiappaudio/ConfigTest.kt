@@ -155,10 +155,30 @@ class ConfigTest {
         config.musicBalance = false
         assertEquals(emptySet<String>(), config.balancing)
         assertEquals("the choice is kept for when it's back on", setOf("music"), reopened().balancedPackages)
+        // Its level stays where the balance had put it; back at 100% there is nothing left to hold.
+        assertTrue(config.hasLevels)
+        config.setLevel("music", 100)
         assertFalse(config.hasLevels)
         config.musicBalance = true
         config.setBalanced("music", false)
         assertEquals(emptySet<String>(), reopened().balancing)
+    }
+
+    @Test
+    fun anAppAtFullLevelIsTakenIntoTheBackgroundAsItBecomesABackgroundApp() {
+        config.setBalanced("music", true)
+        assertEquals(Config.BACKGROUND_PERCENT, reopened().level("music"))
+        // The user's own level is kept, in either direction.
+        config.setLevel("radio", 55)
+        config.setBalanced("radio", true)
+        assertEquals(55, config.level("radio"))
+        config.setLevel("music", 20)
+        config.setBalanced("music", false)
+        assertEquals("never raised by turning it off", 20, config.level("music"))
+        // Asked for again while it is one already: nothing moves.
+        config.setLevel("radio", 100)
+        config.setBalanced("radio", true)
+        assertEquals(100, config.level("radio"))
     }
 
     @Test

@@ -15,6 +15,9 @@ unlocks it, and from then on everything happens in the app.
 
   Each app's level is remembered and applies whenever it plays. Need more than 100%? Turn on
   **Allow boost above 100%** for up to 200%, with a limiter so it can't clip.
+* **Music balance.** Keep music in the background: the app you choose is held at a steady level
+  under your video or podcast. Quiet songs come up, loud ones come down, and the music follows
+  the main audio when that gets quieter or louder.
 * **Several apps at once** (Samsung-style multi-app audio). Music and videos stop pausing each
   other. Calls, alarms and navigation prompts still interrupt.
 * **Android Auto fix.** Android Auto can't pause YouTube or swap in YouTube Music, and YouTube
@@ -24,7 +27,9 @@ unlocks it, and from then on everything happens in the app.
 * **Pause and resume around calls.** Media picks up again when a call ends, which Android doesn't
   do on its own when several apps play at once.
 
-Everything survives reboots and updates. The app has no internet permission.
+Everything survives reboots and updates. The app has no internet permission. Music balance asks
+for the Record audio permission, which Android requires for measuring how loud apps play; the app
+doesn't use the microphone and keeps no sound.
 
 ## Install
 
@@ -125,6 +130,9 @@ so the next track starts at your level instead of at full volume.
   200%), **Each - / + tap changes volume by** (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the
   App volume notification**, **Reset an app to 100% when it closes** (off by default; **Choose
   apps** picks which), and **Reset all to 100%**, which also reaches apps that aren't running.
+* **Music balance:** the switch, and **Choose background apps**. The balance button beside an
+  app's speaker in the panel does the same for that app. A background app is held around the
+  level its slider sets; the dot on the slider shows where it is right now.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
 * **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
   pass-through apps in the car on their own**, **Undo automatic source switches**, **Pause
@@ -168,6 +176,18 @@ helper** channel. It still says when the phone's media volume is 0.
   can control it for a given app's audio. App volume takes it back once, and while it has it, the
   equalizer doesn't change that app's sound. If the equalizer takes it again, the app shows
   **Can't adjust**: turn the equalizer off for that app, or leave that app at 100% here.
+* **Music balance, in more detail.** It measures how loud each app plays several times a second
+  and trims the background app's level to match. It follows loudness the way you would with the
+  slider, only sooner: down within a second when a song is too loud, up slowly when one is
+  quiet, and not at all for a short quiet break in a song or a pause between sentences in a
+  video. An app at full level is first taken down to 30%, a usual place for background music;
+  one you had turned down already keeps its level. How the app sounds over its first minute as a
+  background app is what it is held to, so set its level as you like it and leave the rest to
+  the balance. Turning it off leaves the app at the level its slider shows. Limits: it
+  can't raise an app above 100% unless boost is on, it can't measure games or apps with
+  low-latency or direct audio (the music is then held as if they weren't playing), and the first
+  second of a much louder song is still loud. A background app's level isn't reset when it
+  closes, whatever **Reset an app to 100% when it closes** says.
 * **The first sound after opening an app.** With media control granted, an app's level is in
   place before its first sound: the app sees a media app getting ready and puts the level on the
   audio session it is about to use. Without media control it can only find the session once it

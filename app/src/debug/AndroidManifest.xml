@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <application>
+    <!-- Debug builds only: the test player's service (see SilentPlayerActivity). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <!-- The label by the package suffix (see app/build.gradle.kts), so two debug copies can be
+         told apart in the App volume panel. -->
+    <application
+        android:label="${devLabel}"
+        tools:replace="android:label">
         <!-- Debug builds only: see SilentPlayerActivity. Exported so that adb can start it. -->
         <activity
             android:name=".SilentPlayerActivity"
             android:exported="true"
             android:launchMode="singleTask" />
+        <service
+            android:name=".TestPlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

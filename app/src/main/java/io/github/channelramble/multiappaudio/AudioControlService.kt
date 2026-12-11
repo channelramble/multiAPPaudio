@@ -246,6 +246,9 @@ class AudioControlService : Service() {
     private var rowsVolume = ROWS_STALE
     private var rowsAsked = false
 
+    /** The apps with a meter on a session, as last logged. */
+    private var measuredApps: Set<String> = emptySet()
+
     /** When [stepBalance] last looked at its debug switch. */
     private var balanceLoggedAt = 0L
 
@@ -1243,6 +1246,11 @@ class AudioControlService : Service() {
             return
         }
         meters.sync(wanted, SystemClock.elapsedRealtime())
+        val measured = meters.sessions().values.toSortedSet()
+        if (measured != measuredApps) {
+            measuredApps = measured
+            log.add("balance", "measuring ${measured.joinToString().ifEmpty { "nothing: no session takes a meter" }}")
+        }
         if (dump.source == AudioDump.AUDIO_FLINGER) {
             takeRows(dump.players, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
         } else {
@@ -1262,6 +1270,7 @@ class AudioControlService : Service() {
         balanceStepping = false
         handler.removeCallbacks(balanceStep)
         meters.releaseAll()
+        measuredApps = emptySet()
         saveBalance()
         if (balanceLevels.isNotEmpty()) balanceLevels = emptyMap()
     }
@@ -1329,6 +1338,7 @@ class AudioControlService : Service() {
         val cfg = Config.of(this)
         cfg.balanceRefs = balance.refs()
         cfg.balancePrimaryRef = balance.primaryRef()
+        log.add("balance", "holding to: ${balance.summary().joinToString("; ")}")
     }
 
     /** Reads AudioFlinger's track list for each track's volume, on the dump thread like every dump. */

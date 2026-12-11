@@ -265,18 +265,12 @@ class MainActivity : Activity() {
             // Android stops asking; Setup then shows the command and the way to Settings.
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        if (savedInstanceState == null) balanceAsked(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        balanceAsked(intent)
-    }
-
-    /** The panel's balance button sent the user here: it can't ask for the permission itself. */
-    private fun balanceAsked(intent: Intent?) {
-        val pkg = intent?.getStringExtra(EXTRA_BALANCE) ?: return
-        intent.removeExtra(EXTRA_BALANCE)
+    /** The panel's balance button sent the user here (Config.balanceRequest): it can't ask for the permission itself. */
+    private fun balanceAsked() {
+        val pkg = config.balanceRequest ?: return
+        config.balanceRequest = null
         if (Config.canMeasure(this)) {
             config.setBalanced(pkg, true)
             AudioControlService.volumesChanged(this)
@@ -333,6 +327,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        balanceAsked()
         AudioControlService.refresh(this)
         refreshReadings(force = true)
         render()
@@ -611,15 +606,17 @@ class MainActivity : Activity() {
                 addView(
                     detail(
                         "Choose the app that should stay in the background (your music app) here, or with " +
-                            "the balance button beside its speaker in the App volume panel. Set its level " +
-                            "as you like it; from then on that level is kept for you. The dot on its slider " +
-                            "shows where it is held right now. Every other app is left as it is."
+                            "the balance button beside its speaker in the App volume panel. An app at full " +
+                            "level is first taken down to ${Config.BACKGROUND_PERCENT}%, a usual place for " +
+                            "background music. Set its level as you like it; from then on that level is " +
+                            "kept for you. The dot on its slider shows where it is held right now. Every " +
+                            "other app is left as it is."
                     )
                 )
                 addView(
                     detail(
-                        "Turning it on changes nothing at first: how the app sounds then is what it is " +
-                            "held to. It can't know a song before it plays, so the first second of a much " +
+                        "How the app sounds over its first minute as a background app is what it is held " +
+                            "to. It can't know a song before it plays, so the first second of a much " +
                             "louder song is still loud, and a much quieter one takes a while to come up."
                     )
                 )
@@ -1150,6 +1147,7 @@ class MainActivity : Activity() {
                     append("car focus helper: ${snap?.proxy ?: "off"}\n")
                     snap?.sessions?.forEach { append("  $it\n") }
                     snap?.volumes?.forEach { append("  $it\n") }
+                    snap?.balance?.forEach { append("  balance: $it\n") }
                     dump?.players?.filter { it.state == "started" }?.forEach { p ->
                         append("  playing: ${label(nameForUid(p.uid))} ${p.usage} session ${p.sessionId}")
                         if (p.muted.isNotBlank() && p.muted != "none") append(" muted:${p.muted}")
@@ -1785,9 +1783,6 @@ class MainActivity : Activity() {
         private const val KEY_TICKS = "picker_ticks"
         private const val KEY_BALANCE_WAITING = "balance_waiting"
         private const val REQUEST_MEASURE = 2
-
-        /** An app to make a background app, from the panel's balance button (see balanceAsked). */
-        const val EXTRA_BALANCE = "balance_app"
 
         /**
          * One worker thread for every instance of the screen. A fold, rotation or dark mode switch

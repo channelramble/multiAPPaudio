@@ -15,8 +15,9 @@ import kotlin.math.pow
  *
  * * **How loud the background app's own sound is.** Songs differ by several dB, which the user
  *   had to even out by hand. A louder song is taken down and a quieter one brought up, to the
- *   loudness the app had while its balance was first on (its reference). So turning the balance
- *   on changes nothing at that moment, and the level the user set keeps meaning what it meant.
+ *   loudness the app had over the first minute its balance was on (its reference). So the
+ *   balance itself changes nothing at first, and the level the user set keeps meaning what it
+ *   meant.
  * * **How loud everything else is** (the primary audio: the video, the podcast, the game). A
  *   quieter one takes the background down with it and a louder one lets it come up, by
  *   [FOLLOW] of the difference from the first primary heard, within limits.
@@ -239,7 +240,7 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
         const val QUIET_HOLD_MS = 5_000L
 
         /** How long a background app has to sound before its reference stands. */
-        const val CALIBRATE_MS = 45_000L
+        const val CALIBRATE_MS = 60_000L
 
         /** The trim's limits, and how fast it moves: down at once, up slowly. */
         const val MIN_TRIM_DB = -24f

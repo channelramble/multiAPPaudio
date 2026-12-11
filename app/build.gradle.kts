@@ -14,7 +14,7 @@ val releaseKeystore: String? = System.getenv("MMA_KEYSTORE")
 // (release.yml sets MMA_VERSION_NAME: v0.6.0-rc3 -> 0.6.0-rc3), which must be this version or a
 // test build of it, so a tag can't ship under another version's name. Other builds are "-dev",
 // plus the commit when CI builds them.
-val baseVersion = "0.6.3"
+val baseVersion = "0.7.0"
 val tagVersion: String? = System.getenv("MMA_VERSION_NAME")?.takeIf { it.isNotBlank() }
 if (tagVersion != null && tagVersion.substringBefore('-') != baseVersion) {
     throw GradleException("Tag version $tagVersion doesn't match baseVersion $baseVersion in app/build.gradle.kts: update it first")
@@ -70,7 +70,12 @@ android {
         // Debug builds install beside the release (own package and name), for trying changes on
         // a phone without touching the installed app.
         debug {
-            applicationIdSuffix = ".dev"
+            // -PdevSuffix=.dev2 builds a second copy that installs beside the first, for tests
+            // that need two apps playing (see SilentPlayerActivity).
+            val suffix = (project.findProperty("devSuffix") as String?) ?: ".dev"
+            applicationIdSuffix = suffix
+            // -PdevLabel="Some Name" gives that copy another name, to see how a long one fits.
+            manifestPlaceholders["devLabel"] = (project.findProperty("devLabel") as String?) ?: "MAA ${suffix.trimStart('.')}"
         }
         release {
             isMinifyEnabled = false

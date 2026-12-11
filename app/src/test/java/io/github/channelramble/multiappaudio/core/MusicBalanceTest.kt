@@ -43,7 +43,7 @@ class MusicBalanceTest {
     fun theLoudestItGetsInTheFirstStretchBecomesItsReference() {
         val balance = MusicBalance()
         balance.play(10_000, music = -20f)
-        balance.play(40_000, music = -12f)
+        balance.play(55_000, music = -12f)
         near(-12f, balance.refs().getValue("music"), 0.2f)
         assertTrue(balance.changed)
     }
@@ -105,7 +105,7 @@ class MusicBalanceTest {
     @Test
     fun aRestartPicksUpWhereItWas() {
         val first = MusicBalance()
-        first.play(50_000, music = -10f)
+        first.play(65_000, music = -10f)
         val restarted = MusicBalance(first.refs(), first.primaryRef())
         // No second first stretch: a louder song is taken down straight away.
         assertTrue(restarted.play(2_000, music = -2f) < -6f)

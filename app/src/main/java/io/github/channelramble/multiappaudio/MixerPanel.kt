@@ -335,8 +335,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
         top.addView(TextView(context).apply {
             text = name
-            style(Expressive.Type.TITLE, palette.onSurface)
-            isSingleLine = true
+            // Two lines if it takes them: with four buttons beside it, "YouTube Music" has no
+            // room on one, and half a name is worse than a name on two lines. Set smaller on a
+            // narrow screen, where a line wouldn't hold "YouTube" either.
+            style(if (roomy) Expressive.Type.TITLE else Expressive.Type.LABEL, palette.onSurface)
+            maxLines = 2
+            setLineSpacing(0f, 0.9f)
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val state = TextView(context).apply {
@@ -605,8 +609,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }
         if (on == row.balanced) return
         row.balanced = on
-        row.balance.imageTintList = ColorStateList.valueOf(if (on) palette.onPrimaryContainer else palette.onSecondaryContainer)
-        row.balanceBackground.setColor(if (on) palette.primaryContainer else palette.secondaryContainer)
+        // The icon is the same on and off, so the colour has to say it: the full accent, which
+        // nothing else on the line has.
+        row.balance.imageTintList = ColorStateList.valueOf(if (on) palette.onPrimary else palette.onSecondaryContainer)
+        row.balanceBackground.setColor(if (on) palette.primary else palette.secondaryContainer)
     }
 
     /**
@@ -618,9 +624,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val on = !(pkg in config.balancing && Config.canMeasure(context))
         if (on && !Config.canMeasure(context)) {
             Haptics.play(button, Haptics.Feel.TAP)
-            host.startActivity(
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(MainActivity.EXTRA_BALANCE, pkg)
-            )
+            config.balanceRequest = pkg
+            host.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             close()
             return
         }
