@@ -125,16 +125,12 @@ class Config(private val prefs: SharedPreferences) {
 
     /**
      * Music balance as a whole (see MusicBalance): the apps in [balancedPackages] are held under
-     * whatever else plays. Turning it on starts it afresh, so that nothing changes at that
-     * moment: what it had learned is forgotten.
+     * whatever else plays, for as long as it plays. Off, each plays at its own level as before;
+     * how far under each was held is kept for when it is turned on again.
      */
     var musicBalance: Boolean
         get() = prefs.getBoolean(KEY_MUSIC_BALANCE, false)
-        set(v) {
-            val edit = prefs.edit().putBoolean(KEY_MUSIC_BALANCE, v)
-            if (v && !musicBalance) edit.remove(KEY_BALANCE_REFS).remove(KEY_BALANCE_PRIMARY_REF).remove(KEY_BALANCE_TRIMS)
-            edit.apply()
-        }
+        set(v) = prefs.edit().putBoolean(KEY_MUSIC_BALANCE, v).apply()
 
     /** The background apps: the ones Music balance holds while it is on. */
     var balancedPackages: Set<String>
@@ -148,23 +144,15 @@ class Config(private val prefs: SharedPreferences) {
     /**
      * Makes [pkg] a background app, or an ordinary one again. Making it one turns Music balance
      * on if it was off (for this app alone: the apps chosen before it was turned off aren't
-     * taken along by a tap on another app's button), and starts the app's balance afresh either
-     * way. An app that was at 100%
-     * (or boosted) is taken down to [BACKGROUND_PERCENT] as it becomes one: at full level
-     * nothing would be in the background, and the button would seem to do nothing. One the user
-     * had turned down already keeps its level, and so does one that stops being a background
-     * app: its level is never raised here.
+     * taken along by a tap on another app's button). Its level isn't touched either way: that
+     * is the level it plays at alone, and the most it is ever played at.
      */
     fun setBalanced(pkg: String, on: Boolean) {
         if (on && !musicBalance) {
             balancedPackages = emptySet()
             musicBalance = true
         }
-        val joins = on && pkg !in balancedPackages
         balancedPackages = if (on) balancedPackages + pkg else balancedPackages - pkg
-        balanceRefs = balanceRefs - pkg
-        balanceTrims = balanceTrims - pkg
-        if (joins && level(pkg) >= 100) setLevel(pkg, BACKGROUND_PERCENT)
     }
 
     /**
@@ -190,35 +178,42 @@ class Config(private val prefs: SharedPreferences) {
     val hasLevels: Boolean
         get() = volumes.values.any { it != 0f } || balancing.isNotEmpty()
 
-    /** What Music balance has learned about each background app (MusicBalance.refs), kept across restarts. */
-    var balanceRefs: Map<String, Float>
-        get() = prefs.getStringSet(KEY_BALANCE_REFS, emptySet()).orEmpty().mapNotNull { entry ->
-            entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
-        }.toMap()
-        set(v) = prefs.edit().putStringSet(KEY_BALANCE_REFS, v.map { "${it.key}=${it.value}" }.toSet()).apply()
+    /** How far under the rest each background app is held (MusicBalance.offsets), kept across restarts. */
+    var balanceOffsets: Map<String, Float>
+        get() = floats(KEY_BALANCE_OFFSETS)
+        set(v) = prefs.edit().putStringSet(KEY_BALANCE_OFFSETS, v.map { "${it.key}=${it.value}" }.toSet()).apply()
 
-    /** The trim each background app was last held at (MusicBalance.trims), so a restart starts from there. */
-    var balanceTrims: Map<String, Float>
-        get() = prefs.getStringSet(KEY_BALANCE_TRIMS, emptySet()).orEmpty().mapNotNull { entry ->
-            entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
-        }.toMap()
-        set(v) = prefs.edit().putStringSet(KEY_BALANCE_TRIMS, v.map { "${it.key}=${it.value}" }.toSet()).apply()
-
-    /** The same for the primary audio (MusicBalance.primaryRef); null before any was heard. */
-    var balancePrimaryRef: Float?
-        get() = if (prefs.contains(KEY_BALANCE_PRIMARY_REF)) prefs.getFloat(KEY_BALANCE_PRIMARY_REF, 0f) else null
-        set(v) {
-            val edit = prefs.edit()
-            if (v == null) edit.remove(KEY_BALANCE_PRIMARY_REF) else edit.putFloat(KEY_BALANCE_PRIMARY_REF, v)
-            edit.apply()
-        }
+    /** The gain each background app was last held at (MusicBalance.last), to start from the next time. */
+    var balanceLast: Map<String, Float>
+        get() = floats(KEY_BALANCE_LAST)
+        set(v) = prefs.edit().putStringSet(KEY_BALANCE_LAST, v.map { "${it.key}=${it.value}" }.toSet()).apply()
 
     /**
-     * The apps with a level now that go back to 100% when they close. Not the background apps:
-     * the level of one is where Music balance holds it, set once and meant to stay.
+     * The apps Music balance held when [at] (the wall clock, in ms) was written: a helper that
+     * restarts a moment later holds them where they were ([balanceLast]) from its first effect.
      */
+    fun saveBalanceHeld(pkgs: Set<String>, at: Long) {
+        prefs.edit().putStringSet(KEY_BALANCE_HELD, pkgs.toSet()).putLong(KEY_BALANCE_HELD_AT, at).apply()
+    }
+
+    /** The apps that were held (see [saveBalanceHeld]), if that was written within [maxAgeMs] of [now]. */
+    fun balanceHeld(now: Long, maxAgeMs: Long): Set<String> {
+        val age = now - prefs.getLong(KEY_BALANCE_HELD_AT, 0L)
+        return if (age in 0..maxAgeMs) prefs.getStringSet(KEY_BALANCE_HELD, emptySet()).orEmpty().toSet() else emptySet()
+    }
+
+    private fun floats(key: String): Map<String, Float> = prefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { entry ->
+        entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
+    }.toMap()
+
+    /** [pkg] can be heard again if it was muted: back at the level it had before (see [toggleMute]). */
+    fun unmute(pkg: String) {
+        if (level(pkg) == 0) toggleMute(pkg)
+    }
+
+    /** The apps with a level now that go back to 100% when they close. */
     val resettable: Set<String>
-        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose - balancing
+        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose
 
     /** Apps set to "never take audio focus" (the ADB AppOps command); also protected by the guard. */
     var passThroughPackages: Set<String>
@@ -341,9 +336,6 @@ class Config(private val prefs: SharedPreferences) {
          */
         private val LEVELS = Any()
 
-        /** The level an app at 100% is given as it becomes a background app: where music usually sits under speech. */
-        const val BACKGROUND_PERCENT = 30
-
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_LEVELS_BEFORE_MUTE = "levels_before_mute"
         private const val KEY_VOLUME_NOTIFICATION = "volume_notification"
@@ -353,11 +345,12 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_RESET_ON_CLOSE = "reset_on_close"
         private const val KEY_MUSIC_BALANCE = "music_balance"
         private const val KEY_BALANCED = "balanced_pkgs"
-        private const val KEY_BALANCE_REFS = "balance_refs"
-        private const val KEY_BALANCE_PRIMARY_REF = "balance_primary_ref"
+        private const val KEY_BALANCE_OFFSETS = "balance_offsets"
+        private const val KEY_BALANCE_LAST = "balance_last"
+        private const val KEY_BALANCE_HELD = "balance_held"
+        private const val KEY_BALANCE_HELD_AT = "balance_held_at"
         private const val KEY_BALANCE_REQUEST = "balance_request"
         private const val KEY_BALANCE_REQUEST_AT = "balance_request_at"
-        private const val KEY_BALANCE_TRIMS = "balance_trims"
 
         /** How long the panel's request for a background app waits for the main screen. */
         const val BALANCE_REQUEST_MS = 60_000L

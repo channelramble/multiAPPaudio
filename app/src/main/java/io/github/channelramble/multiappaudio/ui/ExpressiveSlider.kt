@@ -57,17 +57,6 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
             invalidate()
         }
 
-    /**
-     * A second value, marked on the track with a dot: where something else holds the level
-     * right now (Music balance, around the value the user set). Null for none.
-     */
-    var marker: Int? = null
-        set(v) {
-            if (field == v) return
-            field = v
-            invalidate()
-        }
-
     /** How much one accessibility or arrow-key step moves the value. */
     var step: Int = 1
 
@@ -95,9 +84,6 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
     private val dotOnInactive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.primary }
     private val dotOnActive = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.onPrimary }
-    private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.onSurface }
-    private val markerEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.surfaceContainerHighest }
-    private val markerRadius = dp(4.5f)
     private val path = Path()
     private val rect = RectF()
     private val radii = FloatArray(8)
@@ -174,14 +160,6 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
                 val dx = xFor(d)
                 val paint = if (d < value) dotOnActive else dotOnInactive
                 if (abs(dx - x) > gap + currentHandleWidth) canvas.drawCircle(dx, cy, dotRadius, paint)
-            }
-        }
-        // The marker, with an edge so that it stands out on either part; not under the handle.
-        marker?.let { m ->
-            val mx = xFor(m.coerceIn(0, max))
-            if (abs(mx - x) > currentHandleWidth / 2 + markerRadius) {
-                canvas.drawCircle(mx, cy, markerRadius, markerEdge)
-                canvas.drawCircle(mx, cy, markerRadius - dp(1.5f), markerPaint)
             }
         }
         // Handle.

@@ -56,11 +56,18 @@ class MixerStatusTest {
 
     @Test
     fun musicBalanceSaysWhatItHoldsUnlessSomethingNeedsSaying() {
-        val one = MixerStatus.balance(listOf("YouTube Music"))
-        assertEquals("Music balance holds YouTube Music under the rest. The dot on its slider shows where.", one)
+        // Nothing else plays: what it will do.
+        assertEquals("Music balance turns YouTube Music down while something else plays.", MixerStatus.balance(listOf("YouTube Music")))
         assertEquals(
-            "Music balance holds Spotify and YouTube Music under the rest. The dots on their sliders show where.",
+            "Music balance turns Spotify and YouTube Music down while something else plays.",
             MixerStatus.balance(listOf("Spotify", "YouTube Music")),
+        )
+        // Something does: what it is doing, and what the slider now means.
+        val one = MixerStatus.balance(listOf("Spotify", "YouTube Music"), held = listOf("YouTube Music"))
+        assertEquals("Music balance is holding YouTube Music under the rest. Its slider sets how far under.", one)
+        assertEquals(
+            "Music balance is holding Spotify and YouTube Music under the rest. Their sliders set how far under.",
+            MixerStatus.balance(listOf("Spotify", "YouTube Music"), held = listOf("Spotify", "YouTube Music")),
         )
         assertEquals(null, MixerStatus.balance(emptyList()))
         fun text(balance: String?, trouble: String? = null, blocked: String? = null) =

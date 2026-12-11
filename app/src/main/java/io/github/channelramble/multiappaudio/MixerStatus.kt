@@ -33,11 +33,16 @@ object MixerStatus {
         return (listOfNotNull(output) + warnings.ifEmpty { listOf(balance ?: HOW) }).joinToString("\n")
     }
 
-    /** What Music balance holds ([names]: the background apps that are listed), or null for none. */
-    fun balance(names: List<String>): String? = when {
+    /**
+     * What Music balance does right now, or null with no background app listed. [names]: the
+     * background apps that are listed. [held]: the ones among them it holds under something at
+     * this moment, whose sliders then show where, and set how far under.
+     */
+    fun balance(names: List<String>, held: List<String> = emptyList()): String? = when {
         names.isEmpty() -> null
-        names.size == 1 -> "Music balance holds ${names[0]} under the rest. The dot on its slider shows where."
-        else -> "Music balance holds ${MainStatus.join(names)} under the rest. The dots on their sliders show where."
+        held.size == 1 -> "Music balance is holding ${held[0]} under the rest. Its slider sets how far under."
+        held.isNotEmpty() -> "Music balance is holding ${MainStatus.join(held)} under the rest. Their sliders set how far under."
+        else -> "Music balance turns ${MainStatus.join(names)} down while something else plays."
     }
 
     /**

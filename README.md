@@ -15,9 +15,9 @@ unlocks it, and from then on everything happens in the app.
 
   Each app's level is remembered and applies whenever it plays. Need more than 100%? Turn on
   **Allow boost above 100%** for up to 200%, with a limiter so it can't clip.
-* **Music balance.** Keep music in the background: the app you choose is held at a steady level
-  under your video or podcast. Quiet songs come up, loud ones come down, and the music follows
-  the main audio when that gets quieter or louder.
+* **Music balance.** Keep music in the background: while a video or a podcast plays in another
+  app, the app you choose is turned down to sit under it, and kept there from song to song.
+  When it plays alone again it comes back up. Nothing to set.
 * **Several apps at once** (Samsung-style multi-app audio). Music and videos stop pausing each
   other. Calls, alarms and navigation prompts still interrupt.
 * **Android Auto fix.** Android Auto can't pause YouTube or swap in YouTube Music, and YouTube
@@ -131,8 +131,8 @@ so the next track starts at your level instead of at full volume.
   App volume notification**, **Reset an app to 100% when it closes** (off by default; **Choose
   apps** picks which), and **Reset all to 100%**, which also reaches apps that aren't running.
 * **Music balance:** the switch, and **Choose background apps**. The balance button beside an
-  app's speaker in the panel does the same for that app. A background app is held around the
-  level its slider sets; the dot on the slider shows where it is right now.
+  app's speaker in the panel does the same for that app. While a background app is held under
+  something, its slider shows where, and moving it sets how far under it stays.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
 * **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
   pass-through apps in the car on their own**, **Undo automatic source switches**, **Pause
@@ -176,18 +176,20 @@ helper** channel. It still says when the phone's media volume is 0.
   can control it for a given app's audio. App volume takes it back once, and while it has it, the
   equalizer doesn't change that app's sound. If the equalizer takes it again, the app shows
   **Can't adjust**: turn the equalizer off for that app, or leave that app at 100% here.
-* **Music balance, in more detail.** It measures how loud each app plays several times a second
-  and trims the background app's level to match. It follows loudness the way you would with the
-  slider, only sooner: down within a second when a song is too loud, up slowly when one is
-  quiet, and not at all for a short quiet break in a song or a pause between sentences in a
-  video. An app at full level is first taken down to 30%, a usual place for background music;
-  one you had turned down already keeps its level. How the app sounds over its first minute as a
-  background app is what it is held to, so set its level as you like it and leave the rest to
-  the balance. Turning it off leaves the app at the level its slider shows. Limits: it
-  can't raise an app above 100% unless boost is on, it can't measure games or apps with
-  low-latency or direct audio (the music is then held as if they weren't playing), and the first
-  second of a much louder song is still loud. A background app's level isn't reset when it
-  closes, whatever **Reset an app to 100% when it closes** says.
+* **Music balance, in more detail.** A background app plays at its own level for as long as it
+  plays alone; nothing is measured then. When another app starts to sound, both are measured
+  several times a second and the background app is turned down until it sits a set distance
+  under the other: within about a second at first, then down within a second when a song is
+  too loud, up slowly when one is quiet, and not at all for a short quiet break in a song or a
+  pause between sentences in a video. Half a minute after the other app's last sound (sooner
+  after a sound of a few seconds) it comes back up to its own level, gently. Its slider shows
+  where it is right now. Move the slider (or - / +) while both play and that becomes how far
+  under it stays, for that app, from then on; tap its percentage to put the app back to normal
+  (100%, and the usual distance). An app you had already turned down by hand keeps exactly the
+  relation it had when you turn the balance on. Limits: an app is never played louder than its
+  own level, so leave that at 100% to give the balance room; it can't measure games or apps
+  with low-latency or direct audio (the music then plays as if they weren't there); and the
+  first moment of a much louder song is still loud.
 * **The first sound after opening an app.** With media control granted, an app's level is in
   place before its first sound: the app sees a media app getting ready and puts the level on the
   audio session it is about to use. Without media control it can only find the session once it

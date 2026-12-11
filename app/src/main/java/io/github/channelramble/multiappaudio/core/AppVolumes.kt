@@ -137,43 +137,43 @@ class AppVolumes(
     var targets: Map<String, Float> = emptyMap()
 
     /**
-     * The apps Music balance holds (see [MusicBalance]). Each plays at its level plus its trim
-     * ([applyTrims]), so it keeps its effect at 100% too: the trim needs something to act on.
+     * The background apps of Music balance (see [MusicBalance]). Each keeps its effect at 100%
+     * too: a hold ([applyHolds]) needs something to act on, the moment another app starts.
      */
     var balanced: Set<String> = emptySet()
         set(value) {
             field = value
-            trims.keys.retainAll(value)
+            holds.keys.retainAll(value)
         }
 
-    /** The loudest an app may be played: 0 dB, or the boost limit while boost is allowed. */
-    var maxDb: Float = 0f
+    /** package -> the gain Music balance holds it at right now, in dB; none for an app at its own level. */
+    private val holds = HashMap<String, Float>()
 
-    /** package -> what Music balance adds to its level right now, in dB. */
-    private val trims = HashMap<String, Float>()
-
-    /** The gain [pkg] plays at: its level, and for a balanced app its trim on top, within what a level may be. */
-    private fun gainFor(pkg: String): Float {
+    /**
+     * The gain [pkg] plays at: its own level, or where Music balance holds it, which is never
+     * above that level.
+     */
+    fun gainFor(pkg: String): Float {
         val level = targets[pkg] ?: 0f
-        // A muted app stays muted whatever the balance would add.
-        if (pkg !in balanced || level <= MIN_DB) return level
-        return (level + (trims[pkg] ?: 0f)).coerceIn(QUIETEST_BALANCED_DB, maxDb)
+        // A muted app stays muted whatever the balance holds it at.
+        if (level <= MIN_DB) return level
+        val hold = holds[pkg] ?: return level
+        return minOf(hold.coerceAtLeast(QUIETEST_HELD_DB), level)
     }
 
     /**
-     * Music balance's corrections, as they change several times a second: puts each balanced
-     * app's new gain on its sessions without a player list, and without the checks [sync] makes
-     * (they come round with the next one). A change too small to hear isn't sent at all.
-     * Returns the gains now in effect, by package.
+     * Where Music balance holds each background app ([newHolds]; an app that isn't in it plays
+     * at its own level), as it changes several times a second: puts each one's new gain on its
+     * sessions without a player list, and without the checks [sync] makes (they come round with
+     * the next one). A change too small to hear isn't sent at all.
      */
-    fun applyTrims(newTrims: Map<String, Float>): Map<String, Float> {
-        for ((pkg, trim) in newTrims) if (pkg in balanced) trims[pkg] = trim
-        val inEffect = HashMap<String, Float>()
+    fun applyHolds(newHolds: Map<String, Float>) {
+        holds.clear()
+        for ((pkg, hold) in newHolds) if (pkg in balanced) holds[pkg] = hold
         for ((_, a) in attached) {
             if (a.pkg !in balanced) continue
             val gain = gainFor(a.pkg)
-            inEffect[a.pkg] = gain
-            if (abs(gain - a.gainDb) < TRIM_STEP_DB || a.controlLost) continue
+            if (abs(gain - a.gainDb) < HOLD_STEP_DB || a.controlLost) continue
             // A dead effect throws; the next sync or check says so and puts a new one on.
             runCatching {
                 a.effect.nudge(gain)
@@ -181,17 +181,16 @@ class AppVolumes(
             }
         }
         // A level waiting on a session for the app's next sound moves along, or that sound
-        // would start at whatever the trim was when the level was put there.
+        // would start wherever the app was held when the level was put there.
         for (e in expected.values) {
             if (e.pkg !in balanced) continue
             val gain = gainFor(e.pkg)
-            if (abs(gain - e.gainDb) < TRIM_STEP_DB) continue
+            if (abs(gain - e.gainDb) < HOLD_STEP_DB) continue
             runCatching {
                 e.effect.nudge(gain)
                 e.gainDb = gain
             }
         }
-        return inEffect
     }
 
     /**
@@ -477,7 +476,7 @@ class AppVolumes(
     fun nextRetryAt(): Long? =
         (failures.values.map { it.retryAt } + leftovers.values.filter { it.waiting }.map { it.retryAt }).minOrNull()
 
-    /** True while any app is set to something other than 100%, or is held by Music balance. */
+    /** True while any app is set to something other than 100%, or is a background app of Music balance. */
     fun hasTargets(): Boolean = targets.values.any { it != 0f } || balanced.isNotEmpty()
 
     /** Whether [pkg] has a level of its own to keep: one other than 100%, or Music balance's. */
@@ -707,11 +706,11 @@ class AppVolumes(
         const val CHECK_MS = 10_000L
         private const val GAIN_TOLERANCE_DB = 0.5f
 
-        /** The smallest change of a balanced app's gain worth a call into the audio server. */
-        const val TRIM_STEP_DB = 0.2f
+        /** The smallest change of a held app's gain worth a call into the audio server. */
+        const val HOLD_STEP_DB = 0.2f
 
-        /** How far down Music balance may take an app that isn't muted. */
-        const val QUIETEST_BALANCED_DB = -50f
+        /** How far down Music balance may take an app that isn't muted: 1%, the least a level can be. */
+        const val QUIETEST_HELD_DB = -40f
 
         const val MIN_DB = -60f
         const val MAX_DB = 6f

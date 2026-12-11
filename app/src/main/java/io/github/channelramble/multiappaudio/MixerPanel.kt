@@ -39,6 +39,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.channelramble.multiappaudio.core.ActiveApps
 import io.github.channelramble.multiappaudio.core.AppLabels
+import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.Blocked
 import io.github.channelramble.multiappaudio.ui.Expressive
@@ -96,6 +97,15 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         /** Whether the balance button shows the app as a background app (null before the first look). */
         var balanced: Boolean? = null
 
+        /** What the balance button last said of itself: on or off, and where it holds the app. */
+        var balanceSaid: String? = null
+
+        /**
+         * When a control last set the level of an app that Music balance may hold (uptimeMillis):
+         * the helper takes a moment to follow, and the slider mustn't flick back meanwhile.
+         */
+        var setAt = 0L
+
         /** What the state button shows now: its text and whether it is a button, to redo it only on a change. */
         var shownState: String? = null
 
@@ -144,9 +154,14 @@ class MixerPanel(private val context: Context, private val window: Window, priva
     private val poll = object : Runnable {
         override fun run() {
             render()
-            main.postDelayed(this, POLL_MS)
+            // A level that Music balance holds moves by itself: its slider follows closely.
+            val held = AudioControlService.instance?.balanceLevels?.isNotEmpty() == true
+            main.postDelayed(this, if (held) POLL_HELD_MS else POLL_MS)
         }
     }
+
+    /** A look right after the helper has had time to follow a control. */
+    private val lookAgain = Runnable { render() }
 
     /** The panel's content, to set as the window's. */
     val view: View by lazy { buildUi() }
@@ -409,7 +424,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                val reset = config.setLevel(pkg, 100)
+                val reset = AudioControlService.resetLevelByHand(context, pkg)
                 Haptics.play(it, if (reset) Haptics.Feel.DONE else Haptics.Feel.TAP)
                 if (reset) levelChanged(pkg)
             }
@@ -443,11 +458,11 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }
         state.isClickable = false
         showState(row, app)
-        showLevel(row, config.level(pkg))
+        showLevel(row, level(pkg))
         showEnabled(row, !app.muted)
         slider.listener = object : ExpressiveSlider.Listener {
             override fun onValueChanged(value: Int, fromUser: Boolean) {
-                if (fromUser && config.setLevel(pkg, value)) levelChanged(pkg)
+                if (fromUser) setLevel(pkg, value)
             }
 
             override fun onStartTracking() {
@@ -505,9 +520,14 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             blocked = Blocked.advice(listed.filter { it.blocked }.map { labels.label(it.pkg) to it.blockReason }),
             muted = MixerStatus.muted(muted.map { labels.label(it.pkg) }, chosen = muted.all { it.pkg in known }),
             notifications = notificationsHint,
-            balance = MixerStatus.balance(
-                listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.map { labels.label(it.pkg) }.sorted()
-            ),
+            balance = listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.let { background ->
+                val held = service?.balanceLevels.orEmpty()
+                MixerStatus.balance(
+                    background.map { labels.label(it.pkg) }.sorted(),
+                    // Not a muted one: nothing of it is heard, wherever it is held.
+                    background.filter { it.pkg in held && config.level(it.pkg) > 0 }.map { labels.label(it.pkg) }.sorted(),
+                )
+            },
             balanceTrouble = service?.balanceTrouble,
         )
         if (statusText.text.toString() != status) statusText.text = status
@@ -526,8 +546,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 showState(row, app)
                 showBalance(row, app.pkg)
                 if (dragging == 0) {
-                    // Levels can change outside the panel too (the notification's - / +).
-                    showLevel(row, config.level(app.pkg))
+                    // Levels can change outside the panel too (the notification's - / +, and
+                    // Music balance by itself); not right after a control here set one.
+                    if (SystemClock.uptimeMillis() - row.setAt >= FOLLOW_MS) showLevel(row, level(app.pkg))
                     // Not while a control is held: one turned off under the finger never hears
                     // it let go, and would keep the rows from updating.
                     showEnabled(row, !app.muted)
@@ -551,10 +572,47 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         return MixerStatus.output(outputs, Build.MODEL, androidAuto = inCar)
     }
 
-    /** After a control saved a new level for [pkg]: apply it, and show what's in effect now. */
+    /** The level [pkg] plays at: where Music balance holds it, or its own. */
+    private fun level(pkg: String): Int = AudioControlService.shownLevel(config, pkg)
+
+    /**
+     * A control asks for [percent] for [pkg]. Returns whether that is a change. A background
+     * app's level goes through the helper (see AudioControlService.setLevelByHand), so what
+     * shows meanwhile is what was asked for.
+     */
+    private fun setLevel(pkg: String, percent: Int): Boolean {
+        val row = rows[pkg]
+        if (pkg !in config.balancing) {
+            if (!config.setLevel(pkg, percent)) return false
+            levelChanged(pkg)
+            return true
+        }
+        val shown = row?.shownLevel?.takeIf { it >= 0 }
+        if (!AudioControlService.setLevelByHand(context, pkg, percent, shown)) return false
+        if (row != null) {
+            row.setAt = SystemClock.uptimeMillis()
+            showLevel(row, percent.coerceIn(0, config.maxPercent))
+        }
+        lookSoon()
+        return true
+    }
+
+    /** After a control changed [pkg]'s level: apply it, and show what's in effect now. */
     private fun levelChanged(pkg: String) {
         AudioControlService.volumesChanged(context)
-        rows[pkg]?.let { showLevel(it, config.level(pkg)) }
+        val row = rows[pkg] ?: return
+        if (pkg in config.balancing) {
+            // Where it is held now is the helper's to say, in a moment.
+            lookSoon()
+            if (level(pkg) == 0 || row.shownLevel == 0) showLevel(row, level(pkg))
+        } else {
+            showLevel(row, config.level(pkg))
+        }
+    }
+
+    private fun lookSoon() {
+        main.removeCallbacks(lookAgain)
+        main.postDelayed(lookAgain, FOLLOW_MS)
     }
 
     /**
@@ -562,9 +620,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
      * [button] gives the feel of it: a step, or a refusal when the level is at that end already.
      */
     private fun nudge(pkg: String, up: Boolean, button: View) {
-        val moved = config.stepLevel(pkg, up)
+        val from = rows[pkg]?.shownLevel?.takeIf { it >= 0 } ?: level(pkg)
+        val moved = setLevel(pkg, AppVolumes.stepPercent(from, up, config.maxPercent, config.volumeStep))
         Haptics.play(button, if (moved) Haptics.Feel.STEP else Haptics.Feel.REFUSED)
-        if (moved) levelChanged(pkg)
     }
 
     private fun showLevel(row: Row, percent: Int) {
@@ -593,19 +651,20 @@ class MixerPanel(private val context: Context, private val window: Window, priva
     }
 
     /**
-     * The balance button and the slider's marker. Lit, the app is a background app: Music
-     * balance holds it around the level the slider sets, and the dot on the slider is where it
-     * holds it right now.
+     * The balance button. Lit, the app is a background app: Music balance holds it under
+     * whatever else plays, and its slider then shows where.
      */
     private fun showBalance(row: Row, pkg: String) {
         val on = pkg in config.balancing && Config.canMeasure(context)
         val held = if (on) AudioControlService.instance?.balanceLevels?.get(pkg) else null
-        row.slider.marker = held
-        if (on == row.balanced && held == null) return
-        row.balance.contentDescription = when {
+        val said = when {
             !on -> "Music balance for ${row.name}, off"
             held == null -> "Music balance for ${row.name}, on"
-            else -> "Music balance for ${row.name}, on, holding it at ${MixerNotification.percentText(held)}"
+            else -> "Music balance for ${row.name}, on, holding it under what else plays"
+        }
+        if (said != row.balanceSaid) {
+            row.balanceSaid = said
+            row.balance.contentDescription = said
         }
         if (on == row.balanced) return
         row.balanced = on
@@ -634,6 +693,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         AudioControlService.volumesChanged(context)
         rows[pkg]?.let { showBalance(it, pkg) }
         render()
+        lookSoon()
     }
 
     /**
@@ -832,16 +892,16 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 val starting = !held
                 held = true
                 // Nothing is saved at either end, so holding + at 100% keeps a saved boost.
-                val moved = config.setLevel(pkg, config.level(pkg) + if (up) HOLD_PERCENT else -HOLD_PERCENT)
-                val level = config.level(pkg)
+                val from = rows[pkg]?.shownLevel?.takeIf { it >= 0 } ?: level(pkg)
+                val moved = setLevel(pkg, from + if (up) HOLD_PERCENT else -HOLD_PERCENT)
+                val reached = rows[pkg]?.shownLevel ?: level(pkg)
                 val feel = when {
                     starting -> if (moved) Haptics.Feel.HELD else Haptics.Feel.REFUSED
                     !moved -> null
-                    level == 0 || level == config.maxPercent -> Haptics.Feel.STOP
+                    reached == 0 || reached == config.maxPercent -> Haptics.Feel.STOP
                     else -> Haptics.Feel.NOTCH
                 }
                 if (feel != null) Haptics.play(this@apply, feel)
-                if (moved) levelChanged(pkg)
                 main.postDelayed(this, HOLD_REPEAT_MS)
             }
         }
@@ -915,6 +975,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
 
     companion object {
         private const val POLL_MS = 1_000L
+
+        /** While Music balance holds an app, whose level then moves by itself. */
+        private const val POLL_HELD_MS = 300L
+
+        /** How long the helper is given to follow a control before the panel shows what it says. */
+        private const val FOLLOW_MS = 400L
         private const val ANIM_IN_MS = 520L
         private const val ANIM_OUT_MS = 200L
         private const val SCRIM_MS = 240L

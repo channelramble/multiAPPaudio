@@ -155,9 +155,7 @@ class ConfigTest {
         config.musicBalance = false
         assertEquals(emptySet<String>(), config.balancing)
         assertEquals("the choice is kept for when it's back on", setOf("music"), reopened().balancedPackages)
-        // Its level stays where the balance had put it; back at 100% there is nothing left to hold.
-        assertTrue(config.hasLevels)
-        config.setLevel("music", 100)
+        // Its level was never touched: off, at 100%, there is nothing left for the helper.
         assertFalse(config.hasLevels)
         config.musicBalance = true
         config.setBalanced("music", false)
@@ -165,41 +163,30 @@ class ConfigTest {
     }
 
     @Test
-    fun anAppAtFullLevelIsTakenIntoTheBackgroundAsItBecomesABackgroundApp() {
+    fun becomingABackgroundAppLeavesItsLevelAlone() {
+        // At 100% it stays at 100%: alone it plays as it always did.
         config.setBalanced("music", true)
-        assertEquals(Config.BACKGROUND_PERCENT, reopened().level("music"))
-        // The user's own level is kept, in either direction.
+        assertEquals(100, reopened().level("music"))
         config.setLevel("radio", 55)
         config.setBalanced("radio", true)
         assertEquals(55, config.level("radio"))
         config.setLevel("music", 20)
         config.setBalanced("music", false)
-        assertEquals("never raised by turning it off", 20, config.level("music"))
-        // Asked for again while it is one already: nothing moves.
-        config.setLevel("radio", 100)
-        config.setBalanced("radio", true)
-        assertEquals(100, config.level("radio"))
+        assertEquals(20, config.level("music"))
     }
 
     @Test
-    fun whatMusicBalanceLearnedIsKeptUntilItStartsAfresh() {
+    fun howFarUnderEachAppIsHeldIsKeptThroughOffAndOn() {
         config.setBalanced("music", true)
         config.setBalanced("radio", true)
-        config.balanceRefs = mapOf("music" to -14.5f, "radio" to -20f)
-        config.balancePrimaryRef = -22.25f
-        assertEquals(mapOf("music" to -14.5f, "radio" to -20f), reopened().balanceRefs)
-        assertEquals(-22.25f, reopened().balancePrimaryRef!!, 0f)
-        // One app turned off and on again: only that one starts afresh.
+        config.balanceOffsets = mapOf("music" to 6.5f, "radio" to 12f)
+        assertEquals(mapOf("music" to 6.5f, "radio" to 12f), reopened().balanceOffsets)
+        // It is the user's setting: neither the app's button nor the switch forgets it.
         config.setBalanced("music", false)
         config.setBalanced("music", true)
-        assertEquals(mapOf("radio" to -20f), reopened().balanceRefs)
-        assertEquals(-22.25f, reopened().balancePrimaryRef!!, 0f)
-        // The whole turned off and on again: all of it does.
         config.musicBalance = false
-        assertEquals("off alone forgets nothing", mapOf("radio" to -20f), reopened().balanceRefs)
         config.musicBalance = true
-        assertEquals(emptyMap<String, Float>(), reopened().balanceRefs)
-        assertEquals(null, reopened().balancePrimaryRef)
+        assertEquals(mapOf("music" to 6.5f, "radio" to 12f), reopened().balanceOffsets)
     }
 
     @Test
@@ -217,16 +204,31 @@ class ConfigTest {
     }
 
     @Test
-    fun whereAnAppWasHeldIsKeptWithWhatWasLearned() {
-        config.setBalanced("music", true)
-        config.setBalanced("radio", true)
-        config.balanceTrims = mapOf("music" to -7.5f, "radio" to 2f)
-        assertEquals(mapOf("music" to -7.5f, "radio" to 2f), reopened().balanceTrims)
-        config.setBalanced("music", false)
-        assertEquals(mapOf("radio" to 2f), reopened().balanceTrims)
-        config.musicBalance = false
-        config.musicBalance = true
-        assertEquals(emptyMap<String, Float>(), reopened().balanceTrims)
+    fun whatWasHeldAMomentAgoIsStillHeldForARestartedHelper() {
+        config.balanceLast = mapOf("music" to -11.5f, "radio" to -20f)
+        config.saveBalanceHeld(setOf("music"), at = 1_000_000)
+        assertEquals(mapOf("music" to -11.5f, "radio" to -20f), reopened().balanceLast)
+        assertEquals(setOf("music"), reopened().balanceHeld(now = 1_030_000, maxAgeMs = 60_000))
+        assertEquals("long ago: let go", emptySet<String>(), config.balanceHeld(now = 1_061_000, maxAgeMs = 60_000))
+        assertEquals("a clock set back proves nothing", emptySet<String>(), config.balanceHeld(now = 999_000, maxAgeMs = 60_000))
+        config.saveBalanceHeld(emptySet(), at = 1_100_000)
+        assertEquals(emptySet<String>(), reopened().balanceHeld(now = 1_100_500, maxAgeMs = 60_000))
+        assertEquals("nothing written yet", emptySet<String>(), Config(FakePrefs()).balanceHeld(now = 5, maxAgeMs = 60_000))
+    }
+
+    @Test
+    fun unmutingGoesBackToTheLevelFromBefore() {
+        config.setLevel("music", 40)
+        config.unmute("music")
+        assertEquals("not muted: nothing to do", 40, config.level("music"))
+        config.toggleMute("music")
+        assertEquals(0, config.level("music"))
+        config.unmute("music")
+        assertEquals(40, reopened().level("music"))
+        // Turned down to nothing with the slider: there is no level from before.
+        config.setLevel("music", 0)
+        config.unmute("music")
+        assertEquals(100, config.level("music"))
     }
 
     @Test
@@ -243,14 +245,11 @@ class ConfigTest {
     }
 
     @Test
-    fun aBackgroundAppsLevelIsNotResetWhenItCloses() {
+    fun aBackgroundAppsOwnLevelIsResetWhenItClosesLikeAnyOther() {
         config.setLevel("music", 30)
         config.setLevel("video", 80)
         config.resetOnClose = true
-        assertEquals(setOf("music", "video"), config.resettable)
         config.setBalanced("music", true)
-        assertEquals(setOf("video"), config.resettable)
-        config.musicBalance = false
         assertEquals(setOf("music", "video"), config.resettable)
     }
 
