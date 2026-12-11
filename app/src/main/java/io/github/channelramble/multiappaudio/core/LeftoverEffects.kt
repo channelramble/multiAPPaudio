@@ -23,8 +23,20 @@ object LeftoverEffects {
     private val TYPE = Regex("""^\s*- TYPE: (\S+)\s*$""")
     private val CLIENTS = Regex("""^\s*(\d+) Clients:\s*$""")
 
+    /** The visualizer's effect type (Visualizer.TYPE): Music balance's meters. */
+    private const val VISUALIZER = "e46b26a0-dddd-11db-8afd-0002a5d5c51b"
+
     /** Sessions (app sessions only, never the global ones) carrying a DynamicsProcessing effect with no clients. */
-    fun parse(audioFlingerDump: String): Set<Int> {
+    fun parse(audioFlingerDump: String): Set<Int> = parse(audioFlingerDump, DYNAMICS_PROCESSING)
+
+    /**
+     * The same for visualizers: meters a stopped helper left on apps' sessions. They change
+     * nothing that is heard, but they stay in the way of a session's low-latency path, so they
+     * are taken off too.
+     */
+    fun parseMeters(audioFlingerDump: String): Set<Int> = parse(audioFlingerDump, VISUALIZER)
+
+    private fun parse(audioFlingerDump: String, wanted: String): Set<Int> {
         val found = HashSet<Int>()
         var session = 0
         var dynamics = false
@@ -41,7 +53,7 @@ object LeftoverEffects {
             }
             val type = TYPE.find(line)
             if (type != null) {
-                dynamics = type.groupValues[1].equals(DYNAMICS_PROCESSING, ignoreCase = true)
+                dynamics = type.groupValues[1].equals(wanted, ignoreCase = true)
                 continue
             }
             val clients = CLIENTS.find(line) ?: continue
@@ -50,6 +62,10 @@ object LeftoverEffects {
         return found
     }
 
-    /** Reads AudioFlinger's dump (needs DUMP) and [parse]s it. Blocking; null if it can't be read. */
-    fun find(context: Context): Set<Int>? = AudioDump.raw(context, AudioDump.AUDIO_FLINGER)?.let(::parse)
+    /** What a stopped helper left behind: sessions with its gain effect, and sessions with its meter. */
+    class Found(val gains: Set<Int>, val meters: Set<Int>)
+
+    /** Reads AudioFlinger's dump (needs DUMP) and parses it. Blocking; null if it can't be read. */
+    fun find(context: Context): Found? =
+        AudioDump.raw(context, AudioDump.AUDIO_FLINGER)?.let { Found(parse(it), parseMeters(it)) }
 }

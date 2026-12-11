@@ -90,7 +90,7 @@ class VisualizerMeter(session: Int) : LevelMeter {
  */
 class LevelMeters(private val factory: LevelMeterFactory, private val log: EventLog) {
 
-    private class Metered(val pkg: String, val meter: LevelMeter)
+    private class Metered(val pkg: String, val meter: LevelMeter, val since: Long)
 
     private class Refusal(val pkg: String) {
         var attempts = 0
@@ -112,7 +112,7 @@ class LevelMeters(private val factory: LevelMeterFactory, private val log: Event
             val refusal = refusals[session]
             if (refusal != null && now < refusal.retryAt) continue
             try {
-                meters[session] = Metered(pkg, factory.create(session))
+                meters[session] = Metered(pkg, factory.create(session), now)
                 refusals.remove(session)
             } catch (t: Throwable) {
                 val r = refusal ?: Refusal(pkg).also { refusals[session] = it }
@@ -142,6 +142,22 @@ class LevelMeters(private val factory: LevelMeterFactory, private val log: Event
 
     /** The app metered on [session], or null. */
     fun appOn(session: Int): String? = meters[session]?.pkg
+
+    /** When [session] got its meter (as [sync]'s now), or null without one. */
+    fun since(session: Int): Long? = meters[session]?.since
+
+    /**
+     * Takes off meters a stopped helper left on [sessions] (see LeftoverEffects): a new one on
+     * the same session takes the old one over, and letting go of that removes both.
+     */
+    fun clearLeftovers(sessions: Collection<Int>) {
+        var cleared = 0
+        for (session in sessions) {
+            if (session <= 0 || session in meters) continue
+            runCatching { factory.create(session).release() }.onSuccess { cleared++ }
+        }
+        if (cleared > 0) log.add("balance", "took off $cleared meter(s) a stopped helper had left behind")
+    }
 
     /** The metered sessions and the apps that play there. */
     fun sessions(): Map<Int, String> = meters.mapValues { it.value.pkg }

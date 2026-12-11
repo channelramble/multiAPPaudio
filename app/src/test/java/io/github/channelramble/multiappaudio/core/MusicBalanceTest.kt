@@ -112,6 +112,16 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun aRestartAlsoStartsFromWhereTheAppWasHeld() {
+        // A loud song, held 10 dB down, when the helper is restarted mid-song.
+        val restarted = MusicBalance(mapOf("music" to -14f), null, mapOf("music" to -10f, "gone" to -3f))
+        assertEquals(-10f, restarted.trim("music"), 0f)
+        assertEquals(0f, restarted.trim("gone"), 0f)
+        near(-10f, restarted.play(2_000, music = -4f), 0.3f)
+        assertEquals(setOf("music"), restarted.trims().keys)
+    }
+
+    @Test
     fun turnedOnAgainItFindsItsReferenceAnew() {
         val balance = settled(-14f)
         balance.reset("music")

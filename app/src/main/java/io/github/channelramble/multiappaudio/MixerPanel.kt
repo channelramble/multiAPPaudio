@@ -624,7 +624,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val on = !(pkg in config.balancing && Config.canMeasure(context))
         if (on && !Config.canMeasure(context)) {
             Haptics.play(button, Haptics.Feel.TAP)
-            config.balanceRequest = pkg
+            config.requestBalance(pkg, System.currentTimeMillis())
             host.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             close()
             return

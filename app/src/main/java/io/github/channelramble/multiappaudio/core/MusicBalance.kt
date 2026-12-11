@@ -34,7 +34,7 @@ import kotlin.math.pow
  * All levels are in dB; times are elapsedRealtime milliseconds. Pure arithmetic, so it can be
  * tested without a phone. Not thread-safe: the service's thread only.
  */
-class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = null) {
+class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = null, trims: Map<String, Float> = emptyMap()) {
 
     private class Background(var ref: Float?) {
         /** How loud its loud parts are; null before its first sound. */
@@ -65,7 +65,15 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
     var changed = false
 
     init {
-        for ((pkg, ref) in refs) apps[pkg] = Background(ref).also { it.soundedMs = CALIBRATE_MS }
+        // What was saved: each app's reference, and the trim it was last held at. Without the
+        // trim, a song held well down would play at the level alone after a restart, too loud
+        // until the first steps had taken it down again.
+        for ((pkg, ref) in refs) {
+            apps[pkg] = Background(ref).also {
+                it.soundedMs = CALIBRATE_MS
+                it.trim = (trims[pkg] ?: 0f).coerceIn(MIN_TRIM_DB, MAX_TRIM_DB)
+            }
+        }
     }
 
     /**
@@ -198,6 +206,9 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
         primaryQuietMs = 0
         primaryAbsentMs = 0
     }
+
+    /** Every app's trim as it stands, to be saved with [refs]. */
+    fun trims(): Map<String, Float> = apps.mapValues { it.value.trim }
 
     /** The references found so far, to be saved and passed in again after a restart. */
     fun refs(): Map<String, Float> {

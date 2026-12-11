@@ -503,8 +503,22 @@ class AudioDumpTest {
         assertEquals(listOf(1777, 401), players.map { it.sessionId })
         assertEquals(-23f, players[0].mixerDb!!, 0f)
         assertEquals(-6f, players[0].trackDb!!, 0f)
+        assertEquals(0f, players[0].shaperDb!!, 0f)
         assertEquals(-8.5f, players[1].mixerDb!!, 0f)
         assertEquals(0f, players[1].trackDb!!, 0f)
+    }
+
+    @Test
+    fun readsVolumesAsAnAndroid17EmulatorPrintsThem() {
+        // Copied from an Android 17 (API 37) emulator: a track whose app set its volume to half.
+        val players = flinger(
+            "    Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB  VS dB  PortVol dB  PortMuted   Server FrmCnt  FrmRdy F Underruns  Flushed BitPerfect InternalMute   Latency",
+            "       S     61    yes    4035/  10157    3017      21 A  0x000 00000001 00000003  48000  3   1  2   -39    -6    -6     0          -33      false 0038FE40  48000  99999999 A         0        0      false        false   88.61 t",
+        ).players
+        assertEquals(3017, players.single().sessionId)
+        assertEquals(-39f, players.single().mixerDb!!, 0f)
+        assertEquals(-6f, players.single().trackDb!!, 0f)
+        assertEquals(0f, players.single().shaperDb!!, 0f)
     }
 
     @Test
@@ -517,8 +531,9 @@ class AudioDumpTest {
             "            12    yes    900/  10200     33     7 A  0x000 00000001 00000003  48000 1  1   1  2 -1.2e+02  -inf   -12  -3.5A          -17      false 00000000   960       0 f         0        0      false        false   20.00 k",
         ).players
         assertEquals(-120f, players.single().mixerDb!!, 0f)
-        // The louder side, with the shaper's part.
-        assertEquals(-15.5f, players.single().trackDb!!, 0f)
+        // The louder side; the shaper's part apart from it.
+        assertEquals(-12f, players.single().trackDb!!, 0f)
+        assertEquals(-3.5f, players.single().shaperDb!!, 0f)
     }
 
     @Test
@@ -529,6 +544,46 @@ class AudioDumpTest {
         ).players.single()
         assertNull(older.mixerDb)
         assertNull(older.trackDb)
+        assertNull(older.shaperDb)
         assertNull("AudioService's list has none either", AudioDump.Player(1, 10200, 900, "started", "USAGE_MEDIA", 33, "").mixerDb)
+    }
+
+    // ------------------------------------------------------------------ effects that hold a session's volume
+
+    /** One effect as EffectBase::dump prints it (an Android 17 emulator's, shortened). */
+    private fun effect(session: Int, enabled: Boolean, flags: String, name: String) = """
+        |	Effect ID 91:
+        |		Session State Registered Internal Enabled Suspended:
+        |		${"%05d".format(session)}   003   y          n        ${if (enabled) "y" else "n"}       n
+        |		Descriptor:
+        |		- UUID: d069d9e0-8329-11df-9168-0002a5d5c51b
+        |		- TYPE: e46b26a0-dddd-11db-8afd-0002a5d5c51b
+        |		- apiVersion: 00000000
+        |		- flags: $flags (conn. mode: insert, insert pref: first, volume mgmt: none, input mode: not set, output mode: not set)
+        |		- name: $name
+        |		- implementor: The Android Open Source Project
+        |		1 Clients:
+        |			  Pid Priority Ctrl Locked client server
+    """.trimMargin()
+
+    @Test
+    fun findsTheSessionsWhoseVolumeAnEffectHolds() {
+        val dump = listOf(
+            "  3 Effect Chains",
+            "    2 effects for session 3017",
+            effect(3017, enabled = true, flags = "00000008", name = "Visualizer"),
+            effect(3017, enabled = true, flags = "00000050", name = "Dynamics Processing"),
+            "    1 effects for session 3009",
+            effect(3009, enabled = true, flags = "00000008", name = "Visualizer"),
+            "    1 effects for session 41",
+            // There, but switched off: the mixer applies the volume itself.
+            effect(41, enabled = false, flags = "00000050", name = "Dynamics Processing"),
+            "    1 effects for session 0",
+            effect(0, enabled = true, flags = "00000050", name = "Dynamics Processing"),
+        ).joinToString("\n")
+        assertEquals(setOf(3017), AudioDump.volumeHeldOf(dump))
+        assertEquals(setOf(3017), AudioDump.parse(dump, AudioDump.AUDIO_FLINGER).volumeHeld)
+        assertEquals(emptySet<Int>(), AudioDump.parse(dump, AudioDump.AUDIO_SERVICE).volumeHeld)
+        assertEquals(emptySet<Int>(), AudioDump.volumeHeldOf("no effects here"))
     }
 }
