@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 509 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 510 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -188,6 +188,47 @@ trips people up.
   the tile service after a few uses.
 * Leave the phone as it was: media volume, levels, stay-awake off, test apps removed.
 
+## Testing on an emulator
+
+No phone at hand is no reason to ship blind: Android's audio system runs the same in the
+emulator, and a clean image has nothing private on it, so its screenshots can be shown. This
+is how 0.7.0's Music balance was first run (Android 16 and 17, arm64 images on an Apple
+Silicon Mac; `default` images are AOSP without Google apps).
+
+```
+sdkmanager --install "emulator" "system-images;android-36;default;arm64-v8a"   # 37.0 for Android 17
+echo no | avdmanager create avd -n maa16 -k "system-images;android-36;default;arm64-v8a" -d pixel_7
+emulator -avd maa16 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+adb wait-for-device    # then wait for: adb shell getprop sys.boot_completed  ->  1
+```
+
+`-no-audio` keeps the host silent; the audio server inside still mixes, so effects and
+measurements work. Then three copies of the debug build: the helper under test and two test
+players (see `SilentPlayerActivity`).
+
+```
+./gradlew assembleDebug                       && cp app/build/outputs/apk/debug/app-debug.apk maa.dev.apk
+./gradlew assembleDebug -PdevSuffix=.dev2     && cp app/build/outputs/apk/debug/app-debug.apk maa.dev2.apk
+./gradlew assembleDebug -PdevSuffix=.dev3     && cp app/build/outputs/apk/debug/app-debug.apk maa.dev3.apk
+P=io.github.channelramble.multiappaudio
+for f in maa.dev*.apk; do adb install -r $f; done
+for g in DUMP POST_NOTIFICATIONS RECORD_AUDIO; do adb shell pm grant $P.dev android.permission.$g; done
+adb shell cmd notification allow_listener $P.dev/$P.MediaListener     # media control
+adb shell setprop log.tag.MAABalance DEBUG
+adb shell am start -n $P.dev/$P.MainActivity
+adb shell am start -n $P.dev2/$P.SilentPlayerActivity --ef level -14   # "music"
+adb shell am start -n $P.dev3/$P.SilentPlayerActivity --ef level -22   # "video"
+adb logcat -s MultiAppAudio MAABalance
+```
+
+Things to know: every copy logs under the same tag, and a test player that was reinstalled
+starts its own (useless) helper, so read the log by pid when in doubt. `MixerActivity` isn't
+exported: open the panel with the main screen's "Open App volume". `adb shell wm density 480`
+makes the screen 360dp wide to check narrow layouts (`wm density reset` after). The emulator
+has no vibrator. `-PdevLabel="Some Name"` gives a copy another name. The images take about
+2 GB each: remove them (`sdkmanager --uninstall ...`, `avdmanager delete avd -n ...`) when the
+machine is short of disk.
+
 ## Auto-sync
 
 `tools/autosync.sh` pushes a snapshot of the working tree to the branch `autosync/<branch>`,
@@ -220,26 +261,26 @@ feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr f
 **In testing: 0.7.0** on the branch `music-balance`.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
-  percentage as filled buttons. Built without a phone; never run on one.
-* On top of it, Music balance (this branch): the engine, the meters, the service wiring, the
-  panel's balance button and slider marker, the main screen's card and permission prompt, and
-  `tools/autosync.sh`. **None of it has run on a phone.** Unit tests pass (509).
+  percentage as filled buttons. Never released on its own; it is part of 0.7.0.
+* On top of it, Music balance: the engine, the meters, the service wiring, the panel's balance
+  button and slider marker, the main screen's card and permission prompt, and
+  `tools/autosync.sh`. Unit tests pass (510).
 
-What a first session with a phone has to settle for Music balance, in this order:
+**Run on emulators (Android 16 and 17, 2026-12-10), with noise of known levels from two test
+players:** the permission flow from the panel's button and from the main screen; measuring
+another app's session, from the background too; readings exact and independent of this app's
+gain and of the media volume; the primary's reading right with and without this app's effect;
+an app's own track volume counted; a louder "song" down within about a second, a quieter one up
+over half a minute, a quiet break left alone; a quieter "video" taking the music down by 0.7 of
+the difference and a loud one lifting it by at most 6 dB; pausing, muting, the slider and
+turning it off; a helper restart keeping what was learned; the row's top line at 411dp and
+360dp with a two-line name. Also, for the first time on anything: Playing / Paused as a
+button (Android 16), and reset on closing on Android 17.
 
-1. Does `Visualizer(session)` on another app's session work at all with RECORD_AUDIO granted,
-   from the service, on Android 16 and 17? (`adb logcat -s MultiAppAudio` shows "can't measure"
-   lines if not.)
-2. Is the reading on a session with this app's effect really independent of this app's gain
-   and of the media volume? Change both and watch the debug log.
-3. Does the track table give `G db`, `L dB`, `R dB` and `VS dB` on both phones, and does
-   `reading - (G - L - VS)` on a session without this app's effect agree with the reading on
-   one with it, for the same sound?
-4. Do YouTube and YouTube Music apply their loudness normalisation as track volume?
-5. Then the behaviour itself: nothing changes on turning it on; a louder song comes down within
-   a second; a quieter one comes up slowly; a quiet break isn't turned up; a quieter video takes
-   the music down. Tune the constants in `MusicBalance`'s companion by ear.
-6. The row's top line on a narrow screen: icon, name, mute, balance, state, percentage.
+**Not run anywhere yet:** a real phone; real music and video apps (do YouTube and YouTube
+Music normalise loudness as track volume or in their own processing?); how it sounds, and so
+whether the time constants and the 0.7 in `MusicBalance` are right by ear; Bluetooth and the
+car; the tile's dialog with the new button; touch feedback on the new buttons.
 
 **Decisions made without asking, to confirm with the owner:** reset on closing is off by
 default; tapping "Paused" plays the app again and a paused app stays listed; Music balance

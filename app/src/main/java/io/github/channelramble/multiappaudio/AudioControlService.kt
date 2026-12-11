@@ -54,6 +54,7 @@ import io.github.channelramble.multiappaudio.core.VisualizerMeter
 import io.github.channelramble.multiappaudio.core.packagesForUid
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
 import kotlin.concurrent.thread
 
 /**
@@ -242,6 +243,13 @@ class AudioControlService : Service() {
      * from another volume is no good ([ROWS_STALE]: none is).
      */
     private var trackRows: Map<Int, AudioDump.Player> = emptyMap()
+
+    /** The sessions whose volume an effect holds, from the same reading as [trackRows]. */
+    private var volumeHeld: Set<Int> = emptySet()
+
+    /** The trims as last saved, and when (see [saveTrims]). */
+    private var savedTrims: Map<String, Float> = emptyMap()
+    private var trimsSavedAt = 0L
     private var rowsAt = 0L
     private var rowsVolume = ROWS_STALE
     private var rowsAsked = false
@@ -494,7 +502,7 @@ class AudioControlService : Service() {
         // onDestroy), not one Android finds "leaked" by a service that has gone.
         car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
         meters = LevelMeters(VisualizerMeter.FACTORY, log)
-        balance = Config.of(this).let { MusicBalance(it.balanceRefs, it.balancePrimaryRef) }
+        balance = Config.of(this).let { MusicBalance(it.balanceRefs, it.balancePrimaryRef, it.balanceTrims) }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         findLeftovers()
         trimOldReports()
@@ -531,8 +539,11 @@ class AudioControlService : Service() {
         dumpHandler.post {
             if (stopping) return@post
             log.guard("leftover effects") {
-                val found = LeftoverEffects.find(this)
-                if (!found.isNullOrEmpty()) handler.post { live("leftover effects") { volumes.adoptLeftovers(found) } }
+                val found = LeftoverEffects.find(this) ?: return@guard
+                if (found.gains.isNotEmpty()) handler.post { live("leftover effects") { volumes.adoptLeftovers(found.gains) } }
+                if (found.meters.isNotEmpty() && Config.canMeasure(this)) {
+                    handler.post { live("leftover meters") { meters.clearLeftovers(found.meters) } }
+                }
             }
         }
     }
@@ -1217,13 +1228,18 @@ class AudioControlService : Service() {
         }
         balancing = wanted
         volumes.balanced = wanted
+        // Where each was last held, so that the first effect put on (after a restart, too)
+        // goes on there and not at the level alone.
+        volumes.applyTrims(wanted.associateWith(balance::trim))
         if (wanted.isEmpty()) stopBalance()
     }
 
     /**
      * After a scan: which sessions Music balance measures. The background apps' own, and the
      * media anything else plays (the primary audio), for as long as a background app plays.
-     * Games aren't measured: a meter on a session can cost its next sound the low-latency path.
+     * Only media: a navigation or assistant prompt is no reason to turn the music up, and a
+     * game isn't measured because a meter on a session can cost its next sound the low-latency
+     * path.
      */
     private fun meterPlayers(dump: AudioDump) {
         if (balancing.isEmpty()) return
@@ -1237,7 +1253,7 @@ class AudioControlService : Service() {
             when {
                 pkg == packageName -> continue
                 pkg in balancing -> background = true
-                p.usage == GAME_USAGE -> continue
+                p.usage in NOT_PRIMARY_USAGES -> continue
             }
             wanted[p.sessionId] = pkg
         }
@@ -1252,7 +1268,7 @@ class AudioControlService : Service() {
             log.add("balance", "measuring ${measured.joinToString().ifEmpty { "nothing: no session takes a meter" }}")
         }
         if (dump.source == AudioDump.AUDIO_FLINGER) {
-            takeRows(dump.players, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+            takeRows(dump.players, dump.volumeHeld, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
         } else {
             rowsVolume = ROWS_STALE // a player came or went: its volume isn't known yet
         }
@@ -1272,6 +1288,7 @@ class AudioControlService : Service() {
         meters.releaseAll()
         measuredApps = emptySet()
         saveBalance()
+        saveTrims(SystemClock.elapsedRealtime(), force = true)
         if (balanceLevels.isNotEmpty()) balanceLevels = emptyMap()
     }
 
@@ -1287,6 +1304,11 @@ class AudioControlService : Service() {
      * less the app's own part), since the background app's reading doesn't have it either. A
      * primary app whose track isn't in a list from the phone's current volume isn't counted
      * until it is: its reading would be off by however far the volume moved.
+     *
+     * A background app's reading waits for its track's line too, for a moment: counted without
+     * its own volume it would read too loud, and during its first minute that would stay in
+     * its reference. The volume shaper's part is left out of its reading: that is Android
+     * ducking or fading it, which the balance must not work against.
      */
     private fun stepBalance() {
         if (!balanceStepping) return
@@ -1304,14 +1326,19 @@ class AudioControlService : Service() {
             if (pkg in balancing) {
                 // Without this app's effect on it there is nothing to hold it with.
                 if (ours == null) continue
-                background[pkg] = MusicBalance.sum(background[pkg], level?.plus(row?.trackDb ?: 0f))
+                val waiting = row == null && rowsAt < (meters.since(session) ?: 0L) + ROWS_WAIT_MS &&
+                    now < (meters.since(session) ?: 0L) + ROWS_WAIT_MS
+                background[pkg] = MusicBalance.sum(background[pkg], if (waiting) null else level?.plus(row?.trackDb ?: 0f))
             } else if (level != null) {
                 val mixer = row?.mixerDb
-                val own = row?.trackDb
+                // What the app itself and Android's fades make of it, before the phone's volume.
+                val own = row?.let { (it.trackDb ?: 0f) + (it.shaperDb ?: 0f) }
                 primary = MusicBalance.sum(
                     primary,
                     when {
                         ours != null -> level + ours + (own ?: 0f)
+                        // Another app's effect holds its volume (an equalizer's): read as made, too.
+                        row != null && session in volumeHeld -> level + (own ?: 0f)
                         rowsFresh && mixer != null && own != null -> level - (mixer - own)
                         else -> null
                     },
@@ -1323,6 +1350,7 @@ class AudioControlService : Service() {
         val percents = gains.mapValues { AppVolumes.dbToPercent(it.value) }
         if (percents != balanceLevels) balanceLevels = percents
         if (balance.changed) saveBalance()
+        saveTrims(now, force = false)
         // For a look at what it does on a phone: adb shell setprop log.tag.MAABalance DEBUG
         if (now - balanceLoggedAt >= BALANCE_LOG_MS) {
             balanceLoggedAt = now
@@ -1330,6 +1358,21 @@ class AudioControlService : Service() {
                 Log.d(BALANCE_LOG_TAG, "background=$background primary=$primary gains=$gains rows=${if (rowsFresh) trackRows.size else -1} | ${balance.summary().joinToString("; ")}")
             }
         }
+    }
+
+    /**
+     * Saves where each background app is held, for a restart to start from: when one has moved
+     * by [TRIM_SAVE_DB] since the last time, at most every [TRIM_SAVE_MS], and when the
+     * stepping stops ([force]).
+     */
+    private fun saveTrims(now: Long, force: Boolean) {
+        val trims = balance.trims()
+        if (trims == savedTrims) return
+        val moved = trims.any { (pkg, trim) -> abs(trim - (savedTrims[pkg] ?: 0f)) >= TRIM_SAVE_DB } || trims.keys != savedTrims.keys
+        if (!force && (!moved || now - trimsSavedAt < TRIM_SAVE_MS)) return
+        savedTrims = trims
+        trimsSavedAt = now
+        Config.of(this).balanceTrims = trims
     }
 
     private fun saveBalance() {
@@ -1347,24 +1390,37 @@ class AudioControlService : Service() {
         rowsAsked = true
         val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         dumpHandler.post {
-            var players: List<AudioDump.Player>? = null
+            var dump: AudioDump? = null
             if (!stopping) {
                 log.guard("track volumes") {
-                    players = AudioDump.raw(this, AudioDump.AUDIO_FLINGER)
-                        ?.let { AudioDump.parse(it, AudioDump.AUDIO_FLINGER) }?.takeIf { it.unparsed == null }?.players
+                    dump = AudioDump.raw(this, AudioDump.AUDIO_FLINGER)
+                        ?.let { AudioDump.parse(it, AudioDump.AUDIO_FLINGER) }?.takeIf { it.unparsed == null }
                 }
             }
             handler.post {
                 rowsAsked = false
-                live("track volumes") { takeRows(players.orEmpty(), volume) }
+                live("track volumes") {
+                    val read = dump
+                    if (read != null) {
+                        takeRows(read.players, read.volumeHeld, volume)
+                    } else {
+                        // Couldn't be read: what was known stays (an app's own volume doesn't
+                        // change with the phone's), and it's asked again after a while.
+                        rowsAt = SystemClock.elapsedRealtime() - ROWS_REFRESH_MS + ROWS_RETRY_MS
+                    }
+                }
             }
         }
     }
 
-    /** [players] as AudioFlinger printed them while the phone's media volume was [volume]. */
-    private fun takeRows(players: List<AudioDump.Player>, volume: Int) {
+    /**
+     * [players] as AudioFlinger printed them while the phone's media volume was [volume], and
+     * the sessions whose volume an effect holds ([held]).
+     */
+    private fun takeRows(players: List<AudioDump.Player>, held: Set<Int>, volume: Int) {
         rowsAt = SystemClock.elapsedRealtime()
         rowsVolume = volume
+        volumeHeld = held
         trackRows = players.filter { it.sessionId > 0 && it.mixerDb != null }.groupBy { it.sessionId }
             .mapValues { (_, tracks) -> tracks.firstOrNull { it.state == "started" } ?: tracks.first() }
     }
@@ -1800,7 +1856,17 @@ class AudioControlService : Service() {
 
         /** No media volume: the track list on hand is from another volume, or there is none. */
         private const val ROWS_STALE = -1
-        private const val GAME_USAGE = "USAGE_GAME"
+
+        /** How long a background app's reading waits for its track's line, and a failed reading of the list for the next. */
+        private const val ROWS_WAIT_MS = 3_000L
+        private const val ROWS_RETRY_MS = 3_000L
+
+        /** How far a trim has to move, and how long apart, to be saved again. */
+        private const val TRIM_SAVE_DB = 1f
+        private const val TRIM_SAVE_MS = 5_000L
+
+        /** App audio that isn't primary audio: prompts over what plays, and games (see meterPlayers). */
+        private val NOT_PRIMARY_USAGES = setOf("USAGE_GAME", "USAGE_ASSISTANCE_NAVIGATION_GUIDANCE", "USAGE_ASSISTANT")
         private const val BALANCE_LOG_TAG = "MAABalance"
         private const val BALANCE_LOG_MS = 1_000L
 

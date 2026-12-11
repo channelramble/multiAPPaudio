@@ -269,8 +269,7 @@ class MainActivity : Activity() {
 
     /** The panel's balance button sent the user here (Config.balanceRequest): it can't ask for the permission itself. */
     private fun balanceAsked() {
-        val pkg = config.balanceRequest ?: return
-        config.balanceRequest = null
+        val pkg = config.takeBalanceRequest(System.currentTimeMillis()) ?: return
         if (Config.canMeasure(this)) {
             config.setBalanced(pkg, true)
             AudioControlService.volumesChanged(this)

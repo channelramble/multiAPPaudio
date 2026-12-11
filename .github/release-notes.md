@@ -5,7 +5,9 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-Music balance is new and was built without a phone at hand: nothing below has been heard yet.
+Music balance is new. It has run on Android 16 and Android 17 emulators with test signals, where
+it measured and corrected as it should; it has not run on a phone, with a real music or video
+app, or been heard by anyone. How it sounds is yours to judge.
 
 - **Turn it on:** tap the balance button (a beam with two weights, beside an app's speaker in
   the App volume panel) on your music app while a video plays in another app, or use **Music

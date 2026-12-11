@@ -548,7 +548,7 @@ the app keeps playing silently.
     running ones. A playing app that was killed went back within 3 s. Paused, and with its
     player released but its process alive, it kept its level. Left out in Choose apps, it
     kept its level when killed, and went back 2 s after it was ticked again.
-  * **[source, not yet run on a phone]** Music balance (`core/MusicBalance`, `core/LevelMeter`)
+  * **[source + observed on emulators]** Music balance (`core/MusicBalance`, `core/LevelMeter`)
     measures how loud apps play with the `Visualizer` effect in `MEASUREMENT_MODE_PEAK_RMS`: the
     RMS over its last 25 buffers, in millibels below full scale, -9600 for silence or for
     nothing in two seconds (`EffectVisualizer.cpp`, android16-release). What it measures
@@ -578,9 +578,22 @@ the app keeps playing silently.
       new track on a session with one loses the fast path ("Do not accept FAST flag if the
       session has software effects"), so games (USAGE_GAME) aren't measured at all. Direct
       output threads refuse every effect.
-    * Not known yet: whether an app's own loudness normalisation shows in the reading. YouTube
-      and YouTube Music may apply theirs as the track's volume, which the reading on a session
-      with this app's effect doesn't include; that is why `L dB` and `VS dB` are added to it.
+    * **[observed: Android 16 (API 36) and Android 17 (API 37) emulator images, AOSP, arm64,
+      2026-12-10]** with a debug build as the helper and two more copies of it playing white
+      noise of a known RMS level (`SilentPlayerActivity`): a visualizer on another app's
+      session is created with RECORD_AUDIO granted "while using the app", also while the helper
+      has no screen in front. Noise made at -14 dB reads -14.0 dB on the session with this
+      app's effect, whatever this app's gain (-10.5 dB, -60 dB) and whatever the media volume
+      (track `G` at -33 dB). Noise made at -22 dB on a session without reads -21.5 dB once the
+      phone's part of the track's volume is taken off, at any media volume; with this app's
+      effect on that session too and a level of -6.3 dB it comes to -27.8 dB. A track whose app
+      set its own volume to half (`AudioTrack.setVolume(0.5)`) prints `L dB` and `R dB` as -6
+      and counts as 6 dB quieter. AudioFlinger lists the visualizer before DynamicsProcessing
+      on the shared session. The helper's steps cost under 1% of one core.
+    * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation
+      as the track's volume (then it is counted, see above) or inside their own audio
+      processing (then it is in the reading anyway); and how any of this sounds, since the
+      emulator ran without sound. No phone, and no real music or video app, has run it.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest

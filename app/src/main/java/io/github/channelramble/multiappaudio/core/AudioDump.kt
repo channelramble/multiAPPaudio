@@ -34,9 +34,10 @@ class AudioDump private constructor(private val raw: String, val source: String)
      * should count it in and fail open.
      *
      * AudioFlinger also prints each track's volume, which Music balance goes by. [mixerDb] is all
-     * of it (the "G db" column: the app's own volume, the volume shaper and the phone's volume
-     * for that sound, as one gain); [trackDb] is the app's own part of it (the track's left and
-     * right volume and its volume shaper). Both are null where the dump doesn't print them.
+     * of it (the "G db" column: the app's own volume, the volume shaper's and the phone's volume
+     * for that sound, as one gain). [trackDb] is the app's own part (the track's left and right
+     * volume, as AudioTrack.setVolume sets it) and [shaperDb] the volume shaper's, which is how
+     * Android itself ducks and fades a player. All are null where the dump doesn't print them.
      */
     data class Player(
         val piid: Int,
@@ -48,6 +49,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
         val muted: String,
         val mixerDb: Float? = null,
         val trackDb: Float? = null,
+        val shaperDb: Float? = null,
     )
 
     /**
@@ -127,6 +129,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
      */
     val clients: Clients? = if (source == AUDIO_FLINGER) clientsOf(raw) else null
 
+    /**
+     * The sessions whose volume an effect holds, when this is AudioFlinger's dump (see
+     * [volumeHeldOf]); empty for AudioService's.
+     */
+    val volumeHeld: Set<Int> = if (source == AUDIO_FLINGER) volumeHeldOf(raw) else emptySet()
+
     val clientPids: Set<Int>? get() = clients?.pids
 
     /** Apps holding focus side by side in multi-audio-focus mode. */
@@ -186,6 +194,47 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         /** [Player.usage] when the dump's usage field couldn't be read. */
         const val UNREADABLE_USAGE = "USAGE_-1"
+
+        // EffectChain::dump and EffectBase::dump.
+        private val EFFECT_CHAIN = Regex("""^\s*\d+ effects for session (-?\d+)\s*$""")
+        private val EFFECT_STATE = Regex("""^\s*\d+\s+\d+\s+[yn]\s+[yn]\s+([yn])\s+[yn]\s*$""")
+        private val EFFECT_FLAGS = Regex("""^\s*- flags: (\p{XDigit}+)""")
+
+        /** EFFECT_FLAG_VOLUME_MASK and EFFECT_FLAG_VOLUME_CTRL (audio_effect.h). */
+        private const val VOLUME_MASK = 0x1C0
+        private const val VOLUME_CTRL = 0x40
+
+        /**
+         * The sessions that have an enabled effect which controls volume, in an AudioFlinger
+         * dump: DynamicsProcessing does, this app's or an equalizer app's. The mixer then
+         * passes the session's sound to its effects at full level and leaves the volume to
+         * that effect (EffectChain::setVolume_l), which decides what a meter on the session
+         * reads (see LevelMeter). Each effect is printed with its state ("Session State
+         * Registered Internal Enabled Suspended" and a line of values) and its flags in hex.
+         */
+        fun volumeHeldOf(audioFlingerDump: String): Set<Int> {
+            val held = HashSet<Int>()
+            var session = 0
+            var enabled = false
+            for (line in audioFlingerDump.lineSequence()) {
+                val chain = EFFECT_CHAIN.find(line)
+                if (chain != null) {
+                    session = chain.groupValues[1].toIntOrNull() ?: 0
+                    enabled = false
+                    continue
+                }
+                if (session <= 0) continue
+                val state = EFFECT_STATE.find(line)
+                if (state != null) {
+                    enabled = state.groupValues[1] == "y"
+                    continue
+                }
+                val flags = EFFECT_FLAGS.find(line)?.groupValues?.get(1)?.toIntOrNull(16) ?: continue
+                if (enabled && flags and VOLUME_MASK == VOLUME_CTRL) held += session
+                enabled = false
+            }
+            return held
+        }
 
         private const val CLIENTS = "Notification Clients:"
 
@@ -608,6 +657,7 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     muted = "",
                     mixerDb = volumes?.mixerDb(cells),
                     trackDb = volumes?.trackDb(cells),
+                    shaperDb = volumes?.shaperDb(cells),
                 )
             }
             return tracks
@@ -626,10 +676,11 @@ class AudioDump private constructor(private val raw: String, val source: String)
             fun trackDb(cells: List<String>): Float? {
                 val left = db(cells.getOrNull(l)) ?: return null
                 val right = db(cells.getOrNull(r)) ?: return null
-                val shaper = db(cells.getOrNull(vs)) ?: return null
                 // The louder side: a track panned to one side still plays at that side's volume.
-                return maxOf(left, right) + shaper
+                return maxOf(left, right)
             }
+
+            fun shaperDb(cells: List<String>): Float? = db(cells.getOrNull(vs))
 
             companion object {
                 /** [fromRate]: the header's words from "SRate" on. Null when a column is missing. */

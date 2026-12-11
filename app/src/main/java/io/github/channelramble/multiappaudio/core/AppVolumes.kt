@@ -123,7 +123,7 @@ class AppVolumes(
     private val leftovers = HashMap<Int, Leftover>()
 
     /** A level put on a session ahead of its first sound (see [expect]). */
-    private class Expected(val pkg: String, val effect: GainEffect, val gainDb: Float, var until: Long)
+    private class Expected(val pkg: String, val effect: GainEffect, var gainDb: Float, var until: Long)
 
     /** session id -> the level waiting there for an app's first sound. */
     private val expected = HashMap<Int, Expected>()
@@ -169,17 +169,26 @@ class AppVolumes(
     fun applyTrims(newTrims: Map<String, Float>): Map<String, Float> {
         for ((pkg, trim) in newTrims) if (pkg in balanced) trims[pkg] = trim
         val inEffect = HashMap<String, Float>()
-        for ((session, a) in attached) {
+        for ((_, a) in attached) {
             if (a.pkg !in balanced) continue
             val gain = gainFor(a.pkg)
             inEffect[a.pkg] = gain
             if (abs(gain - a.gainDb) < TRIM_STEP_DB || a.controlLost) continue
-            try {
+            // A dead effect throws; the next sync or check says so and puts a new one on.
+            runCatching {
                 a.effect.nudge(gain)
                 a.gainDb = gain
-            } catch (t: Throwable) {
-                // Dead, most likely: the next sync or check finds out and puts a new one on.
-                log.add("volume", "${a.pkg}: couldn't move session $session to ${"%+.1f".format(gain)} dB (${t.javaClass.simpleName})")
+            }
+        }
+        // A level waiting on a session for the app's next sound moves along, or that sound
+        // would start at whatever the trim was when the level was put there.
+        for (e in expected.values) {
+            if (e.pkg !in balanced) continue
+            val gain = gainFor(e.pkg)
+            if (abs(gain - e.gainDb) < TRIM_STEP_DB) continue
+            runCatching {
+                e.effect.nudge(gain)
+                e.gainDb = gain
             }
         }
         return inEffect
