@@ -451,6 +451,17 @@ class MainStatusTest {
     }
 
     @Test
+    fun saysWhatMusicBalanceIsDoing() {
+        fun status(on: Boolean = true, canMeasure: Boolean = true, apps: List<String> = listOf("YouTube Music"), trouble: String? = null) =
+            MainStatus.balance(on, canMeasure, apps, trouble)
+        assertEquals(MainStatus.Status(MainStatus.Level.OFF, "Off"), status(on = false))
+        assertEquals(MainStatus.Status(MainStatus.Level.WARN, "Needs the permission to measure sound"), status(canMeasure = false))
+        assertEquals(MainStatus.Status(MainStatus.Level.WARN, "No background app chosen yet"), status(apps = emptyList()))
+        assertEquals(MainStatus.Status(MainStatus.Level.WARN, "Can't measure it."), status(trouble = "Can't measure it."))
+        assertEquals(MainStatus.Status(MainStatus.Level.OK, "On for Spotify and YouTube Music"), status(apps = listOf("Spotify", "YouTube Music")))
+    }
+
+    @Test
     fun saysWhichAppsGoBackTo100WhenTheyClose() {
         assertEquals("On for every app.", MainStatus.resetOnClose(emptyList()))
         assertEquals("On for every app except Spotify and YouTube.", MainStatus.resetOnClose(listOf("Spotify", "YouTube")))

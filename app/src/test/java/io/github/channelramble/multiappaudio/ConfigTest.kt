@@ -144,6 +144,77 @@ class ConfigTest {
     }
 
     @Test
+    fun musicBalanceHoldsTheChosenAppsWhileItIsOn() {
+        assertFalse("off until turned on", config.musicBalance)
+        assertEquals(emptySet<String>(), config.balancing)
+        // The panel's button on an app turns the whole on with it.
+        config.setBalanced("music", true)
+        assertTrue(reopened().musicBalance)
+        assertEquals(setOf("music"), reopened().balancing)
+        assertTrue("work for the helper, also at 100%", config.hasLevels)
+        config.musicBalance = false
+        assertEquals(emptySet<String>(), config.balancing)
+        assertEquals("the choice is kept for when it's back on", setOf("music"), reopened().balancedPackages)
+        // Its level stays where the balance had put it; back at 100% there is nothing left to hold.
+        assertTrue(config.hasLevels)
+        config.setLevel("music", 100)
+        assertFalse(config.hasLevels)
+        config.musicBalance = true
+        config.setBalanced("music", false)
+        assertEquals(emptySet<String>(), reopened().balancing)
+    }
+
+    @Test
+    fun anAppAtFullLevelIsTakenIntoTheBackgroundAsItBecomesABackgroundApp() {
+        config.setBalanced("music", true)
+        assertEquals(Config.BACKGROUND_PERCENT, reopened().level("music"))
+        // The user's own level is kept, in either direction.
+        config.setLevel("radio", 55)
+        config.setBalanced("radio", true)
+        assertEquals(55, config.level("radio"))
+        config.setLevel("music", 20)
+        config.setBalanced("music", false)
+        assertEquals("never raised by turning it off", 20, config.level("music"))
+        // Asked for again while it is one already: nothing moves.
+        config.setLevel("radio", 100)
+        config.setBalanced("radio", true)
+        assertEquals(100, config.level("radio"))
+    }
+
+    @Test
+    fun whatMusicBalanceLearnedIsKeptUntilItStartsAfresh() {
+        config.setBalanced("music", true)
+        config.setBalanced("radio", true)
+        config.balanceRefs = mapOf("music" to -14.5f, "radio" to -20f)
+        config.balancePrimaryRef = -22.25f
+        assertEquals(mapOf("music" to -14.5f, "radio" to -20f), reopened().balanceRefs)
+        assertEquals(-22.25f, reopened().balancePrimaryRef!!, 0f)
+        // One app turned off and on again: only that one starts afresh.
+        config.setBalanced("music", false)
+        config.setBalanced("music", true)
+        assertEquals(mapOf("radio" to -20f), reopened().balanceRefs)
+        assertEquals(-22.25f, reopened().balancePrimaryRef!!, 0f)
+        // The whole turned off and on again: all of it does.
+        config.musicBalance = false
+        assertEquals("off alone forgets nothing", mapOf("radio" to -20f), reopened().balanceRefs)
+        config.musicBalance = true
+        assertEquals(emptyMap<String, Float>(), reopened().balanceRefs)
+        assertEquals(null, reopened().balancePrimaryRef)
+    }
+
+    @Test
+    fun aBackgroundAppsLevelIsNotResetWhenItCloses() {
+        config.setLevel("music", 30)
+        config.setLevel("video", 80)
+        config.resetOnClose = true
+        assertEquals(setOf("music", "video"), config.resettable)
+        config.setBalanced("music", true)
+        assertEquals(setOf("video"), config.resettable)
+        config.musicBalance = false
+        assertEquals(setOf("music", "video"), config.resettable)
+    }
+
+    @Test
     fun levelsStayWithTheirAppsUnlessTheUserHasThemReset() {
         config.setLevel("a", 24)
         config.setLevel("b", 50)

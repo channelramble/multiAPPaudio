@@ -147,12 +147,18 @@ class Config(private val prefs: SharedPreferences) {
 
     /**
      * Makes [pkg] a background app, or an ordinary one again. Making it one turns Music balance
-     * on if it was off, and starts the app's balance afresh either way.
+     * on if it was off, and starts the app's balance afresh either way. An app that was at 100%
+     * (or boosted) is taken down to [BACKGROUND_PERCENT] as it becomes one: at full level
+     * nothing would be in the background, and the button would seem to do nothing. One the user
+     * had turned down already keeps its level, and so does one that stops being a background
+     * app: its level is never raised here.
      */
     fun setBalanced(pkg: String, on: Boolean) {
         if (on && !musicBalance) musicBalance = true
+        val joins = on && pkg !in balancedPackages
         balancedPackages = if (on) balancedPackages + pkg else balancedPackages - pkg
         balanceRefs = balanceRefs - pkg
+        if (joins && level(pkg) >= 100) setLevel(pkg, BACKGROUND_PERCENT)
     }
 
     /** Whether any app has a level of its own or is held by Music balance: work for the helper. */
@@ -175,9 +181,12 @@ class Config(private val prefs: SharedPreferences) {
             edit.apply()
         }
 
-    /** The apps with a level now that go back to 100% when they close. */
+    /**
+     * The apps with a level now that go back to 100% when they close. Not the background apps:
+     * the level of one is where Music balance holds it, set once and meant to stay.
+     */
     val resettable: Set<String>
-        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose
+        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose - balancing
 
     /** Apps set to "never take audio focus" (the ADB AppOps command); also protected by the guard. */
     var passThroughPackages: Set<String>
@@ -299,6 +308,9 @@ class Config(private val prefs: SharedPreferences) {
          * panel changes them on the main thread, the helper (an app that closed) on its own.
          */
         private val LEVELS = Any()
+
+        /** The level an app at 100% is given as it becomes a background app: where music usually sits under speech. */
+        const val BACKGROUND_PERCENT = 30
 
         private const val KEY_VOLUMES = "volumes"
         private const val KEY_LEVELS_BEFORE_MUTE = "levels_before_mute"

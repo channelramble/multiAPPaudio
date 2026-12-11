@@ -548,6 +548,39 @@ the app keeps playing silently.
     running ones. A playing app that was killed went back within 3 s. Paused, and with its
     player released but its process alive, it kept its level. Left out in Choose apps, it
     kept its level when killed, and went back 2 s after it was ticked again.
+  * **[source, not yet run on a phone]** Music balance (`core/MusicBalance`, `core/LevelMeter`)
+    measures how loud apps play with the `Visualizer` effect in `MEASUREMENT_MODE_PEAK_RMS`: the
+    RMS over its last 25 buffers, in millibels below full scale, -9600 for silence or for
+    nothing in two seconds (`EffectVisualizer.cpp`, android16-release). What it measures
+    depends on the session:
+    * Effects run in the order of their insert preference, whatever order they were created
+      in (`EffectChain::getInsertIndex_l`): the visualizer is `INSERT_FIRST`, DynamicsProcessing
+      `INSERT_LAST`. So on a session with this app's effect the visualizer reads the sound
+      before this app's gain.
+    * DynamicsProcessing is `EFFECT_FLAG_VOLUME_CTRL` and answers `EFFECT_CMD_SET_VOLUME` with
+      unity ("apply no volume before effect"), taking the volume as its output gain. The mixer
+      hands all of a track's volume (the app's own, the volume shaper's, the phone's) to the
+      chain's volume controller (`MixerThread::prepareTracks_l`, `EffectChain::setVolume_l`).
+      So with this app's effect on a session, the visualizer there reads the app's sound as
+      the app made it, the same at any media volume; without, it reads the sound after all
+      volume.
+    * To compare the two, AudioFlinger's track table has each track's volumes: `G db` is all of
+      it (set before the volume is handed to an effect, so it reads the same either way),
+      `L dB` / `R dB` the app's own, `VS dB` the volume shaper's, each printed `%5.2g`. A
+      reading from a session without this app's effect has `G - (L + VS)` taken off again: the
+      phone's part. The table is read again whenever the media volume has changed.
+    * Creating a visualizer needs RECORD_AUDIO on any session
+      (`AudioFlinger::createEffect`), by a check that passes for any app holding the
+      permission, in front or not (`recordingAllowed`: only a hard denial fails it), and that
+      starts no recording op, so no microphone indicator shows. Nothing checks whose session
+      it is (there is a TODO about that in `createEffect`).
+    * A software effect is refused on a session that has a low-latency (fast) track, and a
+      new track on a session with one loses the fast path ("Do not accept FAST flag if the
+      session has software effects"), so games (USAGE_GAME) aren't measured at all. Direct
+      output threads refuse every effect.
+    * Not known yet: whether an app's own loudness normalisation shows in the reading. YouTube
+      and YouTube Music may apply theirs as the track's volume, which the reading on a session
+      with this app's effect doesn't include; that is why `L dB` and `VS dB` are added to it.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest

@@ -17,18 +17,27 @@ object MixerStatus {
      * the helper runs, or while it can't read the players ([unreadable]: why), only that.
      * Otherwise where media plays ([output]) and whether the phone's media volume is 0 there
      * ([silentOutput]), then why apps can't be adjusted ([blocked]) or heard ([muted]), and
-     * whether the notification's own controls are hidden ([notifications]). With no warning, how
-     * the panel works.
+     * whether Music balance is stuck ([balanceTrouble]) or the notification's own controls are
+     * hidden ([notifications]). With no warning, what Music balance holds ([balance]) or, without
+     * it, how the panel works.
      */
     fun text(
         grantDump: String?, running: Boolean, unreadable: String?, output: String?, silentOutput: Boolean,
         blocked: String?, muted: String?, notifications: String?,
+        balance: String? = null, balanceTrouble: String? = null,
     ): String {
         if (grantDump != null) return "Grant DUMP once over ADB so playing apps show up here:\n$grantDump"
         if (!running) return "Starting…"
         if (unreadable != null) return "Can't see which apps are playing, so changes won't apply yet ($unreadable)."
-        val warnings = listOfNotNull(MixerNotification.SILENT_OUTPUT.takeIf { silentOutput }, blocked, muted, notifications)
-        return (listOfNotNull(output) + warnings.ifEmpty { listOf(HOW) }).joinToString("\n")
+        val warnings = listOfNotNull(MixerNotification.SILENT_OUTPUT.takeIf { silentOutput }, blocked, muted, balanceTrouble, notifications)
+        return (listOfNotNull(output) + warnings.ifEmpty { listOf(balance ?: HOW) }).joinToString("\n")
+    }
+
+    /** What Music balance holds ([names]: the background apps that are listed), or null for none. */
+    fun balance(names: List<String>): String? = when {
+        names.isEmpty() -> null
+        names.size == 1 -> "Music balance holds ${names[0]} under the rest. The dot on its slider shows where."
+        else -> "Music balance holds ${MainStatus.join(names)} under the rest. The dots on their sliders show where."
     }
 
     /**

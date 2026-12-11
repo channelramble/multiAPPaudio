@@ -16,6 +16,14 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Normal permission: attach volume effects to other apps' audio sessions. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Music balance measures how loud apps play, with Android's visualizer effect. Android asks
+         for this permission to create one, on any audio session. Nothing is recorded and the
+         microphone isn't used (see core/LevelMeter.kt). Asked for when Music balance is turned on. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- That permission would otherwise make a microphone a requirement of the app. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />

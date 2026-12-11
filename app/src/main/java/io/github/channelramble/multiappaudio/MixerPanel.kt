@@ -82,6 +82,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val percent: TextView,
         val mute: ImageButton,
         val muteBackground: GradientDrawable,
+        val balance: ImageButton,
+        val balanceBackground: GradientDrawable,
         val down: ImageButton,
         val up: ImageButton,
     ) {
@@ -90,6 +92,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
 
         /** Whether the level controls take input; not while Android mutes the app. */
         var enabled = true
+
+        /** Whether the balance button shows the app as a background app (null before the first look). */
+        var balanced: Boolean? = null
 
         /** What the state button shows now: its text and whether it is a button, to redo it only on a change. */
         var shownState: String? = null
@@ -352,7 +357,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         // Mute and the level look like what they are, buttons: filled like - and +.
         val muteBackground = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
         val mute = ImageButton(context).apply {
-            background = touchArea(Expressive.ripple(muteBackground, Palette.alpha(palette.onSecondaryContainer, 0.12f)))
+            background = roundButtonArea(Expressive.ripple(muteBackground, Palette.alpha(palette.onSecondaryContainer, 0.12f)))
             morphOnPress(this, muteBackground)
             scaleType = ImageView.ScaleType.CENTER
             setOnClickListener {
@@ -361,8 +366,19 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                 levelChanged(pkg)
             }
         }
-        // Mute, the state, the level: the state between the two things that change it.
-        top.addView(mute, LinearLayout.LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP)))
+        // Music balance for this app: on, it is a background app, held under whatever else plays.
+        val balanceBackground = Expressive.shape(palette.secondaryContainer, dp(20).toFloat())
+        val balance = ImageButton(context).apply {
+            setImageResource(R.drawable.ic_balance)
+            background = roundButtonArea(Expressive.ripple(balanceBackground, Palette.alpha(palette.onSecondaryContainer, 0.12f)))
+            morphOnPress(this, balanceBackground)
+            scaleType = ImageView.ScaleType.CENTER
+            setOnClickListener { toggleBalance(pkg, it) }
+        }
+        // Mute, balance, the state, the level: what changes how the app is heard, side by side.
+        // The two round ones a little closer than a full touch width: the line is a full one.
+        top.addView(mute, LinearLayout.LayoutParams(dp(ROUND_CELL_DP), dp(TOUCH_DP)))
+        top.addView(balance, LinearLayout.LayoutParams(dp(ROUND_CELL_DP), dp(TOUCH_DP)))
         top.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { marginStart = dp(4) })
         val down = stepButton(R.drawable.ic_remove, "$name quieter", pkg, up = false)
@@ -405,11 +421,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             }
         }
         // A fixed width, so the state and mute beside it stay put as the digits change.
-        top.addView(percent, LinearLayout.LayoutParams(dp(60), dp(TOUCH_DP)).apply { marginStart = dp(8) })
+        top.addView(percent, LinearLayout.LayoutParams(dp(if (roomy) 60 else 54), dp(TOUCH_DP)).apply { marginStart = dp(if (roomy) 8 else 6) })
         item.addView(top)
         item.addView(bottom)
 
-        val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, down, up)
+        val row = Row(name, item, itemBackground, state, bottom, slider, percent, mute, muteBackground, balance, balanceBackground, down, up)
+        showBalance(row, pkg)
         // Playing: pauses the app. Paused or stopped: has it play. Only a button while the app
         // has a media session to do that through (see showState).
         state.setOnClickListener {
@@ -484,6 +501,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             blocked = Blocked.advice(listed.filter { it.blocked }.map { labels.label(it.pkg) to it.blockReason }),
             muted = MixerStatus.muted(muted.map { labels.label(it.pkg) }, chosen = muted.all { it.pkg in known }),
             notifications = notificationsHint,
+            balance = MixerStatus.balance(
+                listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.map { labels.label(it.pkg) }.sorted()
+            ),
+            balanceTrouble = service?.balanceTrouble,
         )
         if (statusText.text.toString() != status) statusText.text = status
         if (apps == null) return
@@ -499,6 +520,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             for (app in apps) {
                 val row = rows[app.pkg] ?: continue
                 showState(row, app)
+                showBalance(row, app.pkg)
                 if (dragging == 0) {
                     // Levels can change outside the panel too (the notification's - / +).
                     showLevel(row, config.level(app.pkg))
@@ -557,12 +579,56 @@ class MixerPanel(private val context: Context, private val window: Window, priva
     private fun showEnabled(row: Row, enabled: Boolean) {
         if (row.enabled == enabled) return
         row.enabled = enabled
-        for (control in listOf(row.mute, row.down, row.slider, row.up, row.percent)) control.isEnabled = enabled
+        for (control in listOf(row.mute, row.balance, row.down, row.slider, row.up, row.percent)) control.isEnabled = enabled
         val alpha = if (enabled) 1f else DISABLED_ALPHA
         row.controls.alpha = alpha
         row.percent.alpha = alpha
-        // Muted by Android: this app's own mute has nothing to say, and the name needs the room.
+        // Muted by Android: this app's own mute and balance have nothing to say, and the name needs the room.
         row.mute.visibility = if (enabled) View.VISIBLE else View.GONE
+        row.balance.visibility = if (enabled) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * The balance button and the slider's marker. Lit, the app is a background app: Music
+     * balance holds it around the level the slider sets, and the dot on the slider is where it
+     * holds it right now.
+     */
+    private fun showBalance(row: Row, pkg: String) {
+        val on = pkg in config.balancing && Config.canMeasure(context)
+        val held = if (on) AudioControlService.instance?.balanceLevels?.get(pkg) else null
+        row.slider.marker = held
+        if (on == row.balanced && held == null) return
+        row.balance.contentDescription = when {
+            !on -> "Music balance for ${row.name}, off"
+            held == null -> "Music balance for ${row.name}, on"
+            else -> "Music balance for ${row.name}, on, holding it at ${MixerNotification.percentText(held)}"
+        }
+        if (on == row.balanced) return
+        row.balanced = on
+        row.balance.imageTintList = ColorStateList.valueOf(if (on) palette.onPrimaryContainer else palette.onSecondaryContainer)
+        row.balanceBackground.setColor(if (on) palette.primaryContainer else palette.secondaryContainer)
+    }
+
+    /**
+     * The balance button: makes [pkg] a background app, or an ordinary one again. The first time
+     * Android has to be asked for the permission to measure sound, which only the app's own
+     * screen can do: it opens for that, with this app in mind.
+     */
+    private fun toggleBalance(pkg: String, button: View) {
+        val on = !(pkg in config.balancing && Config.canMeasure(context))
+        if (on && !Config.canMeasure(context)) {
+            Haptics.play(button, Haptics.Feel.TAP)
+            host.startActivity(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(MainActivity.EXTRA_BALANCE, pkg)
+            )
+            close()
+            return
+        }
+        config.setBalanced(pkg, on)
+        Haptics.play(button, if (on) Haptics.Feel.ON else Haptics.Feel.OFF)
+        AudioControlService.volumesChanged(context)
+        rows[pkg]?.let { showBalance(it, pkg) }
+        render()
     }
 
     /**
@@ -597,9 +663,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             val shape = Expressive.shape(bg, dp(16).toFloat())
             val inset = dp((TOUCH_DP - STATE_BUTTON_DP) / 2)
             row.state.background = InsetDrawable(Expressive.ripple(shape, Palette.alpha(fg, 0.12f)), 0, inset, 0, inset)
-            row.state.style(Expressive.Type.LABEL, fg)
+            row.state.style(if (roomy) Expressive.Type.LABEL else Expressive.Type.LABEL_SMALL, fg)
             row.state.minHeight = dp(TOUCH_DP)
-            row.state.setPadding(dp(14), 0, dp(14), 0) // after the background, which brings padding of its own
+            val side = dp(if (roomy) 13 else 10)
+            row.state.setPadding(side, 0, side, 0) // after the background, which brings padding of its own
             row.state.contentDescription = if (row.playing) "Playing. Pause ${row.name}" else "$label. Play ${row.name}"
         } else {
             row.state.background = Expressive.shape(bg, dp(12).toFloat())
@@ -818,6 +885,20 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         return InsetDrawable(drawable, if (horizontal) inset else 0, inset, if (horizontal) inset else 0, inset)
     }
 
+    /** The same for the round buttons of a row's top line, which stand [ROUND_CELL_DP] apart. */
+    private fun roundButtonArea(drawable: Drawable): Drawable {
+        val side = dp((ROUND_CELL_DP - VISUAL_DP) / 2)
+        val inset = dp((TOUCH_DP - VISUAL_DP) / 2)
+        return InsetDrawable(drawable, side, inset, side, inset)
+    }
+
+    /**
+     * Whether the screen is wide enough for the row's top line at full size (most phones held
+     * upright are). On a narrower one the state and the level are set a little smaller, so that
+     * the app's name keeps some room.
+     */
+    private val roomy by lazy { context.resources.configuration.screenWidthDp >= ROOMY_SCREEN_DP }
+
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), context.resources.displayMetrics).toInt()
 
     /** Wraps its content up to [maxHeight], then scrolls. */
@@ -853,6 +934,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         private const val DISMISS_FRACTION = 0.25f
 
         /** How tall the state is drawn while it's a button (in the usual touch height), and how long a tap's wish stands. */
+        /** How wide the round buttons on a row's top line stand: their 40dp and a little air. */
+        private const val ROUND_CELL_DP = 44
+        private const val ROOMY_SCREEN_DP = 400
         private const val STATE_BUTTON_DP = 32
         private const val EXPECTED_STATE_MS = 2_500L
 

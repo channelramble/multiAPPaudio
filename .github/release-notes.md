@@ -5,14 +5,36 @@ other phones running stock Android 12 or newer. No root: a one-time setup over A
 <!-- Test builds only: release-notes.sh leaves this part out of a full release, down to its end mark. -->
 ### What to try in this test build
 
-- **Playing / Paused** on an app's row is now a button (with media control granted): tap
-  **Playing** and the app should pause and the button read **Paused**; tap it again and it
-  should play. A paused app should stay in the list until you play it again or close it.
-- **Mute and the percentage** now look like buttons, filled like - and +. They do what they did.
+Music balance is new and was built without a phone at hand: nothing below has been heard yet.
+
+- **Turn it on:** tap the balance button (a beam with two weights, beside an app's speaker in
+  the App volume panel) on your music app while a video plays in another app, or use **Music
+  balance** on the app's main screen. The first time, the app opens to ask for a permission
+  (see below for why). A music app at 100% should drop to 30% at that moment (one you had
+  turned down already should stay where it was), and nothing else should change.
+- **Songs:** over the next songs, a louder one should come down within a second or so and a
+  quieter one come up over half a minute, so the music stays where you set it. The dot on the
+  app's slider shows where it is held; the slider itself still sets how loud you want it.
+- **The video:** a clearly quieter video should take the music down with it after some seconds,
+  and a louder one let it come up a little.
+- **Off:** tap the button again; the app should be back at the level its slider shows.
+- If it does nothing, or does the wrong thing, **Copy report** on the main screen has what it
+  measured; `adb shell setprop log.tag.MAABalance DEBUG` makes it log each second.
+- From the last test build, still to try: **Playing / Paused** as a button, and mute and the
+  percentage looking like buttons.
 <!-- End of the test-build part. -->
 
-### New in 0.6.3
+### New in 0.7.0
 
+- **Music balance.** Keeps music in the background. An app you choose (the balance button beside
+  its speaker in the panel, or **Music balance** on the main screen) is held at a steady level
+  under whatever else plays: a quieter song comes up, a louder one comes down, and when the
+  main audio gets quieter or louder the music follows it part of the way. An app at full level
+  is first taken down to 30%; from there you set the level once, and the dot on the slider
+  shows where the app is held right now. Every other app is left alone. It can't know a song before it plays, so the first second of a much louder song is
+  still loud. To measure how loud apps play, Android requires the Record audio permission,
+  which the app asks for when you turn this on; it doesn't use the microphone and keeps no
+  sound. Games and apps with low-latency or direct audio can't be measured.
 - **Pause and play from the panel.** An app's **Playing** label is now a button: tap it to pause
   the app, tap **Paused** to play it again. An app you paused there stays in the list until it
   plays again or closes, so it can be picked up where it was left. Needs media control
