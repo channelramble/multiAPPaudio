@@ -6,146 +6,268 @@ import kotlin.math.log10
 import kotlin.math.pow
 
 /**
- * Music balance: holds an app that plays in the background (music, usually) at a steady loudness
- * under whatever else plays, so that it stays audible without stepping on it.
+ * Music balance: holds an app that plays in the background (music, usually) under whatever else
+ * plays, so that it stays audible without stepping on it, and lets it go when it plays alone.
  *
- * The user marks an app as a background app and sets its level as before. From then on the app
- * plays at that level plus a correction (its trim) worked out here, from two things measured
- * while the apps play (see [LevelMeter] for what is measured where):
+ * The user only says which apps are background apps. Nothing changes for one that plays alone:
+ * it plays at its own level, as always. When another app starts to sound (the primary audio: a
+ * video, a podcast, a call recording), the background app is turned down until its sound sits a
+ * set distance (its offset) under the other's, and is kept there from song to song and from
+ * video to video. When the other has been silent for a while, it comes back up to its own
+ * level. It is never played louder than its own level.
  *
- * * **How loud the background app's own sound is.** Songs differ by several dB, which the user
- *   had to even out by hand. A louder song is taken down and a quieter one brought up, to the
- *   loudness the app had over the first minute its balance was on (its reference). So the
- *   balance itself changes nothing at first, and the level the user set keeps meaning what it
- *   meant.
- * * **How loud everything else is** (the primary audio: the video, the podcast, the game). A
- *   quieter one takes the background down with it and a louder one lets it come up, by
- *   [FOLLOW] of the difference from the first primary heard, within limits.
+ * Two things are measured while both play (see [LevelMeter] for what is measured where):
+ *
+ * * **How loud the background app's own sound is**, before this app's gain. Songs differ by
+ *   several dB, which the user had to even out by hand.
+ * * **How loud everything else is**, as it is heard before the phone's volume.
  *
  * Loudness here is the level of the loud parts: an estimate that follows the measured level up
- * within half a second and comes down over many seconds, and that waits before it believes a
- * much quieter stretch at all. A song's quiet intro or break therefore isn't turned up into the
- * loud part that follows, and the pauses in speech don't count as a quieter video. The trim
- * moves the same way: down at once when the background gets too loud, up slowly.
+ * quickly and comes down over many seconds, and that waits before it believes a much quieter
+ * stretch at all. A song's quiet intro or break therefore isn't turned up into the loud part
+ * that follows, and the pauses in speech don't count as a quieter video. The gain moves the
+ * same way: down at once when the music is too loud, up slowly.
  *
- * What it can't do: know a song before it plays. The first second of a much louder song is
+ * The offset starts at [DEFAULT_OFFSET_DB]. An app the user had turned down by hand before it
+ * became a background app keeps the relation it had instead ([ADOPT_MS] of both playing decide
+ * it), so turning the balance on changes nothing for it. After that the user sets it by moving
+ * the app's level while it is held ([setByHand]): where they put it is how far under it stays.
+ *
+ * What it can't do: know a song before it plays. The first moment of a much louder song is
  * heard too loud, and a much quieter song takes half a minute to come all the way up.
  *
- * All levels are in dB; times are elapsedRealtime milliseconds. Pure arithmetic, so it can be
- * tested without a phone. Not thread-safe: the service's thread only.
+ * All levels and gains are in dB; times are elapsedRealtime milliseconds. Pure arithmetic, so
+ * it can be tested without a phone. Not thread-safe: the service's thread only.
+ *
+ * [offsets]: each app's offset as saved. [last]: the gain each was last held at. [held]: the
+ * apps that were held when that was saved, a moment ago: they start out held there.
  */
-class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = null, trims: Map<String, Float> = emptyMap()) {
+class MusicBalance(
+    offsets: Map<String, Float> = emptyMap(), last: Map<String, Float> = emptyMap(), held: Set<String> = emptySet(),
+) {
 
-    private class Background(var ref: Float?) {
+    /**
+     * A background app that plays, at one step. [level]: how loud its sound is as the app makes
+     * it, or null when nothing came through this moment or it can't be measured. [own]: the gain
+     * of its own level, the one it plays at alone.
+     */
+    class Sound(val level: Float?, val own: Float)
+
+    private class Background {
+        /** How far under the primary audio it is held; null until its first time under one. */
+        var offset: Float? = null
+
         /** How loud its loud parts are; null before its first sound. */
-        var level: Float? = null
+        var loud: Float? = null
 
-        /** The correction in effect. */
-        var trim = 0f
-
-        /** How long it has sounded while its reference was being found. */
-        var soundedMs = 0L
-
-        /** How long its sound has been much quieter than [level]. */
+        /** How long its sound has been much quieter than [loud]. */
         var quietMs = 0L
+
+        /** How long it has sounded in this run of steps: [loud] takes a moment to be right. */
+        var heardMs = 0L
+
+        /** The gain it is held at; null while it plays at its own level. */
+        var gain: Float? = null
+
+        /** The gain it was last held at under something, to start from the next time. */
+        var last: Float? = null
+
+        /** A gain set by hand while held, until it is known how far under the primary that is. */
+        var pin: Float? = null
+
+        /** Whether its next move is the user's own, and so made at once. */
+        var jump = false
+
+        /** How long it has played under the primary while its offset is being found. */
+        var adoptMs = 0L
     }
 
     private val apps = HashMap<String, Background>()
 
     /** How loud the primary audio's loud parts are; null before any was heard. */
     private var primary: Float? = null
-    private var primaryRef: Float? = primaryRef
-    private var primarySoundedMs = 0L
     private var primaryQuietMs = 0L
-    private var primaryAbsentMs = 0L
+
+    /** How long the primary audio now playing has been heard: its loudness is found quickly at first. */
+    private var acquiredMs = 0L
+
+    /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
+    private var soundedMs = 0L
+
+    /** When primary audio was last heard. */
+    private var heardAt = NEVER
+
+    /** Until when what is held stays held without primary audio being heard (see [step]). */
+    private var graceUntil = NEVER
 
     private var lastAt = NEVER
 
-    /** Whether a reference was found since this was last set to false: worth saving. */
+    /** Whether an offset was set since this was last set to false: worth saving. */
     var changed = false
 
+    /** Whether some app is on its way down by more than a little: the next step should come soon. */
+    var hurry = false
+        private set
+
     init {
-        // What was saved: each app's reference, and the trim it was last held at. Without the
-        // trim, a song held well down would play at the level alone after a restart, too loud
-        // until the first steps had taken it down again.
-        for ((pkg, ref) in refs) {
-            apps[pkg] = Background(ref).also {
-                it.soundedMs = CALIBRATE_MS
-                it.trim = (trims[pkg] ?: 0f).coerceIn(MIN_TRIM_DB, MAX_TRIM_DB)
-            }
-        }
+        for ((pkg, offset) in offsets) app(pkg).offset = offset.coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+        for ((pkg, gain) in last) app(pkg).last = gain.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+        // Without these, a song held well down would play at its own level after a restart of
+        // the helper, too loud until the first steps had taken it down again.
+        for (pkg in held) apps[pkg]?.let { it.gain = it.last }
     }
 
+    private fun app(pkg: String) = apps.getOrPut(pkg) { Background() }
+
     /**
-     * One step. [background]: each background app that plays, with its sound's level as the app
-     * makes it (null: nothing came through this moment). [primaryDb]: the level of everything
-     * else that plays, as it is heard before the phone's volume (null: nothing else plays, or it
-     * can't be measured). Returns each of those apps' trim.
+     * One step. [background]: every background app that plays (see [Sound]). [primaryDb]: the
+     * level of everything else that plays, as it is heard before the phone's volume (null:
+     * nothing else sounds, or it can't be measured). Returns the gain each of those apps is held
+     * at, null for one that plays at its own level.
      */
-    fun step(now: Long, background: Map<String, Float?>, primaryDb: Float?): Map<String, Float> {
-        // After a long gap (the steps had stopped) there is nothing to smooth over.
-        val dt = if (lastAt == NEVER) 0L else (now - lastAt).takeIf { it in 0..MAX_STEP_MS } ?: 0L
+    fun step(now: Long, background: Map<String, Sound>, primaryDb: Float?): Map<String, Float?> {
+        val running = lastAt != NEVER && now - lastAt in 0..MAX_STEP_MS
+        val dt = if (running) now - lastAt else 0L
         lastAt = now
-        hearPrimary(primaryDb?.takeIf { it > PRIMARY_GATE_DB }, dt)
-        val lift = lift()
-        val trims = HashMap<String, Float>()
-        for ((pkg, reading) in background) {
-            val app = apps.getOrPut(pkg) { Background(null) }
-            // Between songs and while it's paused nothing is learned and nothing moves.
-            val sound = reading?.takeIf { it > GATE_DB }
-            if (sound != null) {
-                hear(app, sound, dt)
-                val level = app.level
-                val ref = app.ref
-                if (level != null && ref != null) {
-                    app.trim = towards(app.trim, (ref - level + lift).coerceIn(MIN_TRIM_DB, MAX_TRIM_DB), dt)
+        if (!running) {
+            for (app in apps.values) app.heardMs = 0
+            // The steps start with something held (it was paused, or the helper restarted): what
+            // it was held under may be about to be heard again. It is given a moment.
+            if (busy) graceUntil = now + GRACE_MS
+        }
+        val primarySound = primaryDb?.takeIf { it > PRIMARY_GATE_DB }
+        if (primarySound != null) hearPrimary(now, primarySound, dt)
+        val heard = heardAt != NEVER && now - heardAt < holdMs()
+        val under = heard || (graceUntil != NEVER && now < graceUntil)
+        val p = primary.takeIf { heard }
+        if (!under) {
+            soundedMs = 0
+            // The ones that don't play are let go at once: nobody hears that.
+            for ((pkg, app) in apps) if (pkg !in background) letGo(app)
+        }
+        hurry = false
+        val gains = HashMap<String, Float?>()
+        for ((pkg, sound) in background) {
+            val app = app(pkg)
+            val level = sound.level?.takeIf { it > GATE_DB }
+            if (level != null) hear(app, level, dt)
+            gains[pkg] = when {
+                // Muted: nothing of it is heard, so nothing is moved; it only isn't kept held.
+                sound.own <= AppVolumes.MIN_DB -> {
+                    if (!under) letGo(app)
+                    app.gain
+                }
+                under -> tuck(app, sound.own, level != null, p, primarySound != null, dt)
+                else -> release(app, sound.own, dt)
+            }
+        }
+        return gains
+    }
+
+    /** The primary audio sounds, or did a moment ago: where [app] is held under it now. */
+    private fun tuck(app: Background, own: Float, sounding: Boolean, p: Float?, primarySounds: Boolean, dt: Long): Float? {
+        val m = app.loud
+        if (p != null && m != null) {
+            val settled = app.heardMs >= SETTLE_MS && acquiredMs >= SETTLE_MS
+            val pin = app.pin
+            when {
+                pin != null -> if (settled) {
+                    // Where the user put it is how far under it stays from now on.
+                    app.offset = (p - m - pin).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+                    app.pin = null
+                    changed = true
+                }
+                app.offset != null -> Unit
+                own >= 0f -> {
+                    app.offset = DEFAULT_OFFSET_DB
+                    changed = true
+                }
+                // Turned down by hand before it was a background app: that may be the very
+                // relation the user wants, so it is taken as it is, once it can be told.
+                sounding && primarySounds && settled -> {
+                    app.adoptMs += dt
+                    if (app.adoptMs >= ADOPT_MS) {
+                        val found = p - m - own
+                        app.offset = if (found >= MIN_ADOPT_DB) found.coerceAtMost(MAX_OFFSET_DB) else DEFAULT_OFFSET_DB
+                        changed = true
+                    }
                 }
             }
-            trims[pkg] = app.trim
         }
-        return trims
+        val offset = app.offset
+        val target = when {
+            app.pin != null -> app.pin
+            p == null || m == null || offset == null -> app.gain // nothing to go by: it stays where it is, held or not
+            // The primary's first moment says little about how loud it is (a fade in, a jingle):
+            // until it does, the best guess is where this app is, or was last held.
+            acquiredMs < FIRST_MS -> app.gain ?: app.last ?: (p - offset - m)
+            else -> p - offset - m
+        } ?: return app.gain
+        val to = target.coerceIn(minOf(MIN_GAIN_DB, own), own) // never louder than its own level
+        val from = app.gain ?: own
+        // What nobody hears move, and what the user moved, is there at once.
+        val gain = if (!sounding || app.jump) to else towards(from, to, dt)
+        if (sounding && gain - to > HURRY_DB) hurry = true
+        app.jump = false
+        app.gain = gain
+        app.last = gain
+        return gain
+    }
+
+    /** Nothing else has sounded for a while: [app] comes back up to its own level. */
+    private fun release(app: Background, own: Float, dt: Long): Float? {
+        val gain = app.gain ?: return null
+        app.pin = null
+        app.jump = false
+        app.adoptMs = 0
+        val next = gain + RELEASE_DB_PER_S * dt / 1000f
+        app.gain = if (next >= own) null else next
+        return app.gain
+    }
+
+    private fun letGo(app: Background) {
+        app.gain = null
+        app.pin = null
+        app.jump = false
+        app.adoptMs = 0
     }
 
     private fun hear(app: Background, sound: Float, dt: Long) {
-        val level = app.level
+        app.heardMs += dt
+        val level = app.loud
         when {
-            level == null -> app.level = sound
+            level == null -> app.loud = sound
             sound >= level -> {
-                app.level = level + (sound - level) * share(dt, RISE_MS)
+                app.loud = level + (sound - level) * share(dt, RISE_MS)
                 app.quietMs = 0
             }
             sound >= level - QUIET_DB -> {
-                app.level = level + (sound - level) * share(dt, FALL_MS)
+                app.loud = level + (sound - level) * share(dt, FALL_MS)
                 app.quietMs = 0
             }
             else -> {
                 // Much quieter: a break in the song, most likely. Believed only if it lasts.
                 app.quietMs += dt
-                if (app.quietMs >= QUIET_HOLD_MS) app.level = level + (sound - level) * share(dt, FALL_MS)
+                if (app.quietMs >= QUIET_HOLD_MS) app.loud = level + (sound - level) * share(dt, FALL_MS)
             }
-        }
-        val heard = app.level ?: return
-        if (app.soundedMs < CALIBRATE_MS) {
-            // Its reference is the loudest it gets while the balance is new: nothing is turned
-            // down in that time, so what plays then goes on sounding as it did.
-            app.soundedMs += dt
-            app.ref = maxOf(app.ref ?: heard, heard)
-            if (app.soundedMs >= CALIBRATE_MS) changed = true
         }
     }
 
-    private fun hearPrimary(sound: Float?, dt: Long) {
+    private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
+        // Very faint sound counts as faint, not as fainter still: the music isn't taken to nothing.
+        val sound = heardDb.coerceIn(PRIMARY_MIN_DB, 0f)
         val level = primary
-        if (sound == null) {
-            // Gone for a while: what it was says less and less about what comes next.
-            primaryAbsentMs += dt
-            val ref = primaryRef
-            if (primaryAbsentMs >= ABSENT_MS && level != null && ref != null) primary = level + (ref - level) * share(dt, RELAX_MS)
-            return
-        }
-        primaryAbsentMs = 0
+        val known = heardAt != NEVER && now - heardAt < holdMs()
         when {
-            level == null -> primary = sound
+            level == null || !known -> {
+                // Something new plays: how loud the last one was says nothing about it.
+                primary = sound
+                primaryQuietMs = 0
+                acquiredMs = 0
+            }
+            // Its first seconds: found quickly, the music waits on it.
+            acquiredMs < ACQUIRE_MS ->
+                primary = level + (sound - level) * share(dt, if (sound >= level) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
             sound >= level -> {
                 primary = level + (sound - level) * share(dt, PRIMARY_RISE_MS)
                 primaryQuietMs = 0
@@ -157,24 +279,20 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
             else -> {
                 // A pause between sentences, or a quiet scene: believed only if it lasts.
                 primaryQuietMs += dt
-                if (primaryQuietMs >= PRIMARY_HOLD_MS) primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
+                if (primaryQuietMs >= PRIMARY_QUIET_MS) primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
             }
         }
-        if (primaryRef == null) {
-            primarySoundedMs += dt
-            if (primarySoundedMs >= SETTLE_MS) {
-                primaryRef = primary
-                changed = true
-            }
-        }
+        acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
+        soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
+        heardAt = now
     }
 
-    /** What the primary audio's loudness adds to every background app's trim. */
-    private fun lift(): Float {
-        val level = primary ?: return 0f
-        val ref = primaryRef ?: return 0f
-        return ((level - ref) * FOLLOW).coerceIn(MIN_LIFT_DB, MAX_LIFT_DB)
-    }
+    /**
+     * How long the background stays held after the primary audio went silent: as long as that
+     * had sounded, within limits. A video paused for a moment changes nothing, and a sound of a
+     * second doesn't keep the music down for half a minute.
+     */
+    private fun holdMs(): Long = soundedMs.coerceIn(MIN_HOLD_MS, HOLD_MS)
 
     private fun towards(from: Float, to: Float, dt: Long): Float {
         val most = (if (to < from) DOWN_DB_PER_S else UP_DB_PER_S) * dt / 1000f
@@ -185,51 +303,95 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
         }
     }
 
-    /** [pkg]'s trim as of the last step it was in; 0 for an app that hasn't been in one. */
-    fun trim(pkg: String): Float = apps[pkg]?.trim ?: 0f
+    /** Whether any app is held: there is something to keep stepping for, or to let go. */
+    val busy: Boolean get() = apps.values.any { it.gain != null }
 
-    /** [pkg]'s balance starts afresh: it was just turned on, so its reference is found anew. */
-    fun reset(pkg: String) {
-        apps.remove(pkg)
+    /** The gain [pkg] is held at, or null when it plays at its own level. */
+    fun held(pkg: String): Float? = apps[pkg]?.gain
+
+    /** Every app that is held, with its gain. */
+    fun holds(): Map<String, Float> {
+        val holds = HashMap<String, Float>()
+        for ((pkg, app) in apps) app.gain?.let { holds[pkg] = it }
+        return holds
     }
 
-    /** Only [pkgs] are background apps now: the rest is forgotten. */
-    fun keep(pkgs: Set<String>) {
-        apps.keys.retainAll(pkgs)
-    }
+    /** Whether primary audio was heard within the last [ms]. */
+    fun heardWithin(now: Long, ms: Long): Boolean = heardAt != NEVER && now - heardAt in 0 until ms
 
-    /** The primary audio is to be learned anew: the balance as a whole was just turned on. */
-    fun resetPrimary() {
-        primary = null
-        primaryRef = null
-        primarySoundedMs = 0
-        primaryQuietMs = 0
-        primaryAbsentMs = 0
-    }
-
-    /** Every app's trim as it stands, to be saved with [refs]. */
-    fun trims(): Map<String, Float> = apps.mapValues { it.value.trim }
-
-    /** The references found so far, to be saved and passed in again after a restart. */
-    fun refs(): Map<String, Float> {
-        val found = HashMap<String, Float>()
-        for ((pkg, app) in apps) {
-            val ref = app.ref
-            if (ref != null && app.soundedMs >= CALIBRATE_MS) found[pkg] = ref
+    /**
+     * Another app plays while the background apps [pkgs] don't: each goes where it was last
+     * held, so that it starts there and not at its own level for a second. Whether the other
+     * app can be heard isn't known here; [step] lets them go again if it can't.
+     */
+    fun prime(pkgs: Collection<String>) {
+        if (pkgs.isEmpty()) return
+        // It has played without them for who knows how long: no passing sound.
+        soundedMs = HOLD_MS
+        for (pkg in pkgs) {
+            val app = apps[pkg] ?: continue
+            if (app.gain == null && app.offset != null) app.gain = app.last
         }
+    }
+
+    /**
+     * The user set [pkg] to [gainDb] while it was held: it is there at once, and how far under
+     * the primary audio that is becomes its offset as soon as both can be told.
+     */
+    fun setByHand(pkg: String, gainDb: Float) {
+        val app = app(pkg)
+        val gain = gainDb.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+        app.pin = gain
+        app.gain = gain
+        app.last = gain
+    }
+
+    /** [pkg] goes back to the offset every app starts with, at once if it is held. */
+    fun resetOffset(pkg: String) {
+        val app = app(pkg)
+        if (app.offset != DEFAULT_OFFSET_DB) changed = true
+        app.offset = DEFAULT_OFFSET_DB
+        app.pin = null
+        app.adoptMs = 0
+        app.jump = app.gain != null
+    }
+
+    /** [pkg] plays at its own level from now, until it is next held. */
+    fun release(pkg: String) {
+        apps[pkg]?.let(::letGo)
+    }
+
+    /** Nothing plays any more, or the balance is off: every app is at its own level again. */
+    fun releaseAll() {
+        apps.values.forEach(::letGo)
+        soundedMs = 0
+        graceUntil = NEVER
+    }
+
+    /** Each app's offset, to be saved and passed in again after a restart. */
+    fun offsets(): Map<String, Float> {
+        val found = HashMap<String, Float>()
+        for ((pkg, app) in apps) app.offset?.let { found[pkg] = it }
         return found
     }
 
-    fun primaryRef(): Float? = primaryRef
+    /** The gain each app was last held at, to be saved with [offsets]. */
+    fun last(): Map<String, Float> {
+        val found = HashMap<String, Float>()
+        for ((pkg, app) in apps) app.last?.let { found[pkg] = it }
+        return found
+    }
 
     /** What it holds, for problem reports. */
-    fun summary(): List<String> {
+    fun summary(now: Long): List<String> {
         fun db(v: Float?) = if (v == null) "?" else "%.1f".format(v)
         val lines = apps.entries.sortedBy { it.key }.map { (pkg, app) ->
-            val finding = if (app.soundedMs < CALIBRATE_MS) ", finding its reference" else ""
-            "$pkg: loudness ${db(app.level)} dB, reference ${db(app.ref)} dB, trim ${"%+.1f".format(app.trim)} dB$finding"
+            val offset = app.offset?.let { "held ${db(it)} dB under the rest" } ?: "offset not found yet"
+            val where = app.gain?.let { "at ${db(it)} dB" + if (app.pin != null) " (set by hand)" else "" } ?: "at its own level"
+            "$pkg: loudness ${db(app.loud)} dB, $offset, $where"
         }
-        return lines + "primary audio: loudness ${db(primary)} dB, reference ${db(primaryRef)} dB, lift ${"%+.1f".format(lift())} dB"
+        val ago = if (heardAt == NEVER) "never heard" else "last heard ${(now - heardAt) / 1000} s ago, holds for ${holdMs() / 1000} s"
+        return lines + "primary audio: loudness ${db(primary)} dB, $ago"
     }
 
     companion object {
@@ -242,6 +404,28 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
         const val GATE_DB = -60f
         const val PRIMARY_GATE_DB = -65f
 
+        /** The faintest the primary audio is taken to be. */
+        const val PRIMARY_MIN_DB = -45f
+
+        /** How far under the primary audio a background app is held unless the user says otherwise. */
+        const val DEFAULT_OFFSET_DB = 8f
+        const val MIN_OFFSET_DB = -12f
+        const val MAX_OFFSET_DB = 40f
+
+        /**
+         * An app that was turned down by hand keeps that relation as its offset when it is at
+         * least this far under the primary audio, found over this long of both playing.
+         */
+        const val MIN_ADOPT_DB = 3f
+        const val ADOPT_MS = 10_000L
+
+        /** How long both have to have sounded before their loudness is taken for what it is. */
+        const val SETTLE_MS = 1_500L
+
+        /** The quietest a held app is played (1%), and the most any gain can be. */
+        const val MIN_GAIN_DB = -40f
+        const val MAX_GAIN_DB = AppVolumes.MAX_DB
+
         /** A background app's loudness follows its sound up this fast, and down this slowly. */
         const val RISE_MS = 500L
         const val FALL_MS = 15_000L
@@ -250,32 +434,30 @@ class MusicBalance(refs: Map<String, Float> = emptyMap(), primaryRef: Float? = n
         const val QUIET_DB = 12f
         const val QUIET_HOLD_MS = 5_000L
 
-        /** How long a background app has to sound before its reference stands. */
-        const val CALIBRATE_MS = 60_000L
-
-        /** The trim's limits, and how fast it moves: down at once, up slowly. */
-        const val MIN_TRIM_DB = -24f
-        const val MAX_TRIM_DB = 18f
-        const val DOWN_DB_PER_S = 12f
+        /** How fast a held app's gain moves: down at once, up slowly; and back up when let go. */
+        const val DOWN_DB_PER_S = 20f
         const val UP_DB_PER_S = 1.5f
+        const val RELEASE_DB_PER_S = 2f
 
-        /** The primary audio's loudness: slower both ways, speech has pauses and scenes change. */
+        /** Further than this above where it should be, an app is on its way down: see [hurry]. */
+        const val HURRY_DB = 2f
+
+        /** The primary audio's loudness: found within its first seconds, then slow both ways. */
+        const val FIRST_MS = 500L
+        const val ACQUIRE_MS = 3_000L
+        const val ACQUIRE_RISE_MS = 300L
+        const val ACQUIRE_FALL_MS = 1_500L
         const val PRIMARY_RISE_MS = 4_000L
         const val PRIMARY_FALL_MS = 8_000L
         const val PRIMARY_QUIET_DB = 15f
-        const val PRIMARY_HOLD_MS = 4_000L
+        const val PRIMARY_QUIET_MS = 4_000L
 
-        /** How long the first primary has to sound before it becomes the reference. */
-        const val SETTLE_MS = 5_000L
+        /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
+        const val MIN_HOLD_MS = 4_000L
+        const val HOLD_MS = 30_000L
 
-        /** After this long without primary audio its loudness drifts back to the reference. */
-        const val ABSENT_MS = 20_000L
-        const val RELAX_MS = 20_000L
-
-        /** How much of the primary's change the background follows, and how far. */
-        const val FOLLOW = 0.7f
-        const val MIN_LIFT_DB = -9f
-        const val MAX_LIFT_DB = 6f
+        /** How long what was held when the steps began stays held without the primary being heard. */
+        const val GRACE_MS = 2_000L
 
         /** How much of the way a value goes in [dt] ms when it follows with time constant [tau] ms. */
         private fun share(dt: Long, tau: Long): Float = (1.0 - exp(-dt.toDouble() / tau)).toFloat()
