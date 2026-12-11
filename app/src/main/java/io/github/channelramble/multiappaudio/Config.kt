@@ -1,10 +1,12 @@
 package io.github.channelramble.multiappaudio
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.PowerManager
 import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.AppOpModes
@@ -121,9 +123,64 @@ class Config(private val prefs: SharedPreferences) {
         get() = prefs.getStringSet(KEY_KEEP_ON_CLOSE, emptySet()).orEmpty().toSet()
         set(v) = prefs.edit().putStringSet(KEY_KEEP_ON_CLOSE, v.toSet()).apply()
 
-    /** The apps with a level now that go back to 100% when they close. */
+    /**
+     * Music balance as a whole (see MusicBalance): the apps in [balancedPackages] are held under
+     * whatever else plays. Turning it on starts it afresh, so that nothing changes at that
+     * moment: what it had learned is forgotten.
+     */
+    var musicBalance: Boolean
+        get() = prefs.getBoolean(KEY_MUSIC_BALANCE, false)
+        set(v) {
+            val edit = prefs.edit().putBoolean(KEY_MUSIC_BALANCE, v)
+            if (v && !musicBalance) edit.remove(KEY_BALANCE_REFS).remove(KEY_BALANCE_PRIMARY_REF)
+            edit.apply()
+        }
+
+    /** The background apps: the ones Music balance holds while it is on. */
+    var balancedPackages: Set<String>
+        get() = prefs.getStringSet(KEY_BALANCED, emptySet()).orEmpty().toSet()
+        set(v) = prefs.edit().putStringSet(KEY_BALANCED, v.toSet()).apply()
+
+    /** The apps Music balance holds right now: none while it is off. */
+    val balancing: Set<String>
+        get() = if (musicBalance) balancedPackages else emptySet()
+
+    /**
+     * Makes [pkg] a background app, or an ordinary one again. Making it one turns Music balance
+     * on if it was off, and starts the app's balance afresh either way.
+     */
+    fun setBalanced(pkg: String, on: Boolean) {
+        if (on && !musicBalance) musicBalance = true
+        balancedPackages = if (on) balancedPackages + pkg else balancedPackages - pkg
+        balanceRefs = balanceRefs - pkg
+    }
+
+    /** Whether any app has a level of its own or is held by Music balance: work for the helper. */
+    val hasLevels: Boolean
+        get() = volumes.values.any { it != 0f } || balancing.isNotEmpty()
+
+    /** What Music balance has learned about each background app (MusicBalance.refs), kept across restarts. */
+    var balanceRefs: Map<String, Float>
+        get() = prefs.getStringSet(KEY_BALANCE_REFS, emptySet()).orEmpty().mapNotNull { entry ->
+            entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
+        }.toMap()
+        set(v) = prefs.edit().putStringSet(KEY_BALANCE_REFS, v.map { "${it.key}=${it.value}" }.toSet()).apply()
+
+    /** The same for the primary audio (MusicBalance.primaryRef); null before any was heard. */
+    var balancePrimaryRef: Float?
+        get() = if (prefs.contains(KEY_BALANCE_PRIMARY_REF)) prefs.getFloat(KEY_BALANCE_PRIMARY_REF, 0f) else null
+        set(v) {
+            val edit = prefs.edit()
+            if (v == null) edit.remove(KEY_BALANCE_PRIMARY_REF) else edit.putFloat(KEY_BALANCE_PRIMARY_REF, v)
+            edit.apply()
+        }
+
+    /**
+     * The apps with a level now that go back to 100% when they close. Not the background apps:
+     * the level of one is where Music balance holds it, set once and meant to stay.
+     */
     val resettable: Set<String>
-        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose
+        get() = if (!resetOnClose) emptySet() else volumes.filterValues { it != 0f }.keys - keepOnClose - balancing
 
     /** Apps set to "never take audio focus" (the ADB AppOps command); also protected by the guard. */
     var passThroughPackages: Set<String>
@@ -210,7 +267,7 @@ class Config(private val prefs: SharedPreferences) {
 
     /** Whether the background service has anything to do. */
     fun needsService(context: Context): Boolean {
-        if (volumeNotification || volumes.values.any { it != 0f }) return true
+        if (volumeNotification || hasLevels) return true
         // The Android Auto focus helper needs no notification access: it can tell what plays
         // from the audio scans alone.
         if (aaProxy && passThroughPackages.isNotEmpty()) return true
@@ -223,6 +280,7 @@ class Config(private val prefs: SharedPreferences) {
         appendLine("DUMP=${AudioDump.hasPermission(context)} notificationAccess=${hasNotificationAccess(context)}")
         appendLine("volumes=$volumes passThrough=$passThroughPackages muted=$mutedPackages")
         appendLine("resetOnClose=$resetOnClose keepOnClose=$keepOnClose")
+        appendLine("musicBalance=$musicBalance background=$balancedPackages canMeasure=${canMeasure(context)}")
         appendLine("app-ops: " + (knownPassThrough.map { it to AppOpModes.TAKE_AUDIO_FOCUS } +
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
@@ -252,6 +310,10 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_ALLOW_BOOST = "allow_boost"
         private const val KEY_VOLUME_STEP = "volume_step"
         private const val KEY_RESET_ON_CLOSE = "reset_on_close"
+        private const val KEY_MUSIC_BALANCE = "music_balance"
+        private const val KEY_BALANCED = "balanced_pkgs"
+        private const val KEY_BALANCE_REFS = "balance_refs"
+        private const val KEY_BALANCE_PRIMARY_REF = "balance_primary_ref"
         private const val KEY_KEEP_ON_CLOSE = "keep_on_close"
         const val DEFAULT_VOLUME_STEP = 1
         val VOLUME_STEPS = listOf(1, 2, 5, 10, 20, 25)
@@ -275,6 +337,14 @@ class Config(private val prefs: SharedPreferences) {
             Config(context.getSharedPreferences("config", Context.MODE_PRIVATE))
 
         fun listenerComponent(context: Context) = ComponentName(context, MediaListener::class.java)
+
+        /**
+         * Whether Android lets the app measure how loud other apps play, which Music balance
+         * needs: the RECORD_AUDIO permission, asked for on the main screen (see LevelMeter for
+         * why that one, with no microphone involved).
+         */
+        fun canMeasure(context: Context): Boolean =
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         fun hasNotificationAccess(context: Context): Boolean =
             context.getSystemService(NotificationManager::class.java)

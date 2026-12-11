@@ -32,6 +32,11 @@ class AudioDump private constructor(private val raw: String, val source: String)
      * the way AudioAttributes names it (USAGE_MEDIA, ...), or is [UNREADABLE_USAGE] when the dump's
      * usage field couldn't be read. That may well be media, so code that leaves some usages alone
      * should count it in and fail open.
+     *
+     * AudioFlinger also prints each track's volume, which Music balance goes by. [mixerDb] is all
+     * of it (the "G db" column: the app's own volume, the volume shaper and the phone's volume
+     * for that sound, as one gain); [trackDb] is the app's own part of it (the track's left and
+     * right volume and its volume shaper). Both are null where the dump doesn't print them.
      */
     data class Player(
         val piid: Int,
@@ -41,6 +46,8 @@ class AudioDump private constructor(private val raw: String, val source: String)
         val usage: String,
         val sessionId: Int,
         val muted: String,
+        val mixerDb: Float? = null,
+        val trackDb: Float? = null,
     )
 
     /**
@@ -557,12 +564,14 @@ class AudioDump private constructor(private val raw: String, val source: String)
         private fun audioFlingerTracks(raw: String): List<Player> {
             val tracks = ArrayList<Player>()
             var usageOffset = DEFAULT_USAGE_OFFSET
+            var volumes: VolumeColumns? = null
             for (line in raw.lineSequence()) {
                 if (line.contains("Client(pid/uid)") && line.contains("SRate")) {
                     val names = line.trim().split(WHITESPACE)
                     val rate = names.indexOf("SRate")
                     val usg = names.indexOf("Usg")
                     if (rate >= 0 && usg > rate) usageOffset = usg - rate
+                    volumes = if (rate >= 0) VolumeColumns.of(names.drop(rate)) else null
                     continue
                 }
                 val g = TRACK.find(line)?.groupValues
@@ -581,7 +590,8 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     continue
                 }
                 val (id, pid, uid, session) = ints(g[1], g[3], g[4], g[5]) ?: continue
-                val usage = g[8].trim().split(WHITESPACE).getOrNull(usageOffset)?.toIntOrNull(16)
+                val cells = g[8].trim().split(WHITESPACE)
+                val usage = cells.getOrNull(usageOffset)?.toIntOrNull(16)
                 tracks += Player(
                     piid = id,
                     uid = uid,
@@ -596,9 +606,51 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     usage = usageName(usage),
                     sessionId = session,
                     muted = "",
+                    mixerDb = volumes?.mixerDb(cells),
+                    trackDb = volumes?.trackDb(cells),
                 )
             }
             return tracks
+        }
+
+        /**
+         * Where a track line has its volumes, counted from the sample rate: the columns `G db`,
+         * `L dB`, `R dB` and `VS dB` of the header (Track::appendDumpHeader), whose units are
+         * words of their own there and not in the lines. Read from the header, like the usage:
+         * builds differ in what comes between.
+         */
+        private class VolumeColumns(private val g: Int, private val l: Int, private val r: Int, private val vs: Int) {
+
+            fun mixerDb(cells: List<String>): Float? = db(cells.getOrNull(g))
+
+            fun trackDb(cells: List<String>): Float? {
+                val left = db(cells.getOrNull(l)) ?: return null
+                val right = db(cells.getOrNull(r)) ?: return null
+                val shaper = db(cells.getOrNull(vs)) ?: return null
+                // The louder side: a track panned to one side still plays at that side's volume.
+                return maxOf(left, right) + shaper
+            }
+
+            companion object {
+                /** [fromRate]: the header's words from "SRate" on. Null when a column is missing. */
+                fun of(fromRate: List<String>): VolumeColumns? {
+                    val columns = fromRate.filterNot { it.equals("db", ignoreCase = true) }
+                    val at = listOf("G", "L", "R", "VS").map { columns.indexOf(it) }
+                    return if (at.any { it < 1 }) null else VolumeColumns(at[0], at[1], at[2], at[3])
+                }
+
+                /**
+                 * A volume as printed (`%5.2g`: "-23", "-6.5", "0", "-1.2e+02"), and "-inf" for
+                 * none at all. The volume shaper's has an "A" stuck to it while one is running.
+                 */
+                private fun db(cell: String?): Float? {
+                    val text = cell?.trimEnd('A') ?: return null
+                    if (text == "-inf") return SILENT_DB
+                    return text.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(SILENT_DB, 40f)
+                }
+
+                private const val SILENT_DB = -120f
+            }
         }
 
         /** AudioAttributes' name for an audio_usage_t value; null (unreadable) is [UNREADABLE_USAGE]. */

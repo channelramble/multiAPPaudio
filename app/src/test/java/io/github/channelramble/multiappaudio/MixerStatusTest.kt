@@ -55,6 +55,24 @@ class MixerStatusTest {
     // ------------------------------------------------------------------ apps Android mutes
 
     @Test
+    fun musicBalanceSaysWhatItHoldsUnlessSomethingNeedsSaying() {
+        val one = MixerStatus.balance(listOf("YouTube Music"))
+        assertEquals("Music balance holds YouTube Music under the rest. The dot on its slider shows where.", one)
+        assertEquals(
+            "Music balance holds Spotify and YouTube Music under the rest. The dots on their sliders show where.",
+            MixerStatus.balance(listOf("Spotify", "YouTube Music")),
+        )
+        assertEquals(null, MixerStatus.balance(emptyList()))
+        fun text(balance: String?, trouble: String? = null, blocked: String? = null) =
+            MixerStatus.text(null, true, null, "Playing on the phone's speaker", false, blocked, null, null, balance, trouble)
+        // In place of how the panel works: that needs saying least once the balance is in use.
+        assertEquals("Playing on the phone's speaker\n$one", text(one))
+        // A warning comes first, and its own trouble is one.
+        assertEquals("Playing on the phone's speaker\nCan't adjust it.", text(one, blocked = "Can't adjust it."))
+        assertEquals("Playing on the phone's speaker\nMusic balance can't measure it.", text(one, trouble = "Music balance can't measure it."))
+    }
+
+    @Test
     fun appsMutedWithTheMuteAppsCommandAreToldHowToUndoIt() {
         assertNull(MixerStatus.muted(emptyList(), chosen = true))
         assertEquals(

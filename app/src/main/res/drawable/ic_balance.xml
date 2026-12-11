@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Music balance: a loud thing and a quiet thing, level on a beam. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M2.5,12.25h19v1.75h-19zM12,14.6l3.4,5.9h-6.8zM3.2,8a3.3,3.3 0,1 0,6.6 0a3.3,3.3 0,1 0,-6.6 0zM15.6,9.6a1.9,1.9 0,1 0,3.8 0a1.9,1.9 0,1 0,-3.8 0z" />
+</vector>

@@ -221,6 +221,18 @@ object MainStatus {
     }
 
     /**
+     * The Music balance card's status line. [apps]: the background apps, by name. [trouble]: why
+     * the helper can't hold them right now, in its words, or null.
+     */
+    fun balance(on: Boolean, canMeasure: Boolean, apps: List<String>, trouble: String?): Status = when {
+        !on -> Status(Level.OFF, "Off")
+        !canMeasure -> Status(Level.WARN, "Needs the permission to measure sound")
+        apps.isEmpty() -> Status(Level.WARN, "No background app chosen yet")
+        trouble != null -> Status(Level.WARN, trouble)
+        else -> Status(Level.OK, "On for ${join(apps)}")
+    }
+
+    /**
      * The line under "Reset an app to 100% when it closes" while it's on. [kept] are the names of
      * the apps the user left out, which keep their level.
      */

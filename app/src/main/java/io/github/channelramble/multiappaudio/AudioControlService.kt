@@ -25,8 +25,10 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.ActiveApps
+import io.github.channelramble.multiappaudio.core.AppAudio
 import io.github.channelramble.multiappaudio.core.AppLabels
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
@@ -38,6 +40,8 @@ import io.github.channelramble.multiappaudio.core.EventLog
 import io.github.channelramble.multiappaudio.core.FocusProxy
 import io.github.channelramble.multiappaudio.core.FocusRequests
 import io.github.channelramble.multiappaudio.core.LeftoverEffects
+import io.github.channelramble.multiappaudio.core.LevelMeters
+import io.github.channelramble.multiappaudio.core.MusicBalance
 import io.github.channelramble.multiappaudio.core.NotificationPacer
 import io.github.channelramble.multiappaudio.core.PassThroughPauses
 import io.github.channelramble.multiappaudio.core.PlaybackChanges
@@ -46,6 +50,7 @@ import io.github.channelramble.multiappaudio.core.ScanScheduler
 import io.github.channelramble.multiappaudio.core.SessionIds
 import io.github.channelramble.multiappaudio.core.SessionWatcher
 import io.github.channelramble.multiappaudio.core.UidPackages
+import io.github.channelramble.multiappaudio.core.VisualizerMeter
 import io.github.channelramble.multiappaudio.core.packagesForUid
 import java.text.DateFormat
 import java.util.Date
@@ -73,6 +78,8 @@ class AudioControlService : Service() {
         val sessionsWatched: Boolean = false,
         val sessions: List<String> = emptyList(),
         val volumes: List<String> = emptyList(),
+        /** What Music balance holds and has measured (see MusicBalance.summary), for reports. */
+        val balance: List<String> = emptyList(),
         val guardFixes: Int = 0,
         val silentOutput: Boolean = false,
         /** What the Android Auto focus helper is doing (see FocusProxy). */
@@ -215,6 +222,46 @@ class AudioControlService : Service() {
 
     private val closedApps = ClosedApps()
 
+    // Music balance (see MusicBalance and LevelMeter). Service thread only, but for the two
+    // values the screens read.
+    private lateinit var meters: LevelMeters
+    private lateinit var balance: MusicBalance
+
+    /** The apps Music balance holds: Config.balancing, while Android lets the app measure. */
+    private var balancing: Set<String> = emptySet()
+
+    /** Whether the settings have been taken in once (see [watchBalance]). */
+    private var balanceLoaded = false
+
+    /** Whether the balance is stepping: a background app plays. */
+    private var balanceStepping = false
+
+    /**
+     * Each session's track as AudioFlinger last printed it, for its volumes; when that was, and
+     * the phone's media volume then. A track's volume changes with the phone's, so a reading
+     * from another volume is no good ([ROWS_STALE]: none is).
+     */
+    private var trackRows: Map<Int, AudioDump.Player> = emptyMap()
+    private var rowsAt = 0L
+    private var rowsVolume = ROWS_STALE
+    private var rowsAsked = false
+
+    /** When [stepBalance] last looked at its debug switch. */
+    private var balanceLoggedAt = 0L
+
+    /**
+     * The level each background app plays at right now, in percent, with Music balance's
+     * correction in it: what the panel marks on the app's slider. Empty while nothing is held.
+     */
+    @Volatile
+    var balanceLevels: Map<String, Int> = emptyMap()
+        private set
+
+    /** Why Music balance can't do its work right now, in a sentence for the screens; null when it can. */
+    @Volatile
+    var balanceTrouble: String? = null
+        private set
+
     /** An app paused with the panel's button at [at] (elapsedRealtime); [stopped] once it was seen not playing. */
     private class PausedHere(val at: Long) {
         var stopped = false
@@ -260,7 +307,12 @@ class AudioControlService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             // Every stream reports its own new output; only media's can bring a different volume.
             if (intent.action == STREAM_DEVICES_CHANGED && intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
-            handler.post { live("volume changed") { publishApps() } }
+            handler.post {
+                live("volume changed") {
+                    rowsVolume = ROWS_STALE // each track's volume is another now (see stepBalance)
+                    publishApps()
+                }
+            }
         }
     }
 
@@ -438,6 +490,8 @@ class AudioControlService : Service() {
         // The application's context: its receiver is then this watcher's to unregister (see
         // onDestroy), not one Android finds "leaked" by a service that has gone.
         car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
+        meters = LevelMeters(VisualizerMeter.FACTORY, log)
+        balance = Config.of(this).let { MusicBalance(it.balanceRefs, it.balancePrimaryRef) }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         findLeftovers()
         trimOldReports()
@@ -515,6 +569,7 @@ class AudioControlService : Service() {
         handler.post {
             handler.removeCallbacksAndMessages(null)
             pauses.release()
+            meters.releaseAll()
             volumes.releaseAll()
             proxy.release()
             sessions.stop()
@@ -554,6 +609,7 @@ class AudioControlService : Service() {
         val before = volumes.targets
         volumes.targets = cfg.volumes
         watchForClosing(cfg, before)
+        watchBalance(cfg)
         listenedFor = adjustedApps(cfg)
         updatePlaybackCallback(cfg)
 
@@ -786,8 +842,7 @@ class AudioControlService : Service() {
      */
     private fun updateSessionWatcher(cfg: Config) {
         val want = Config.hasNotificationAccess(this) &&
-            (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.pauseOnCarExit ||
-                cfg.volumes.values.any { it != 0f })
+            (cfg.aaGuard || cfg.aaProxy || cfg.pauseOnCall || cfg.resumeAfterCall || cfg.pauseOnCarExit || cfg.hasLevels)
         if (want) sessions.start() else sessions.stop()
     }
 
@@ -804,7 +859,7 @@ class AudioControlService : Service() {
             audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             playbackCallbackRegistered = true
         }
-        val wantDevices = cfg.volumes.values.any { it != 0f } || cfg.autoReports
+        val wantDevices = cfg.hasLevels || cfg.autoReports
         if (wantDevices && !deviceCallbackRegistered) {
             devicesSeen = false
             audioManager.registerAudioDeviceCallback(deviceCallback, handler)
@@ -1010,6 +1065,7 @@ class AudioControlService : Service() {
     }
 
     private fun outputsChanged() {
+        rowsVolume = ROWS_STALE
         if (!volumes.hasTargets()) return
         verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
         requestScans(*OUTPUT_SCANS_MS, important = true)
@@ -1108,6 +1164,7 @@ class AudioControlService : Service() {
         val before = volumes.targets
         volumes.targets = cfg.volumes
         watchForClosing(cfg, before)
+        watchBalance(cfg)
         // Slider drags come this way. The callback and the session watcher only change when an
         // app gets a level or goes back to 100%, and checking them costs calls into Android.
         val adjusted = adjustedApps(cfg)
@@ -1133,8 +1190,190 @@ class AudioControlService : Service() {
         }
     }
 
-    /** The apps with a level other than 100%. */
-    private fun adjustedApps(cfg: Config): Set<String> = cfg.volumes.filterValues { it != 0f }.keys
+    /** The apps with a level of their own: one other than 100%, or Music balance's. */
+    private fun adjustedApps(cfg: Config): Set<String> = cfg.volumes.filterValues { it != 0f }.keys + cfg.balancing
+
+    // ------------------------------------------------------------------ Music balance
+
+    /**
+     * The settings changed: which apps Music balance holds. An app that joins them starts
+     * afresh, and so does the primary audio when the first one does: turning it on must change
+     * nothing at that moment. Not the first time, though: what was saved is what it had learned.
+     */
+    private fun watchBalance(cfg: Config) {
+        volumes.maxDb = if (cfg.allowBoost) AppVolumes.MAX_DB else 0f
+        val wanted = if (Config.canMeasure(this)) cfg.balancing else emptySet()
+        if (balanceLoaded) {
+            if (balancing.isEmpty() && wanted.isNotEmpty()) balance.resetPrimary()
+            for (pkg in wanted - balancing) balance.reset(pkg)
+        }
+        balanceLoaded = true
+        balance.keep(wanted)
+        if (wanted != balancing) {
+            log.add("balance", if (wanted.isEmpty()) "off" else "holding ${wanted.sorted().joinToString()} under the rest")
+        }
+        balancing = wanted
+        volumes.balanced = wanted
+        if (wanted.isEmpty()) stopBalance()
+    }
+
+    /**
+     * After a scan: which sessions Music balance measures. The background apps' own, and the
+     * media anything else plays (the primary audio), for as long as a background app plays.
+     * Games aren't measured: a meter on a session can cost its next sound the low-latency path.
+     */
+    private fun meterPlayers(dump: AudioDump) {
+        if (balancing.isEmpty()) return
+        val wanted = HashMap<Int, String>()
+        var background = false
+        for (p in dump.players) {
+            if (p.state != "started" || p.sessionId <= 0) continue
+            if (!AppAudio.isAppUid(p.uid) || !AppAudio.isAppUsage(p.usage)) continue
+            val pkgs = uidPackages.get(p.uid)
+            val pkg = pkgs.firstOrNull { it in balancing } ?: pkgs.firstOrNull() ?: continue
+            when {
+                pkg == packageName -> continue
+                pkg in balancing -> background = true
+                p.usage == GAME_USAGE -> continue
+            }
+            wanted[p.sessionId] = pkg
+        }
+        if (!background) {
+            stopBalance()
+            return
+        }
+        meters.sync(wanted, SystemClock.elapsedRealtime())
+        if (dump.source == AudioDump.AUDIO_FLINGER) {
+            takeRows(dump.players, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+        } else {
+            rowsVolume = ROWS_STALE // a player came or went: its volume isn't known yet
+        }
+        if (!balanceStepping) {
+            balanceStepping = true
+            handler.removeCallbacks(balanceStep)
+            handler.post(balanceStep)
+        }
+    }
+
+    private val balanceStep = Runnable { live("balance") { stepBalance() } }
+
+    private fun stopBalance() {
+        if (!balanceStepping && meters.count() == 0) return
+        balanceStepping = false
+        handler.removeCallbacks(balanceStep)
+        meters.releaseAll()
+        saveBalance()
+        if (balanceLevels.isNotEmpty()) balanceLevels = emptyMap()
+    }
+
+    /**
+     * One step of Music balance, [BALANCE_STEP_MS] after the last while a background app plays:
+     * reads how loud each measured session is, works out each background app's correction and
+     * puts it on.
+     *
+     * What a meter reads depends on the session (see LevelMeter). On one with this app's effect
+     * it is the sound as the app made it, so the app's own volume is added from AudioFlinger's
+     * track list, and for a primary app this app's level for it. On one without, it is the
+     * sound as it goes out, and the phone's volume is taken off again (the track's whole volume
+     * less the app's own part), since the background app's reading doesn't have it either. A
+     * primary app whose track isn't in a list from the phone's current volume isn't counted
+     * until it is: its reading would be off by however far the volume moved.
+     */
+    private fun stepBalance() {
+        if (!balanceStepping) return
+        handler.postDelayed(balanceStep, BALANCE_STEP_MS)
+        val now = SystemClock.elapsedRealtime()
+        val levels = meters.read()
+        val rowsFresh = rowsVolume == audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (!rowsFresh || now - rowsAt >= ROWS_REFRESH_MS) askRows()
+        val background = HashMap<String, Float?>()
+        var primary: Float? = null
+        for ((session, pkg) in meters.sessions()) {
+            val level = levels[session]
+            val row = trackRows[session]
+            val ours = volumes.gainOn(session)
+            if (pkg in balancing) {
+                // Without this app's effect on it there is nothing to hold it with.
+                if (ours == null) continue
+                background[pkg] = MusicBalance.sum(background[pkg], level?.plus(row?.trackDb ?: 0f))
+            } else if (level != null) {
+                val mixer = row?.mixerDb
+                val own = row?.trackDb
+                primary = MusicBalance.sum(
+                    primary,
+                    when {
+                        ours != null -> level + ours + (own ?: 0f)
+                        rowsFresh && mixer != null && own != null -> level - (mixer - own)
+                        else -> null
+                    },
+                )
+            }
+        }
+        if (background.isEmpty()) return
+        val gains = volumes.applyTrims(balance.step(now, background, primary))
+        val percents = gains.mapValues { AppVolumes.dbToPercent(it.value) }
+        if (percents != balanceLevels) balanceLevels = percents
+        if (balance.changed) saveBalance()
+        // For a look at what it does on a phone: adb shell setprop log.tag.MAABalance DEBUG
+        if (now - balanceLoggedAt >= BALANCE_LOG_MS) {
+            balanceLoggedAt = now
+            if (Log.isLoggable(BALANCE_LOG_TAG, Log.DEBUG)) {
+                Log.d(BALANCE_LOG_TAG, "background=$background primary=$primary gains=$gains rows=${if (rowsFresh) trackRows.size else -1} | ${balance.summary().joinToString("; ")}")
+            }
+        }
+    }
+
+    private fun saveBalance() {
+        if (!balance.changed) return
+        balance.changed = false
+        val cfg = Config.of(this)
+        cfg.balanceRefs = balance.refs()
+        cfg.balancePrimaryRef = balance.primaryRef()
+    }
+
+    /** Reads AudioFlinger's track list for each track's volume, on the dump thread like every dump. */
+    private fun askRows() {
+        if (rowsAsked) return
+        rowsAsked = true
+        val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        dumpHandler.post {
+            var players: List<AudioDump.Player>? = null
+            if (!stopping) {
+                log.guard("track volumes") {
+                    players = AudioDump.raw(this, AudioDump.AUDIO_FLINGER)
+                        ?.let { AudioDump.parse(it, AudioDump.AUDIO_FLINGER) }?.takeIf { it.unparsed == null }?.players
+                }
+            }
+            handler.post {
+                rowsAsked = false
+                live("track volumes") { takeRows(players.orEmpty(), volume) }
+            }
+        }
+    }
+
+    /** [players] as AudioFlinger printed them while the phone's media volume was [volume]. */
+    private fun takeRows(players: List<AudioDump.Player>, volume: Int) {
+        rowsAt = SystemClock.elapsedRealtime()
+        rowsVolume = volume
+        trackRows = players.filter { it.sessionId > 0 && it.mixerDb != null }.groupBy { it.sessionId }
+            .mapValues { (_, tracks) -> tracks.firstOrNull { it.state == "started" } ?: tracks.first() }
+    }
+
+    /** Why Music balance can't work right now, for the screens (see [balanceTrouble]). */
+    private fun balanceTroubleNow(cfg: Config): String? {
+        val chosen = cfg.balancing
+        if (chosen.isEmpty()) return null
+        if (!Config.canMeasure(this)) return "Music balance needs a permission: open Multi-App Audio to allow it."
+        val deaf = meters.unmeasured(chosen)
+        if (deaf.isNotEmpty()) return "Music balance can't measure ${MainStatus.join(deaf.map(labels::label).sorted())} right now."
+        return null
+    }
+
+    private fun balanceSummary(): List<String> {
+        if (balancing.isEmpty()) return emptyList()
+        val metered = meters.sessions().entries.sortedBy { it.key }.joinToString { "${it.value} on ${it.key}" }
+        return balance.summary() + "measuring: ${metered.ifEmpty { "nothing" }}; track volumes known for ${trackRows.size} session(s)"
+    }
 
     // ------------------------------------------------------------------ back to 100% on closing
 
@@ -1298,6 +1537,7 @@ class AudioControlService : Service() {
         val reasons = volumes.blockReasons()
         val muted = mutedByAndroid(now)
         val controllable = sessions.isRunning
+        balanceTrouble = balanceTroubleNow(Config.of(this))
         val playingNow = activeApps.playingNow()
         pausedHere.entries.removeAll { (pkg, since) ->
             when {
@@ -1379,7 +1619,7 @@ class AudioControlService : Service() {
     private fun helperText(cfg: Config): String {
         val access = Config.hasNotificationAccess(this)
         return MixerNotification.helperText(
-            levels = cfg.volumes.values.any { it != 0f },
+            levels = cfg.hasLevels,
             car = cfg.aaProxy && cfg.passThroughPackages.isNotEmpty() || access && (cfg.aaGuard || cfg.pauseOnCarExit),
             calls = access && (cfg.pauseOnCall || cfg.resumeAfterCall),
         )
@@ -1412,6 +1652,7 @@ class AudioControlService : Service() {
         syncVolumes(dump)
         checkProcesses(dump)
         watchPlayers(dump)
+        meterPlayers(dump)
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
         updateProxy()
         publishApps()
@@ -1487,6 +1728,7 @@ class AudioControlService : Service() {
         sessionsWatched = sessions.isRunning,
         sessions = sessions.summary().toList(),
         volumes = volumes.summary(),
+        balance = balanceSummary(),
         guardFixes = guard.totalFixes,
         silentOutput = silentOutput,
         proxy = proxy.describe(),
@@ -1541,6 +1783,16 @@ class AudioControlService : Service() {
         /** Scans after the outputs changed: the session moves to its new output within a moment. */
         private val OUTPUT_SCANS_MS = longArrayOf(150, 700, 2_000)
         private const val FOLLOW_UP_SCAN_MS = 400L
+
+        /** Music balance: how often it steps, and how often it reads each track's volume again. */
+        private const val BALANCE_STEP_MS = 200L
+        private const val ROWS_REFRESH_MS = 15_000L
+
+        /** No media volume: the track list on hand is from another volume, or there is none. */
+        private const val ROWS_STALE = -1
+        private const val GAME_USAGE = "USAGE_GAME"
+        private const val BALANCE_LOG_TAG = "MAABalance"
+        private const val BALANCE_LOG_MS = 1_000L
 
         /** How long an app has to stop playing after the panel's button paused it, before it's taken to play on. */
         private const val PAUSED_HERE_GRACE_MS = 5_000L

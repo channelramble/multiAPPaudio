@@ -16,10 +16,13 @@ class MixerTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         val tile = qsTile ?: return
-        val changed = Config.of(this).volumes.filterValues { it != 0f }
-        tile.state = if (changed.isEmpty()) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+        val config = Config.of(this)
+        val changed = config.volumes.filterValues { it != 0f }
+        // Music balance holds an app whatever its level: lit for that too.
+        val balancing = config.balancing.isNotEmpty() && Config.canMeasure(this)
+        tile.state = if (changed.isEmpty() && !balancing) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
         tile.subtitle = when (changed.size) {
-            0 -> "All at 100%"
+            0 -> if (balancing) "Music balance on" else "All at 100%"
             1 -> changed.entries.first().let { (pkg, db) ->
                 "${AppLabels(packageManager).label(pkg)} ${MixerNotification.percentText(AppVolumes.dbToPercent(db))}"
             }

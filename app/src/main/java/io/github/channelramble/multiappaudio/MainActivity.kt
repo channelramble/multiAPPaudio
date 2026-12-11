@@ -124,6 +124,9 @@ class MainActivity : Activity() {
 
         /** Ticked: the apps that go back to 100% when they close. What is saved is the rest. */
         RESET("Reset when closed"),
+
+        /** Ticked: the background apps, which Music balance holds under the rest. */
+        BALANCE("Background apps"),
     }
 
     /** What the screen reads for itself, off the main thread (see [refreshReadings]). */
@@ -189,6 +192,16 @@ class MainActivity : Activity() {
     private lateinit var notificationSwitch: Switch
     private lateinit var boostSwitch: Switch
     private lateinit var resetOnCloseSwitch: Switch
+    private lateinit var balanceStatus: TextView
+    private lateinit var balanceSwitch: Switch
+    private lateinit var balanceBox: View
+    private lateinit var balanceAllow: View
+
+    /**
+     * The app to make a background app once Android has let the app measure sound ("" for
+     * none: the switch alone was turned on); null while nothing has been asked.
+     */
+    private var balanceWaiting: String? = null
     private lateinit var resetOnCloseBox: View
     private lateinit var resetOnCloseStatus: TextView
     private lateinit var stepValue: TextView
@@ -252,6 +265,60 @@ class MainActivity : Activity() {
             // Android stops asking; Setup then shows the command and the way to Settings.
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        if (savedInstanceState == null) balanceAsked(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        balanceAsked(intent)
+    }
+
+    /** The panel's balance button sent the user here: it can't ask for the permission itself. */
+    private fun balanceAsked(intent: Intent?) {
+        val pkg = intent?.getStringExtra(EXTRA_BALANCE) ?: return
+        intent.removeExtra(EXTRA_BALANCE)
+        if (Config.canMeasure(this)) {
+            config.setBalanced(pkg, true)
+            AudioControlService.volumesChanged(this)
+        } else {
+            askToMeasure(pkg)
+        }
+    }
+
+    /**
+     * Music balance needs Android's leave to measure how loud apps play. Says first what the
+     * prompt that follows is for: it asks about recording audio, and nothing is recorded.
+     */
+    private fun askToMeasure(pkg: String) {
+        balanceWaiting = pkg
+        show(
+            AlertDialog.Builder(this)
+                .setTitle("Let Multi-App Audio measure sound?")
+                .setMessage(
+                    "To balance music, the app has to measure how loud each app plays. Android only " +
+                        "allows that with the \"Record audio\" permission, the one a recording app asks " +
+                        "for, so that is what the next prompt says.\n\nMulti-App Audio doesn't use the " +
+                        "microphone, and it keeps no sound: it only reads how loud apps play, on this phone."
+                )
+                .setPositiveButton("Continue") { _, _ -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MEASURE) }
+                .setNegativeButton("Not now") { _, _ -> balanceWaiting = null }
+        )
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_MEASURE) return
+        val pkg = balanceWaiting
+        balanceWaiting = null
+        if (Config.canMeasure(this)) {
+            config.musicBalance = true
+            if (!pkg.isNullOrEmpty()) config.setBalanced(pkg, true)
+            AudioControlService.refresh(this)
+            AudioControlService.volumesChanged(this)
+        } else {
+            Toast.makeText(this, "Music balance stays off without it.", Toast.LENGTH_LONG).show()
+        }
+        render()
     }
 
     override fun onStart() {
@@ -287,6 +354,7 @@ class MainActivity : Activity() {
             outState.putString(KEY_PICKER, it.name)
             outState.putStringArrayList(KEY_TICKS, ArrayList(ticks))
         }
+        balanceWaiting?.let { outState.putString(KEY_BALANCE_WAITING, it) }
     }
 
     override fun onDestroy() {
@@ -299,6 +367,7 @@ class MainActivity : Activity() {
 
     /** Puts back what the last instance had open: the Read more sections, the scroll, a picker. */
     private fun restore(state: Bundle) {
+        balanceWaiting = state.getString(KEY_BALANCE_WAITING)
         state.getBooleanArray(KEY_FOLDS)?.forEachIndexed { i, open -> folds.getOrNull(i)?.open = open }
         val y = state.getInt(KEY_SCROLL)
         if (y > 0) {
@@ -515,6 +584,51 @@ class MainActivity : Activity() {
                             "runs only while app levels, the Android Auto or the call helpers need it, with a " +
                             "plain \"Helper running for …\" notification instead (its channel is \"Background " +
                             "helper\"), which still warns when the phone's media volume is 0."
+                    )
+                )
+            }
+        })
+
+        column.addView(card("Music balance") {
+            balanceStatus = statusLine().also { addView(it) }
+            addView(
+                summary(
+                    "Keeps music in the background: an app you choose is held at a steady level under " +
+                        "whatever else plays. Quiet songs come up, loud ones come down, and it follows " +
+                        "the main audio when that gets quieter or louder."
+                )
+            )
+            balanceSwitch = switch("Music balance", config.musicBalance) { on -> balanceSwitched(on) }
+            addView(balanceSwitch)
+            balanceAllow = flatButton("Allow measuring sound") { askToMeasure("") }.also { addView(it) }
+            balanceBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                addView(flatButton("Choose background apps") { pickApps(Pick.BALANCE) })
+            }
+            addView(balanceBox)
+            readMore {
+                addView(
+                    detail(
+                        "Choose the app that should stay in the background (your music app) here, or with " +
+                            "the balance button beside its speaker in the App volume panel. Set its level " +
+                            "as you like it; from then on that level is kept for you. The dot on its slider " +
+                            "shows where it is held right now. Every other app is left as it is."
+                    )
+                )
+                addView(
+                    detail(
+                        "Turning it on changes nothing at first: how the app sounds then is what it is " +
+                            "held to. It can't know a song before it plays, so the first second of a much " +
+                            "louder song is still loud, and a much quieter one takes a while to come up."
+                    )
+                )
+                addView(
+                    detail(
+                        "To measure how loud apps play, Android requires the \"Record audio\" permission. " +
+                            "Multi-App Audio doesn't use the microphone and keeps no sound. Games and a few " +
+                            "apps with special audio can't be measured; the music is then held as if they " +
+                            "weren't playing."
                     )
                 )
             }
@@ -894,6 +1008,18 @@ class MainActivity : Activity() {
             resetVolumes.visibility = if (changed.isEmpty()) View.GONE else View.VISIBLE
             notificationSwitch.isChecked = config.volumeNotification
             boostSwitch.isChecked = config.allowBoost
+            val canMeasure = Config.canMeasure(this)
+            val background = config.balancedPackages
+            setStatus(
+                balanceStatus,
+                MainStatus.balance(
+                    on = config.musicBalance, canMeasure = canMeasure,
+                    apps = background.map(::label).sorted(), trouble = service?.balanceTrouble,
+                ),
+            )
+            balanceSwitch.isChecked = config.musicBalance && canMeasure
+            balanceAllow.visibility = if (config.musicBalance && !canMeasure) View.VISIBLE else View.GONE
+            balanceBox.visibility = if (config.musicBalance && canMeasure) View.VISIBLE else View.GONE
             resetOnCloseSwitch.isChecked = config.resetOnClose
             resetOnCloseBox.visibility = if (config.resetOnClose) View.VISIBLE else View.GONE
             if (config.resetOnClose) resetOnCloseStatus.text = MainStatus.resetOnClose(config.keepOnClose.map(::label).sorted())
@@ -1155,6 +1281,21 @@ class MainActivity : Activity() {
         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 
+    /**
+     * The Music balance switch. On needs Android's leave to measure sound, asked for once; the
+     * switch stays off until it is given.
+     */
+    private fun balanceSwitched(on: Boolean) {
+        if (on && !Config.canMeasure(this)) {
+            askToMeasure("")
+        } else {
+            config.musicBalance = on
+            AudioControlService.refresh(this)
+            AudioControlService.volumesChanged(this)
+        }
+        render()
+    }
+
     /** "Reset all to 100%" undoes every level at once, boosts and mutes included, so it asks first. */
     private fun confirmReset() {
         show(
@@ -1195,6 +1336,7 @@ class MainActivity : Activity() {
             Pick.PASS_THROUGH -> config.passThroughPackages
             Pick.MUTE -> config.mutedPackages
             Pick.RESET -> config.keepOnClose
+            Pick.BALANCE -> config.balancedPackages
         }
         val app = applicationContext
         io.execute {
@@ -1225,6 +1367,14 @@ class MainActivity : Activity() {
                 Pick.RESET -> {
                     config.keepOnClose = apps.mapTo(HashSet()) { it.pkg } - chosen
                     render()
+                    AudioControlService.volumesChanged(this)
+                }
+                Pick.BALANCE -> {
+                    val before = config.balancedPackages
+                    for (pkg in chosen - before) config.setBalanced(pkg, true)
+                    for (pkg in before - chosen) config.setBalanced(pkg, false)
+                    render()
+                    AudioControlService.refresh(this)
                     AudioControlService.volumesChanged(this)
                 }
             }
@@ -1633,6 +1783,11 @@ class MainActivity : Activity() {
         private const val KEY_SCROLL = "scroll"
         private const val KEY_PICKER = "picker"
         private const val KEY_TICKS = "picker_ticks"
+        private const val KEY_BALANCE_WAITING = "balance_waiting"
+        private const val REQUEST_MEASURE = 2
+
+        /** An app to make a background app, from the panel's balance button (see balanceAsked). */
+        const val EXTRA_BALANCE = "balance_app"
 
         /**
          * One worker thread for every instance of the screen. A fold, rotation or dark mode switch
