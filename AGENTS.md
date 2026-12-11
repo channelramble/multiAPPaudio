@@ -270,10 +270,11 @@ feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr f
 (Android 16); earlier versions also on a Pixel 10 Pro Fold (Android 17).
 
 **In testing: 0.7.0** on the branch `music-balance`. `v0.7.0-rc1` (2026-12-10) had the first
-Music balance; `v0.7.0-rc2` and `v0.7.0-rc3` (2026-12-11) have the one described here, rc3
-with what the second review found. rc3 is the one to test: it was smoke-tested as published
-(checksum, certificate, the balance end to end) on the Android 17 emulator. No phone has had
-any of them.
+Music balance; `v0.7.0-rc2` to `v0.7.0-rc4` (2026-12-11) have the one described here, rc3
+with what the second review found, rc4 with what a bug-test pass of rc3 as published found on
+the Android 16 emulator (one thing: a held app raised above its own level and lowered again
+seconds later kept the raised own level). rc4 is the one to test. No phone has had any of
+them yet.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
@@ -304,7 +305,11 @@ an app the user had at 30% keeping its relation; the helper killed, and updated,
 holds an app; both apps paused and the music played alone later; the phone's volume changed
 under it; the balance switched off, and the permission taken away, while it holds an app; a
 held app's slider taken through 0 and dragged past its mark; a video that opens on a quiet
-second.
+second; with rc3 as published: the permission prompt from the panel's button, sixty quick
+taps on the notification's - / + (all counted), reset on closing for a background app, the
+music app closed while held and opened again under the video, the phone's volume at 0, two
+other apps at once, boost on a held app, a two-minute random soak (no crash, no error, the
+music never above its own level).
 
 **Not run anywhere yet:** a real phone; real music and video apps (do YouTube and YouTube
 Music normalise loudness as track volume or in their own processing? does YouTube keep one
