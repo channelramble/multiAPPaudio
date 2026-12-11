@@ -521,11 +521,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             muted = MixerStatus.muted(muted.map { labels.label(it.pkg) }, chosen = muted.all { it.pkg in known }),
             notifications = notificationsHint,
             balance = listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.let { background ->
-                val held = service?.balanceLevels.orEmpty()
+                // The ones whose slider now says how far under. Not a muted one: nothing of
+                // it is heard, wherever it is held.
+                val under = service?.balanceUnder.orEmpty()
                 MixerStatus.balance(
                     background.map { labels.label(it.pkg) }.sorted(),
-                    // Not a muted one: nothing of it is heard, wherever it is held.
-                    background.filter { it.pkg in held && config.level(it.pkg) > 0 }.map { labels.label(it.pkg) }.sorted(),
+                    background.filter { it.pkg in under && config.level(it.pkg) > 0 }.map { labels.label(it.pkg) }.sorted(),
                 )
             },
             balanceTrouble = service?.balanceTrouble,
@@ -657,10 +658,11 @@ class MixerPanel(private val context: Context, private val window: Window, priva
     private fun showBalance(row: Row, pkg: String) {
         val on = pkg in config.balancing && Config.canMeasure(context)
         val held = if (on) AudioControlService.instance?.balanceLevels?.get(pkg) else null
+        val under = held != null && AudioControlService.instance?.balanceUnder?.contains(pkg) == true
         val said = when {
             !on -> "Music balance for ${row.name}, off"
-            held == null -> "Music balance for ${row.name}, on"
-            else -> "Music balance for ${row.name}, on, holding it under what else plays"
+            under -> "Music balance for ${row.name}, on, holding it under what else plays"
+            else -> "Music balance for ${row.name}, on"
         }
         if (said != row.balanceSaid) {
             row.balanceSaid = said

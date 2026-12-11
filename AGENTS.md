@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 547 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 563 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -77,7 +77,7 @@ tools/autosync.sh          snapshots the working tree to GitHub (see "Auto-sync"
 | Read who plays what | `AudioDump` (parses `dumpsys audio` and `media.audio_flinger`), `ScanScheduler`, `PlaybackChanges`, `SessionIds`, `Packages`, `AppAudio` |
 | Hold each app's level | `AppVolumes` (which sessions get an effect, keep, repair, drop), `GainEffect` / `DynamicsGain`, `Levels`, `LeftoverEffects`, `Blocked` |
 | List apps for the UI | `ActiveApps`, `SessionWatcher` (media sessions; needs notification access) |
-| Music balance | `MusicBalance` (the control loop), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
+| Music balance | `MusicBalance` (the control loop), `HandLevel` (what a level set by hand means), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
 | Reset when an app closes | `ClosedApps` |
 | The car | `FocusProxy`, `FocusRequests`, `CarWatcher`, `AutoSwitchGuard`, `PassThroughPauses` |
 | Reports | `EventLog`, `ProblemReport`, `ReportRedactor` |
@@ -135,7 +135,8 @@ hang. Nothing else may touch the state: the screens read `@Volatile` snapshots.
    puts it on; 30 s after the other's last sound it is let go again. A hold is never above the
    app's own level. The screens show a held app at its held level (`Levels.shown`), and a level
    set while it is held goes through the helper (`AudioControlService.setLevelByHand`), which
-   makes it the app's new offset.
+   makes it the app's new offset (`HandLevel` has the rules; the app's own level is never
+   lowered that way).
 5. **The car.** With Android Auto projecting, `FocusProxy` takes audio focus for pass-through
    apps that play alone, since Android Auto only asks the car for audio when an app takes focus.
 
@@ -269,7 +270,8 @@ feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr f
 (Android 16); earlier versions also on a Pixel 10 Pro Fold (Android 17).
 
 **In testing: 0.7.0** on the branch `music-balance`. `v0.7.0-rc1` (2026-12-10) had the first
-Music balance; `v0.7.0-rc2` (2026-12-11) has the one described here. No phone has had either.
+Music balance; `v0.7.0-rc2` and `v0.7.0-rc3` (2026-12-11) have the one described here, rc3
+with what the second review found. No phone has had any of them.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
@@ -280,7 +282,12 @@ Music balance; `v0.7.0-rc2` (2026-12-11) has the one described here. No phone ha
   that one sounds, and comes back up half a minute after. Nothing to set; the slider of a held
   app shows where it is and sets how far under it stays (kept per app).
 * Two independent reviews of the code (one per design) and two rounds on emulators found the
-  bugs listed in the commits; all are fixed and tested. Unit tests: 547.
+  bugs listed in the commits; all are fixed and tested. Unit tests: 563. The second review's
+  main finds: two ways a held app's own level went up unasked (its slider taken through 0, or
+  dragged past where the hand came to rest), a tap during a paused video that became the
+  app's own level, a quiet first second of a video that took the music away for ten, and a
+  one-second sound that held the music for thirty with two background apps chosen. What a
+  level set by hand means is now one pure function, `core/HandLevel`, with its own tests.
 
 **Run on emulators (Android 16 and 17, 2026-12-10 and -11), with noise of known levels from
 test players** (details and numbers in `docs/RESEARCH.md`): the permission flow; measuring
@@ -309,8 +316,9 @@ the music comes back up 30 s after the other app's last sound (rc1 left it where
 the owner had accepted, but with nothing turned down beforehand there would be no way back);
 a background app is never played louder than its own level; an app the user had turned down
 by hand keeps that relation instead of the usual distance; moving a held app's slider changes
-how far under it is held, for good; and the level button on a held app puts both its level
-and that distance back to normal.
+how far under it is held, for good, also while the video is paused, unless it is pulled all
+the way up then, which lets it go; and the level button puts both an app's level and that
+distance back to normal.
 
 ## Backlog and open questions
 

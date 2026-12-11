@@ -618,9 +618,12 @@ the app keeps playing silently.
       the video started. A "song" 6 dB louder was down within a second; one 6 dB quieter came
       up 3.8 dB in 10 s and 5.2 dB in 20 s. The video paused: the music stayed for 30 s, then
       came up 2 dB a second, and the visualizers were gone. The next "video" 10 dB quieter,
-      after a pause of 2 s: the music was 6 dB further down 2 s after it started and within
-      1 dB of its place after 4 s. One 16 dB louder in the same player, with no pause: the
-      music came up over some 15 s. A sound of about a second from the other player: the
+      after a pause of 2 s: the music was 6 dB further down 2 s after it started, stayed
+      there until the video had played for 6 s (it may only have been a quiet beginning),
+      and was within 1 dB of its place a second later. A "video" that began with a second at
+      -50 dB and went on at -20 dB: the music went 6 dB under its usual place, not 25, and
+      was back 4 s after. One 16 dB louder in the same player, with no pause: the music came
+      up over some 15 s. A sound of about a second from the other player: the
       music went down, was on its way back some 3 s after the sound ended, and at its own
       level about 9 s after it began. The music started under a video that already played:
       its effect was at the last held gain before its first sound. Started under a player
@@ -631,7 +634,12 @@ the app keeps playing silently.
       helper killed, and replaced by an update, while it held the music: the new one put its
       effect on at the held gain. The phone's volume moved by 4 and 8 steps: the video's
       loudness read within 0.8 dB of before. An app at 30% by hand: untouched for 11 s of
-      both playing, then held at that very level, 4.9 dB under the video.
+      both playing, then held at that very level, 4.9 dB under the video. A held app (own
+      level 47%) dragged down to nothing and back up to 30%, and up to 80% and back to 33%:
+      held there each time, its own level still 47%. One tap on + while the video was paused:
+      held 1% higher, own level untouched; dragged to the top while it was paused: at its own
+      level at once, and under the video again when that played on. Muted before the video
+      started and unmuted during it: at its held level from the first step.
     * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation
       as the track's volume (then it is counted, see above) or inside their own audio
       processing (then it is in the reading anyway); and how any of this sounds, since the

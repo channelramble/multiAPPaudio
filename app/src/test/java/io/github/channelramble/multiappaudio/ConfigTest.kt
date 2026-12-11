@@ -217,18 +217,21 @@ class ConfigTest {
     }
 
     @Test
-    fun unmutingGoesBackToTheLevelFromBefore() {
+    fun unmutingGoesBackToTheLevelFromBeforeAndNeverTo100ByItself() {
         config.setLevel("music", 40)
-        config.unmute("music")
+        config.unmute("music", 25)
         assertEquals("not muted: nothing to do", 40, config.level("music"))
-        config.toggleMute("music")
+        config.mute("music")
         assertEquals(0, config.level("music"))
-        config.unmute("music")
+        config.mute("music")
+        assertEquals("muted already: still muted, and the level to come back to is kept", 0, config.level("music"))
+        config.unmute("music", 25)
         assertEquals(40, reopened().level("music"))
-        // Turned down to nothing with the slider: there is no level from before.
+        // Turned down to nothing with the slider: there is no level from before. The control
+        // that brings it back asks for 25%: that, and not the 100% the mute button would give.
         config.setLevel("music", 0)
-        config.unmute("music")
-        assertEquals(100, config.level("music"))
+        config.unmute("music", 25)
+        assertEquals(25, config.level("music"))
     }
 
     @Test

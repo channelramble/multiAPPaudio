@@ -22,6 +22,8 @@ or been heard by anyone. How it sounds is yours to judge.
   Tapping its percentage should put it back to normal.
 - **Pause the video:** nothing should change for half a minute; then the music should come back
   up to its own level over a few seconds. Play the video again and it should dip again.
+  Impatient? Pull the music's slider all the way up while the video is paused: you should
+  have it back at once, and it should still dip under the next video.
 - **Start the music while a video already plays:** it should start under the video, not at
   full level.
 - **A music app you had turned down by hand** (say to 30%) before turning the balance on should
@@ -30,6 +32,11 @@ or been heard by anyone. How it sounds is yours to judge.
 - **Off:** tap the button again; the app should be back at its own level.
 - If it does nothing, or does the wrong thing, **Copy report** on the main screen has what it
   measured; `adb shell setprop log.tag.MAABalance DEBUG` makes it log each second.
+- Since rc2 (a second reading of the code by someone who hadn't written it): moving a held
+  app's slider through 0, or past where you meant to stop, no longer raises the app's own
+  level; a tap on - / + while the video is paused changes how far under the music is held and
+  not its own level; a video that opens on a quiet second no longer takes the music away for
+  ten; tapping the percentage resets how far under at any time.
 - From an earlier test build, still to try: **Playing / Paused** as a button, and mute and the
   percentage looking like buttons.
 <!-- End of the test-build part. -->

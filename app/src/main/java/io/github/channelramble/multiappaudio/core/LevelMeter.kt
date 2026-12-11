@@ -162,6 +162,9 @@ class LevelMeters(private val factory: LevelMeterFactory, private val log: Event
     /** The metered sessions and the apps that play there. */
     fun sessions(): Map<Int, String> = meters.mapValues { it.value.pkg }
 
+    /** The sessions Android refused a meter on, of those last asked for. */
+    fun refused(): Set<Int> = refusals.keys.toSet()
+
     /** The apps among [pkgs] that play only on sessions Android refused a meter on. */
     fun unmeasured(pkgs: Set<String>): Set<String> =
         refusals.values.mapTo(HashSet()) { it.pkg }.filterTo(HashSet()) { it in pkgs } - meters.values.mapTo(HashSet()) { it.pkg }

@@ -48,10 +48,12 @@ class MusicBalance(
 
     /**
      * A background app that plays, at one step. [level]: how loud its sound is as the app makes
-     * it, or null when nothing came through this moment or it can't be measured. [own]: the gain
-     * of its own level, the one it plays at alone.
+     * it, or null when nothing came through this moment. [own]: the gain of its own level, the
+     * one it plays at alone. [measured]: whether [level] is a reading at all; when it isn't (no
+     * meter on the app, or one that has only just gone on), null says nothing about whether the
+     * app can be heard.
      */
-    class Sound(val level: Float?, val own: Float)
+    class Sound(val level: Float?, val own: Float, val measured: Boolean = true)
 
     private class Background {
         /** How far under the primary audio it is held; null until its first time under one. */
@@ -84,6 +86,12 @@ class MusicBalance(
         /** Whether the user let it go ([release]): it isn't held again until the primary audio is next heard. */
         var free = false
 
+        /** Whether it was put where it is before it played ([prime]), and hasn't played under the primary since. */
+        var primed = false
+
+        /** Where it was last held before the primary audio now playing began (see [EARLY_MS]). */
+        var anchor: Float? = null
+
         /** How long it has played under the primary while its offset is being found. */
         var adoptMs = 0L
     }
@@ -97,6 +105,9 @@ class MusicBalance(
     /** How long the primary audio now playing has been heard: its loudness is found quickly at first. */
     private var acquiredMs = 0L
 
+    /** The same, counted further: for [EARLY_MS] it isn't taken to be much quieter than the last. */
+    private var startedMs = 0L
+
     /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
     private var soundedMs = 0L
 
@@ -105,6 +116,9 @@ class MusicBalance(
 
     /** Until when what is held stays held without primary audio being heard (see [step]). */
     private var graceUntil = NEVER
+
+    /** Whether that moment was given and nothing was heard in it: it isn't given again for the same hold. */
+    private var graceSpent = false
 
     private var lastAt = NEVER
 
@@ -135,14 +149,31 @@ class MusicBalance(
         val running = lastAt != NEVER && now - lastAt in 0..MAX_STEP_MS
         val dt = if (running) now - lastAt else 0L
         lastAt = now
+        if (graceUntil != NEVER && now >= graceUntil) {
+            graceSpent = true // unless the primary audio is heard, below
+            graceUntil = NEVER
+        }
         if (!running) {
             for (app in apps.values) app.heardMs = 0
             // The steps start with something held (it was paused, or the helper restarted): what
-            // it was held under may be about to be heard again. It is given a moment.
-            if (busy) graceUntil = now + GRACE_MS
+            // it was held under may be about to be heard again. It is given a moment, once: an
+            // app that plays in short bursts would otherwise be given one with every burst,
+            // and never be let go.
+            if (busy && !graceSpent) graceUntil = now + GRACE_MS
         }
         val primarySound = primaryDb?.takeIf { it > PRIMARY_GATE_DB }
-        if (primarySound != null) hearPrimary(now, primarySound, dt)
+        if (primarySound != null) {
+            hearPrimary(now, primarySound, dt)
+            // An app that was put where it is before it played: the other app has been playing
+            // without it for who knows how long. No passing sound, then.
+            for (pkg in background.keys) {
+                val app = apps[pkg] ?: continue
+                if (app.primed) {
+                    app.primed = false
+                    soundedMs = HOLD_MS
+                }
+            }
+        }
         val heard = heardAt != NEVER && now - heardAt < holdMs()
         val under = heard || (graceUntil != NEVER && now < graceUntil)
         val p = primary.takeIf { heard }
@@ -158,20 +189,30 @@ class MusicBalance(
             val level = sound.level?.takeIf { it > GATE_DB }
             if (level != null) hear(app, level, dt)
             gains[pkg] = when {
-                // Muted: nothing of it is heard, so nothing is moved; it only isn't kept held.
-                sound.own <= AppVolumes.MIN_DB -> {
-                    if (!under) letGo(app)
-                    app.gain
+                sound.own <= AppVolumes.MIN_DB -> when {
+                    // Muted, and nothing to hold it under: it isn't kept held.
+                    !under || app.free -> {
+                        letGo(app)
+                        null
+                    }
+                    // Muted: nothing of it is heard. Where it would be held is worked out all
+                    // the same (against full level: what it comes back to isn't known here, and
+                    // AppVolumes never plays it above that), so that it is there when unmuted.
+                    app.offset != null -> tuck(app, 0f, sounding = false, measured = true, p, primarySound != null, dt)
+                    else -> app.gain
                 }
-                under && !app.free -> tuck(app, sound.own, level != null, p, primarySound != null, dt)
+                under && !app.free -> tuck(app, sound.own, level != null, sound.measured, p, primarySound != null, dt)
                 else -> release(app, sound.own, dt)
             }
         }
+        if (!busy) graceSpent = false
         return gains
     }
 
     /** The primary audio sounds, or did a moment ago: where [app] is held under it now. */
-    private fun tuck(app: Background, own: Float, sounding: Boolean, p: Float?, primarySounds: Boolean, dt: Long): Float? {
+    private fun tuck(
+        app: Background, own: Float, sounding: Boolean, measured: Boolean, p: Float?, primarySounds: Boolean, dt: Long,
+    ): Float? {
         val m = app.loud
         if (p != null && m != null) {
             val settled = app.heardMs >= SETTLE_MS && acquiredMs >= SETTLE_MS
@@ -201,18 +242,26 @@ class MusicBalance(
             }
         }
         val offset = app.offset
+        val computed = if (p == null || m == null || offset == null) null else {
+            // The primary's first seconds are often its quietest (a fade in, the silence before
+            // the first word), and the way back up is slow: for that long the music isn't
+            // taken much further down than where it was held under the last one.
+            val floor = if (startedMs < EARLY_MS) (app.anchor ?: (own - FIRST_ANCHOR_DB)) - EARLY_DROP_DB else null
+            (p - offset - m).let { if (floor != null) maxOf(it, floor) else it }
+        }
         val target = when {
             app.pin != null -> app.pin
-            p == null || m == null || offset == null -> app.gain // nothing to go by: it stays where it is, held or not
-            // The primary's first moment says little about how loud it is (a fade in, a jingle):
-            // an app that is held somewhere already waits there until it does.
+            computed == null -> app.gain // nothing to go by: it stays where it is, held or not
+            // The primary's first moment says even less: an app that is held somewhere already
+            // waits there for it.
             app.wait && acquiredMs < FIRST_MS -> app.gain
-            else -> p - offset - m
+            else -> computed
         } ?: return app.gain
         val to = target.coerceIn(minOf(MIN_GAIN_DB, own), own) // never louder than its own level
         val from = app.gain ?: own
-        // What nobody hears move, and what the user moved, is there at once.
-        val gain = if (!sounding || app.jump) to else towards(from, to, dt)
+        // What nobody hears move, and what the user moved, is there at once. An app that
+        // isn't measured this moment may well be heard: it moves like one that is.
+        val gain = if (app.jump || (!sounding && measured)) to else towards(from, to, dt)
         if (sounding && gain - to > HURRY_DB) hurry = true
         app.jump = false
         app.gain = gain
@@ -235,6 +284,7 @@ class MusicBalance(
         app.gain = null
         app.pin = null
         app.jump = false
+        app.primed = false
         app.adoptMs = 0
     }
 
@@ -261,6 +311,7 @@ class MusicBalance(
 
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
         for (app in apps.values) app.free = false
+        graceSpent = false
         // Very faint sound counts as faint, not as fainter still: the music isn't taken to nothing.
         val sound = heardDb.coerceIn(PRIMARY_MIN_DB, 0f)
         val level = primary
@@ -291,6 +342,7 @@ class MusicBalance(
             }
         }
         acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
+        startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
     }
@@ -302,8 +354,12 @@ class MusicBalance(
      */
     fun primaryStarted() {
         acquiredMs = 0
+        startedMs = 0
         primaryQuietMs = 0
-        for (app in apps.values) app.wait = app.gain != null
+        for (app in apps.values) {
+            app.wait = app.gain != null
+            app.anchor = app.last
+        }
     }
 
     /**
@@ -315,6 +371,7 @@ class MusicBalance(
         primary = null
         primaryQuietMs = 0
         acquiredMs = 0
+        startedMs = 0
         soundedMs = 0
         heardAt = NEVER
         if (busy) graceUntil = now + GRACE_MS
@@ -353,18 +410,27 @@ class MusicBalance(
     fun heardWithin(now: Long, ms: Long): Boolean = heardAt != NEVER && now - heardAt in 0 until ms
 
     /**
+     * Whether [pkg] is held under something that was heard, and not so long ago that it is
+     * about to be let go: only then does a level set by hand say how far under that it
+     * belongs. Held on the strength of a guess (before its first sound under a player that
+     * may be silent), or on its way back up, it doesn't.
+     */
+    fun holding(pkg: String, now: Long): Boolean =
+        apps[pkg]?.let { it.gain != null && !it.free } == true && heardAt != NEVER && now - heardAt in 0 until holdMs()
+
+    /**
      * Another app plays while the background apps [pkgs] don't: each goes where it was last
      * held, so that it starts there and not at its own level for a second. Whether the other
      * app can be heard isn't known here; [step] lets them go again if it can't.
      */
     fun prime(pkgs: Collection<String>) {
-        if (pkgs.isEmpty()) return
-        // It has played without them for who knows how long: no passing sound.
-        soundedMs = HOLD_MS
         for (pkg in pkgs) {
             val app = apps[pkg] ?: continue
             app.free = false
-            if (app.gain == null && app.offset != null) app.gain = app.last
+            if (app.gain == null && app.offset != null && app.last != null) {
+                app.gain = app.last
+                app.primed = true
+            }
         }
     }
 
@@ -378,6 +444,7 @@ class MusicBalance(
         app.pin = gain
         app.gain = gain
         app.last = gain
+        app.free = false
     }
 
     /** [pkg] goes back to the offset every app starts with, at once if it is held. */
@@ -409,6 +476,7 @@ class MusicBalance(
         soundedMs = 0
         heardAt = NEVER
         graceUntil = NEVER
+        graceSpent = false
     }
 
     /** Each app's offset, to be saved and passed in again after a restart. */
@@ -500,6 +568,15 @@ class MusicBalance(
 
         /** Silence this long before the primary audio sounds again, and it is found anew (see [primaryStarted]). */
         const val REACQUIRE_GAP_MS = 4_000L
+
+        /**
+         * For this long after the primary audio began, a background app isn't taken more than
+         * [EARLY_DROP_DB] under where it was held under the last one; one that was never held
+         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this.
+         */
+        const val EARLY_MS = 6_000L
+        const val EARLY_DROP_DB = 6f
+        const val FIRST_ANCHOR_DB = 12f
 
         /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
         const val MIN_HOLD_MS = 2_500L
