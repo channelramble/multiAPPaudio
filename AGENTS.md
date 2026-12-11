@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 563 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 564 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -273,8 +273,11 @@ feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr f
 Music balance; `v0.7.0-rc2` to `v0.7.0-rc4` (2026-12-11) have the one described here, rc3
 with what the second review found, rc4 with what a bug-test pass of rc3 as published found on
 the Android 16 emulator (one thing: a held app raised above its own level and lowered again
-seconds later kept the raised own level). rc4 is the one to test. No phone has had any of
-them yet.
+seconds later kept the raised own level). rc4 ran on the Pixel 10 Pro Fold (Android 17) with
+the real YouTube and YouTube Music on 2026-12-11 and did what it does on the emulators (see
+`docs/RESEARCH.md`); `v0.7.0-rc5` only keeps the music from going a little too far down in
+the first moment of a video that resumes, seen there. rc5 is the one to test. The Motorola
+has not had any of them, and nobody has judged it by ear yet.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
@@ -285,7 +288,7 @@ them yet.
   that one sounds, and comes back up half a minute after. Nothing to set; the slider of a held
   app shows where it is and sets how far under it stays (kept per app).
 * Two independent reviews of the code (one per design) and two rounds on emulators found the
-  bugs listed in the commits; all are fixed and tested. Unit tests: 563. The second review's
+  bugs listed in the commits; all are fixed and tested. Unit tests: 564. The second review's
   main finds: two ways a held app's own level went up unasked (its slider taken through 0, or
   dragged past where the hand came to rest), a tap during a paused video that became the
   app's own level, a quiet first second of a video that took the music away for ten, and a
@@ -311,9 +314,8 @@ music app closed while held and opened again under the video, the phone's volume
 other apps at once, boost on a held app, a two-minute random soak (no crash, no error, the
 music never above its own level).
 
-**Not run anywhere yet:** a real phone; real music and video apps (do YouTube and YouTube
-Music normalise loudness as track volume or in their own processing? does YouTube keep one
-audio session from video to video?); how it sounds, and so whether the offset of
+**Not run anywhere yet:** the Motorola; whether YouTube keeps one audio session from video
+to video; how it sounds, and so whether the offset of
 `MusicBalance.DEFAULT_OFFSET_DB` and the speeds are right by ear, and whether a gain moved in
 steps can be heard as steps; Bluetooth and the car; Android ducking the music under a
 navigation prompt; an equalizer app's effect on the primary's session; touch feedback on the
