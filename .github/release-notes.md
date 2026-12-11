@@ -15,8 +15,12 @@ or been heard by anyone. How it sounds is yours to judge.
   The first time, the app opens to ask for a permission (see below for why). Playing alone, the
   music should stay exactly as loud as it was.
 - **Start a video in another app:** the music should dip under it within about a second, and
-  its slider should show where it now is. Over the next songs, a louder one should come down
-  within a second or so and a quieter one come up over some seconds.
+  its slider should show where it now is, around 30% for a loud track under a talk. It should
+  stay there through the whole song: a louder part should bring it down within a second, and
+  the intro, a break or the ending should not bring it back up (this is what changed in rc6;
+  before, quiet parts were turned up to 60 or 70%). A song you have played under a video
+  before should be right from its first second; a quieter one you haven't should come up over
+  a minute or two.
 - **Too loud or too quiet under the video?** Move the music's slider while both play. It should
   stay that far under the video from then on, also for the next song and the next video.
   Tapping its percentage should put it back to normal.
@@ -47,12 +51,16 @@ or been heard by anyone. How it sounds is yours to judge.
 - **Music balance.** Keeps music in the background, with nothing to set. Choose your music app
   (the balance button beside its speaker in the panel, or **Music balance** on the main
   screen). Alone, it plays at its own level as always. When a video or a podcast starts in
-  another app, the music dips under it within about a second and is kept there: a louder song
-  comes down, a quieter one comes up, and a quieter or louder video takes the music with it.
+  another app, the music dips under it within about a second and is kept there. Each song is
+  held by its loud parts all the way through, so a louder song comes down and a quiet intro or
+  break isn't turned up; it remembers how loud each track gets (as a code, not its title), so
+  a song heard before is right from its first second. A quieter or louder video takes the
+  music with it.
   Half a minute after the other app has gone quiet, the music comes back up. While it is held,
   the music's slider shows where it is, and moving it sets how far under it stays from then
-  on; tapping its percentage puts it back to normal. Every other app is left alone. It can't
-  know a song before it plays, so the first moment of a much louder song is still loud. To
+  on; tapping its percentage puts it back to normal. Every other app is left alone. A song it
+  has never heard can't be known before it plays, so the first moment of a much louder one is
+  still loud. To
   measure how loud apps play, Android requires the Record audio permission, which the app asks
   for when you turn this on; it doesn't use the microphone and keeps no sound. Games and apps
   with low-latency or direct audio can't be measured.

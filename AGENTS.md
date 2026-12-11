@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 564 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 585 at the last count
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -77,7 +77,7 @@ tools/autosync.sh          snapshots the working tree to GitHub (see "Auto-sync"
 | Read who plays what | `AudioDump` (parses `dumpsys audio` and `media.audio_flinger`), `ScanScheduler`, `PlaybackChanges`, `SessionIds`, `Packages`, `AppAudio` |
 | Hold each app's level | `AppVolumes` (which sessions get an effect, keep, repair, drop), `GainEffect` / `DynamicsGain`, `Levels`, `LeftoverEffects`, `Blocked` |
 | List apps for the UI | `ActiveApps`, `SessionWatcher` (media sessions; needs notification access) |
-| Music balance | `MusicBalance` (the control loop), `HandLevel` (what a level set by hand means), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
+| Music balance | `MusicBalance` (the control loop), `HandLevel` (what a level set by hand means), `TrackMemory` (how loud each track gets), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
 | Reset when an app closes | `ClosedApps` |
 | The car | `FocusProxy`, `FocusRequests`, `CarWatcher`, `AutoSwitchGuard`, `PassThroughPauses` |
 | Reports | `EventLog`, `ProblemReport`, `ReportRedactor` |
@@ -130,8 +130,10 @@ hang. Nothing else may touch the state: the screens read `@Volatile` snapshots.
    The panel changes levels through `Config`, then `AudioControlService.volumesChanged`.
 4. **Music balance.** A background app alone plays at its own level and nothing is measured.
    While another app plays media too, a 200 ms step reads a `Visualizer` on both apps'
-   sessions, `MusicBalance` works out the gain that puts the background app its offset (6 dB
-   unless the user moved its slider while held) under the other, and `AppVolumes.applyHolds`
+   sessions, `MusicBalance` works out the gain that puts the loud parts of the background
+   app's track its offset (4.5 dB unless the user moved its slider while held) under the
+   other (a track is judged by its loudest tenth and held to that all through; `TrackMemory`
+   keeps how loud each track gets, by a hash of its name), and `AppVolumes.applyHolds`
    puts it on; 30 s after the other's last sound it is let go again. A hold is never above the
    app's own level. The screens show a held app at its held level (`Levels.shown`), and a level
    set while it is held goes through the helper (`AudioControlService.setLevelByHand`), which
@@ -276,8 +278,12 @@ the Android 16 emulator (one thing: a held app raised above its own level and lo
 seconds later kept the raised own level). rc4 ran on the Pixel 10 Pro Fold (Android 17) with
 the real YouTube and YouTube Music on 2026-12-11 and did what it does on the emulators (see
 `docs/RESEARCH.md`); `v0.7.0-rc5` only keeps the music from going a little too far down in
-the first moment of a video that resumes, seen there. rc5 is the one to test. The Motorola
-has not had any of them, and nobody has judged it by ear yet.
+the first moment of a video that resumes, seen there. The owner then listened to rc5 (a talk
+in YouTube over a drum and bass track in YouTube Music): good around 30%, too loud when the
+quiet parts of the song were turned up to 60 or 70%. `v0.7.0-rc6` answers that: a track is
+judged by its loud parts and held to that all the way through, each track's loudness is
+remembered, and the starting offset is the one that gave "around 30%" (4.5 dB). rc6 is the
+one to test. The Motorola has not had any of them.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
@@ -288,7 +294,7 @@ has not had any of them, and nobody has judged it by ear yet.
   that one sounds, and comes back up half a minute after. Nothing to set; the slider of a held
   app shows where it is and sets how far under it stays (kept per app).
 * Two independent reviews of the code (one per design) and two rounds on emulators found the
-  bugs listed in the commits; all are fixed and tested. Unit tests: 564. The second review's
+  bugs listed in the commits; all are fixed and tested. Unit tests: 585. The second review's
   main finds: two ways a held app's own level went up unasked (its slider taken through 0, or
   dragged past where the hand came to rest), a tap during a paused video that became the
   app's own level, a quiet first second of a video that took the music away for ten, and a
@@ -334,9 +340,8 @@ distance back to normal.
 
 ## Backlog and open questions
 
-* Music balance: remember each track's loudness (by a hash of its media-session metadata) so a
-  song heard before starts at the right level; use the DynamicsProcessing limiter as a ceiling
-  for the first second of a louder song; a setting for how long the music waits before it
+* Music balance: use the DynamicsProcessing limiter as a ceiling for the first second of a
+  louder song never heard before; a setting for how long the music waits before it
   comes back up, if 30 s turns out wrong in use; a way to see and set "how far under" as a
   number, if the slider alone confuses. The other app's loudness is only known about half a
   second after it starts (a scan, then on Android 12 to 16 one more reading of AudioFlinger's

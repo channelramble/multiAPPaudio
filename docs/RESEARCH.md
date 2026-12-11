@@ -659,7 +659,23 @@ the app keeps playing silently.
       was in its place half a second after the first sound. The music paused and started
       again under the talk: at its held gain from the first step. The helper took 1.9% of one
       core while it held the music, measured over 30 s with none of its screens open.
-    * Not known yet: how it sounds to its owner (nobody has listened with this in mind yet),
+    * **[reported by the owner, 2026-12-11, Pixel, rc5]** A talk over a drum and bass track:
+      right "around 30%", too loud in "some parts of the song" where the music stood at 60 to
+      70%. **[observed in the log of the same kind of session]** Those are the song's quiet
+      parts: its intro read -26 dB, a part before the drop -16.5 dB, the drop -11 dB, and rc5's
+      estimate of "how loud this music is" followed each within seconds, so the quiet parts
+      were turned up by what they were quieter. From rc6 a track is judged by the level its
+      loudest tenth reaches and held to that; the estimate comes down no faster than 4 dB a
+      minute, and only as far as that level. The numbers above for "a song 6 dB quieter came
+      up 3.8 dB in 10 s" describe the builds before it. **[observed: Android 16 emulator,
+      rc6's code]** under a "talk" at -19 dB, a "song" never heard before with an intro at
+      -22 dB, a drop at -11, a break at -18: 25% all the way through, where the last track
+      had left it (a track's first half minute doesn't bring the estimate down). The next
+      track, never heard, at -16 all through: 26% after 35 s, 42% after 95 s. The first one
+      again, on its intro: 24% within six seconds and through the intro, from what was
+      remembered of it (a hash and -10.5 dB, in a file of its own). A track skipped after
+      45 s of its intro was not remembered, and was not turned up the next time.
+    * Not known yet: how rc6 sounds to its owner,
       and whether a gain moved in steps of 1.6 dB every 50 ms can be heard as steps. Not run:
       Bluetooth, the car, the Motorola.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no

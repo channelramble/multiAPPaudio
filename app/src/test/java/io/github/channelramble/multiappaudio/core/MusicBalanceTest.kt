@@ -106,10 +106,11 @@ class MusicBalanceTest {
         val balance = held()
         // The next track, never heard before, 6 dB quieter all the way through: 4 dB a minute.
         balance.trackChanged("music", "next", known = null)
-        val soon = balance.play(10_000, music = -20f, video = -20f)!!
-        assertTrue("not a jump: $soon", soon in -14.1f..-13f)
-        near(-10f, balance.play(50_000, music = -20f, video = -20f), 0.7f)
-        near(-8f, balance.play(60_000, music = -20f, video = -20f), 0.7f)
+        // Not at all in its first half minute, which may be its intro,
+        near(-14f, balance.play(30_000, music = -20f, video = -20f), 0.2f)
+        // then 4 dB a minute, as far as it is quieter.
+        near(-12f, balance.play(30_000, music = -20f, video = -20f), 0.7f)
+        near(-8f, balance.play(90_000, music = -20f, video = -20f), 0.7f)
     }
 
     @Test
@@ -290,7 +291,7 @@ class MusicBalanceTest {
         near(-14f, balance.play(30_000, music = -20f, video = -20f), 0.2f)
         // after a second of silence the next song is judged by itself, and comes up (slowly).
         balance.play(1_000, music = null, video = -20f)
-        assertTrue(balance.play(60_000, music = -20f, video = -20f)!! > -11f)
+        assertTrue(balance.play(90_000, music = -20f, video = -20f)!! > -11f)
     }
 
     @Test

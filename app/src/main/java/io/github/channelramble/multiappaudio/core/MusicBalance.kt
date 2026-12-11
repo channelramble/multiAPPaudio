@@ -372,6 +372,8 @@ class MusicBalance(
             // get about as loud as most music does.
             level == null -> app.loud = maxOf(sound, app.known ?: app.usual)
             sound >= level -> app.loud = level + (sound - level) * share(dt, RISE_MS)
+            // A track's first half minute is its intro as often as not: it proves nothing yet.
+            app.heardWhole < INTRO_S -> Unit
             else -> {
                 // Down, slowly, as far as this track's loud parts as they are known so far.
                 // What was known of it from before holds for its first minute (its intro);
@@ -732,6 +734,9 @@ class MusicBalance(
         const val MIN_TRACK_S = 30
         const val WHOLE_SHARE = 0.6f
         const val WHOLE_S = 150f
+
+        /** For this many seconds from its start a track doesn't bring the estimate down at all. */
+        const val INTRO_S = 30
 
         /** For how much of a track what was known of it from before stands, before what is heard of it does. */
         const val KNOWN_HOLDS_S = 60
