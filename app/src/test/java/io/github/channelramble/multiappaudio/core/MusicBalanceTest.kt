@@ -17,11 +17,13 @@ class MusicBalanceTest {
      * Plays [music] (the background app's sound; its own level is [own]) under [video] for
      * [ms], and returns where the music is held at the end: null for its own level.
      */
-    private fun MusicBalance.play(ms: Long, music: Float?, video: Float? = null, own: Float = 0f, pkg: String = "music"): Float? {
+    private fun MusicBalance.play(
+        ms: Long, music: Float?, video: Float? = null, own: Float = 0f, pkg: String = "music", measured: Boolean = true,
+    ): Float? {
         var gain: Float? = null
         repeat((ms / step).toInt()) {
             now += step
-            gain = step(now, mapOf(pkg to MusicBalance.Sound(music, own)), video)[pkg]
+            gain = step(now, mapOf(pkg to MusicBalance.Sound(music, own, measured)), video)[pkg]
         }
         return gain
     }
@@ -147,7 +149,10 @@ class MusicBalanceTest {
         // under it after a few seconds, not after half a minute.
         balance.primaryStarted()
         near(-14f, balance.play(400, music = -14f, video = -30f), 0.1f) // its first moment proves nothing
-        assertTrue(balance.play(4_000, music = -14f, video = -30f)!! < -21.5f)
+        // For its first seconds, which may only be its quiet beginning, part of the way,
+        near(-14f - MusicBalance.EARLY_DROP_DB, balance.play(3_000, music = -14f, video = -30f), 0.3f)
+        // and all of it once it has gone on like that.
+        near(-24f, balance.play(MusicBalance.EARLY_MS, music = -14f, video = -30f), 1f)
         near(-24f, balance.play(20_000, music = -14f, video = -30f))
     }
 
@@ -155,7 +160,28 @@ class MusicBalanceTest {
     fun soundAfterALongSilenceIsFoundQuicklyToo() {
         val balance = held()
         balance.play(MusicBalance.REACQUIRE_GAP_MS + 1_000, music = -14f)
-        assertTrue(balance.play(4_000, music = -14f, video = -30f)!! < -21.5f)
+        near(-14f - MusicBalance.EARLY_DROP_DB, balance.play(3_000, music = -14f, video = -30f), 0.3f)
+        near(-24f, balance.play(MusicBalance.EARLY_MS, music = -14f, video = -30f), 1f)
+    }
+
+    @Test
+    fun aQuietFirstSecondDoesNotTakeTheMusicAway() {
+        val balance = held()
+        balance.play(60_000, music = -14f)
+        pass(600_000)
+        // The next video opens on a second of room tone before the first word. Without a
+        // limit the music would be taken 25 dB down at once, and be ten seconds coming back.
+        val quiet = balance.play(1_000, music = -14f, video = -50f)!!
+        assertTrue("no further than a little under where it was last held: $quiet", quiet >= -14f - MusicBalance.EARLY_DROP_DB - 0.1f)
+        near(-14f, balance.play(5_000, music = -14f, video = -20f), 1f)
+    }
+
+    @Test
+    fun theVeryFirstTimeAQuietBeginningIsLimitedToo() {
+        val balance = MusicBalance()
+        balance.play(2_000, music = -14f)
+        val quiet = balance.play(1_000, music = -14f, video = -50f)!!
+        assertTrue("$quiet", quiet >= -MusicBalance.FIRST_ANCHOR_DB - MusicBalance.EARLY_DROP_DB - 0.1f)
     }
 
     @Test
@@ -194,6 +220,38 @@ class MusicBalanceTest {
         // And isn't kept held once the video is long gone.
         assertNull(balance.play(40_000, music = -2f, own = AppVolumes.MIN_DB))
         assertFalse(balance.busy)
+    }
+
+    @Test
+    fun unmutedUnderAVideoItIsUnderItAlready() {
+        val balance = MusicBalance(offsets = mapOf("music" to 8f))
+        // Muted before the video began, and through its beginning.
+        balance.play(2_000, music = -14f, own = AppVolumes.MIN_DB)
+        near(-14f, balance.play(5_000, music = -14f, video = -20f, own = AppVolumes.MIN_DB), 0.3f)
+        // Unmuted: no moment at its own level first.
+        near(-14f, balance.play(200, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun aMutedAppThatWasNeverHeldIsNotDecidedFor() {
+        // How far under it belongs may yet be what the user had set by hand: not while muted.
+        val balance = MusicBalance()
+        assertNull(balance.play(20_000, music = -14f, video = -20f, own = AppVolumes.MIN_DB))
+        assertEquals(emptyMap<String, Float>(), balance.offsets())
+    }
+
+    @Test
+    fun whileItIsNotMeasuredItDoesNotJumpUp() {
+        val balance = held()
+        // A quiet song, still on its way up when the track changes and its meter is new.
+        val before = balance.play(2_000, music = -24f, video = -20f)!!
+        val after = balance.play(200, music = null, video = -20f, measured = false)!!
+        assertTrue("a small step at most: $before -> $after", after - before <= 0.5f)
+        // Measured and silent, nobody hears it move.
+        val silent = held()
+        silent.play(15_000, music = -24f, video = -20f)
+        val lagging = silent.held("music")!!
+        assertTrue(silent.play(200, music = null, video = -20f)!! >= lagging)
     }
 
     @Test
@@ -278,6 +336,42 @@ class MusicBalanceTest {
         // A much louder one, an hour later: not measured against the old one's loudness.
         pass(3_600_000)
         near(-4f, balance.play(4_000, music = -14f, video = -10f), 1f)
+    }
+
+    @Test
+    fun anAppThatOnlyWaitsDoesNotMakeAShortSoundALongOne() {
+        // Two background apps chosen; only the music plays. The radio is put where it was
+        // last held while the other app sounds, as it would be, but it never plays.
+        val balance = MusicBalance(offsets = mapOf("music" to 8f, "radio" to 8f), last = mapOf("radio" to -12f))
+        balance.play(2_000, music = -14f)
+        balance.prime(listOf("radio"))
+        assertNotNull(balance.play(1_000, music = -14f, video = -20f))
+        balance.prime(listOf("radio"))
+        balance.play(MusicBalance.MIN_HOLD_MS, music = -14f)
+        assertNull("back within seconds, not half a minute", balance.play(8_000, music = -14f))
+    }
+
+    @Test
+    fun anAppThatStartsUnderALongPlayingVideoIsHeldLikeOne() {
+        val balance = held()
+        balance.play(60_000, music = -14f)
+        pass(600_000)
+        balance.prime(listOf("music"))
+        // It has only played under the video for two seconds when the video pauses,
+        balance.play(2_000, music = -14f, video = -20f)
+        // but the video had been going for long: no passing sound.
+        near(-14f, balance.play(20_000, music = -14f), 0.3f)
+    }
+
+    @Test
+    fun anAppThatPlaysInBurstsIsLetGoAllTheSame() {
+        // Held when the other app turned out silent; it plays two seconds at a time.
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
+        repeat(8) {
+            balance.play(2_000, music = -14f)
+            pass(10_000)
+        }
+        assertNull(balance.held("music"))
     }
 
     @Test
@@ -477,6 +571,34 @@ class MusicBalanceTest {
         assertTrue(lines[0], lines[0].startsWith("music: loudness -14.0 dB, held 8.0 dB under the rest, at -14.0 dB"))
         assertTrue(lines[1], lines[1].startsWith("primary audio: loudness -20.0 dB, last heard 0 s ago"))
         assertTrue(MusicBalance().summary(now).single().contains("never heard"))
+    }
+
+    @Test
+    fun whetherAnAppIsHeldUnderSomethingHeard() {
+        val balance = held()
+        assertTrue(balance.holding("music", now))
+        // Through a pause in the video, for as long as it is held for it.
+        balance.play(10_000, music = -14f)
+        assertTrue(balance.holding("music", now))
+        balance.play(21_000, music = -14f)
+        assertFalse("on its way back up", balance.holding("music", now))
+        // Put where it was before it has played under anything: a guess, so far.
+        val guessed = held()
+        guessed.play(60_000, music = -14f)
+        pass(600_000)
+        guessed.prime(listOf("music"))
+        assertNotNull(guessed.held("music"))
+        assertFalse(guessed.holding("music", now))
+        assertFalse(MusicBalance().holding("music", now))
+    }
+
+    @Test
+    fun setByHandAfterBeingLetGoItIsHeldAgain() {
+        val balance = held()
+        balance.play(5_000, music = -14f)
+        balance.release("music")
+        balance.setByHand("music", -10f)
+        near(-10f, balance.play(2_000, music = -14f), 0.1f)
     }
 
     @Test

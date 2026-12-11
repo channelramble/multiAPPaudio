@@ -206,9 +206,25 @@ class Config(private val prefs: SharedPreferences) {
         entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
     }.toMap()
 
-    /** [pkg] can be heard again if it was muted: back at the level it had before (see [toggleMute]). */
-    fun unmute(pkg: String) {
-        if (level(pkg) == 0) toggleMute(pkg)
+    /**
+     * [pkg] can be heard again if it was muted: back at the level it had before the mute button
+     * muted it (see [toggleMute]), or at [percent] when there is none to go back to. Not at
+     * 100% then, as the mute button would have it: this is for a control that asks for
+     * [percent], and an app must not end up louder than anyone set it.
+     */
+    fun unmute(pkg: String, percent: Int) {
+        synchronized(LEVELS) {
+            if (level(pkg) != 0) return
+            val before = levelsBeforeMute[pkg]
+            if (before != null && AppVolumes.dbToPercent(before) > 0) toggleMute(pkg) else setLevel(pkg, percent)
+        }
+    }
+
+    /** Mutes [pkg] the way the mute button does, keeping its level to come back to; nothing if it is muted. */
+    fun mute(pkg: String) {
+        synchronized(LEVELS) {
+            if (level(pkg) != 0) toggleMute(pkg)
+        }
     }
 
     /** The apps with a level now that go back to 100% when they close. */
