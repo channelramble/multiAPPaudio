@@ -22,6 +22,7 @@ import kotlin.math.sqrt
  *     adb shell am start -n io.github.channelramble.multiappaudio.dev/io.github.channelramble.multiappaudio.SilentPlayerActivity
  *     adb shell am start -n ...SilentPlayerActivity --es do pause     (also: play, release, touch, idle)
  *     adb shell am start -n ...SilentPlayerActivity --ef level -20    (noise at -20 dB RMS; without it, silence)
+ *     adb shell am start -n ...SilentPlayerActivity --ef volume 0.5   (the player's own volume, as AudioTrack.setVolume)
  *     adb shell am start -n ...SilentPlayerActivity --ez session true (with a media session, as a music app has)
  *     adb shell am force-stop io.github.channelramble.multiappaudio.dev
  *
@@ -38,6 +39,9 @@ class SilentPlayerActivity : Activity() {
 
     /** The level of what plays, in dB RMS below full scale; null for silence. */
     private var level: Float? = null
+
+    /** The player's own volume, 0 to 1. */
+    private var own = 1f
 
     private val audioSession by lazy { getSystemService(AudioManager::class.java).generateAudioSessionId() }
 
@@ -67,6 +71,8 @@ class SilentPlayerActivity : Activity() {
                 track = null
             }
         }
+        // The player's own volume (AudioTrack.setVolume), as an app that evens out its tracks sets it.
+        if (intent.hasExtra("volume")) own = intent.getFloatExtra("volume", 1f).coerceIn(0f, 1f)
         val what = intent.getStringExtra("do") ?: "play"
         when (what) {
             "pause" -> pause()
@@ -127,6 +133,7 @@ class SilentPlayerActivity : Activity() {
     private fun play() {
         val existing = track
         if (existing != null) {
+            existing.setVolume(own)
             existing.play()
         } else {
             val frames = RATE
@@ -145,6 +152,7 @@ class SilentPlayerActivity : Activity() {
                 .build().also {
                     it.write(samples, 0, samples.size)
                     it.setLoopPoints(0, frames, -1)
+                    it.setVolume(own)
                     it.play()
                 }
         }

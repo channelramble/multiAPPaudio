@@ -335,8 +335,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
         top.addView(TextView(context).apply {
             text = name
-            style(Expressive.Type.TITLE, palette.onSurface)
-            isSingleLine = true
+            // Two lines if it takes them: with four buttons beside it, "YouTube Music" has no
+            // room on one, and half a name is worse than a name on two lines. Set smaller on a
+            // narrow screen, where a line wouldn't hold "YouTube" either.
+            style(if (roomy) Expressive.Type.TITLE else Expressive.Type.LABEL, palette.onSurface)
+            maxLines = 2
+            setLineSpacing(0f, 0.9f)
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val state = TextView(context).apply {

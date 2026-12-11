@@ -74,7 +74,8 @@ android {
             // that need two apps playing (see SilentPlayerActivity).
             val suffix = (project.findProperty("devSuffix") as String?) ?: ".dev"
             applicationIdSuffix = suffix
-            manifestPlaceholders["devLabel"] = "MAA ${suffix.trimStart('.')}"
+            // -PdevLabel="Some Name" gives that copy another name, to see how a long one fits.
+            manifestPlaceholders["devLabel"] = (project.findProperty("devLabel") as String?) ?: "MAA ${suffix.trimStart('.')}"
         }
         release {
             isMinifyEnabled = false
