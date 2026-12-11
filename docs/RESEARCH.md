@@ -615,13 +615,14 @@ the app keeps playing silently.
       started on Android 16 (one more reading of AudioFlinger's table, which `dumpsys audio`
       doesn't have) and 0.1 s after on Android 17 (where the scan is that table), and the
       music was 8 dB under it, at -13.5 dB, 1.3 s and 1.1 s after the video started. A "song"
-      6 dB louder was down within a second; one 6 dB quieter came up 4 dB in 10 s. The video
-      paused: the music stayed for 30 s, then came up 2 dB a second, and the visualizers were
-      gone. A sound of one second from the other player: down, then back up from 4 s later
-      (2.5 s since). The music started under a video that already played: its effect was at
+      6 dB louder was down within a second; one 6 dB quieter came up 3.8 dB in 10 s and 5.2 dB
+      in 20 s. The video paused: the music stayed for 30 s, then came up 2 dB a second, and
+      the visualizers were gone. A sound of about a second from the other player: the music
+      went down, was on its way back some 3 s after the sound ended, and at its own level 9 s
+      after it began. The music started under a video that already played: its effect was at
       the last held gain before its first sound. The helper killed, and replaced by an
       update, while it held the music: the new one put its effect on at the held gain. The
-      phone's volume moved by 4 and 8 steps: the video's loudness read within 0.7 dB of
+      phone's volume moved by 4 and 8 steps: the video's loudness read within 0.8 dB of
       before. An app at 30% by hand: untouched for 11 s of both playing, then held at that
       very level, 4.9 dB under the video.
     * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation

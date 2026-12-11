@@ -16,8 +16,8 @@ Multi-App Audio is an Android app (`io.github.channelramble.multiappaudio`, repo
   tile and a panel.
 * **Several apps at once**, and **Android Auto pass-through** (an app that never takes audio
   focus keeps playing; a focus helper asks the car for audio on its behalf).
-* **Music balance** (0.7.0, in testing): holds a background app at a steady loudness under the
-  rest, by measuring how loud apps play.
+* **Music balance** (0.7.0, in testing): turns a background app (music) down under whatever
+  else plays, by measuring how loud both are, and lets it back up when it plays alone.
 * Extras: mute apps, pause and resume around calls, reset a level when an app closes, pause and
   play from the panel, problem reports.
 
@@ -128,9 +128,14 @@ hang. Nothing else may touch the state: the screens read `@Volatile` snapshots.
    repairs it when the engine was rebuilt, and drops it when the app is back at 100%.
 3. **UI.** `ActiveApps` turns the players into the list the notification and the panel show.
    The panel changes levels through `Config`, then `AudioControlService.volumesChanged`.
-4. **Music balance.** While a background app plays, a 200 ms step reads a `Visualizer` on its
-   sessions and on the other media sessions, `MusicBalance` works out a correction, and
-   `AppVolumes.applyTrims` puts it on.
+4. **Music balance.** A background app alone plays at its own level and nothing is measured.
+   While another app plays media too, a 200 ms step reads a `Visualizer` on both apps'
+   sessions, `MusicBalance` works out the gain that puts the background app its offset (8 dB
+   unless the user moved its slider while held) under the other, and `AppVolumes.applyHolds`
+   puts it on; 30 s after the other's last sound it is let go again. A hold is never above the
+   app's own level. The screens show a held app at its held level (`Levels.shown`), and a level
+   set while it is held goes through the helper (`AudioControlService.setLevelByHand`), which
+   makes it the app's new offset.
 5. **The car.** With Android Auto projecting, `FocusProxy` takes audio focus for pass-through
    apps that play alone, since Android Auto only asks the car for audio when an app takes focus.
 
@@ -222,7 +227,12 @@ adb logcat -s MultiAppAudio MAABalance
 ```
 
 Things to know: every copy logs under the same tag, and a test player that was reinstalled
-starts its own (useless) helper, so read the log by pid when in doubt. `MixerActivity` isn't
+starts its own (useless) helper, so read the log by pid when in doubt. To change the helper's
+saved settings by hand (`run-as ... shared_prefs/config.xml`), take its notification access
+away first (`cmd notification disallow_listener`), then `am force-stop`: with the access,
+Android starts the process again at once and the running app writes its own copy back.
+`uiautomator dump` waits for the screen to stand still, so it can't see a slider that Music
+balance is moving: read the helper's log (`MAABalance`) or take screenshots for that. `MixerActivity` isn't
 exported: open the panel with the main screen's "Open App volume". `adb shell wm density 480`
 makes the screen 360dp wide to check narrow layouts (`wm density reset` after). The emulator
 has no vibrator. `-PdevLabel="Some Name"` gives a copy another name. The images take about
