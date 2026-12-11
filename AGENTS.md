@@ -258,7 +258,8 @@ stay reachable and nothing is rewritten. CI skips these branches.
 feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr fold 2026
 (Android 16); earlier versions also on a Pixel 10 Pro Fold (Android 17).
 
-**In testing: 0.7.0** on the branch `music-balance`.
+**In testing: 0.7.0** on the branch `music-balance`; `v0.7.0-rc1` was published as a test build
+on 2026-12-10 and smoke-tested, as published, on the Android 16 emulator. No phone has had it.
 
 * `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
   percentage as filled buttons. Never released on its own; it is part of 0.7.0.
