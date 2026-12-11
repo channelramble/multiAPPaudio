@@ -587,9 +587,9 @@ class MainActivity : Activity() {
             balanceStatus = statusLine().also { addView(it) }
             addView(
                 summary(
-                    "Keeps music in the background: an app you choose is held at a steady level under " +
-                        "whatever else plays. Quiet songs come up, loud ones come down, and it follows " +
-                        "the main audio when that gets quieter or louder."
+                    "Keeps music in the background: while something else plays, an app you choose is " +
+                        "turned down to sit under it, and kept there from song to song. When it plays " +
+                        "alone again, it comes back up."
                 )
             )
             balanceSwitch = switch("Music balance", config.musicBalance) { on -> balanceSwitched(on) }
@@ -605,17 +605,25 @@ class MainActivity : Activity() {
                 addView(
                     detail(
                         "Choose the app that should stay in the background (your music app) here, or with " +
-                            "the balance button beside its speaker in the App volume panel. An app at full " +
-                            "level is first taken down to ${Config.BACKGROUND_PERCENT}%, a usual place for " +
-                            "background music. Set its level as you like it; from then on that level is " +
-                            "kept for you. The dot on its slider shows where it is held right now. Every " +
-                            "other app is left as it is."
+                            "the balance button beside its speaker in the App volume panel. Nothing else to " +
+                            "set: alone, the app plays at its own level as always. When a video or a podcast " +
+                            "starts in another app, the music dips under it within a second, louder songs " +
+                            "are taken down and quieter ones brought up. Every other app is left as it is."
                     )
                 )
                 addView(
                     detail(
-                        "How the app sounds over its first minute as a background app is what it is held " +
-                            "to. It can't know a song before it plays, so the first second of a much " +
+                        "Want the music louder or quieter under the video? Move its slider while both " +
+                            "play: where you put it is how far under it stays from then on. The slider " +
+                            "shows where the music is right now, and its level button puts everything " +
+                            "back to normal. The music is never played louder than its own level, so " +
+                            "leave that at 100% to give the balance room."
+                    )
+                )
+                addView(
+                    detail(
+                        "Half a minute after the other app has gone quiet, the music comes back up, " +
+                            "gently. It can't know a song before it plays, so the first moment of a much " +
                             "louder song is still loud, and a much quieter one takes a while to come up."
                     )
                 )
@@ -623,8 +631,8 @@ class MainActivity : Activity() {
                     detail(
                         "To measure how loud apps play, Android requires the \"Record audio\" permission. " +
                             "Multi-App Audio doesn't use the microphone and keeps no sound. Games and a few " +
-                            "apps with special audio can't be measured; the music is then held as if they " +
-                            "weren't playing."
+                            "apps with special audio can't be measured; the music then plays as if they " +
+                            "weren't there."
                     )
                 )
             }

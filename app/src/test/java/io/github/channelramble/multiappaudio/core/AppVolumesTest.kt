@@ -102,70 +102,85 @@ class AppVolumesTest {
     }
 
     @Test
-    fun aBalancedAppPlaysAtItsLevelPlusItsTrim() {
-        volumes.targets = mapOf(SPOTIFY to -10f, YOUTUBE to -8f)
+    fun aHeldAppPlaysWhereItIsHeld() {
+        volumes.targets = mapOf(SPOTIFY to 0f, YOUTUBE to -8f)
         volumes.balanced = setOf(SPOTIFY)
         volumes.sync(listOf(player(SPOTIFY_UID, 201), player(YOUTUBE_UID, 101)), now = 0)
-        assertEquals(mapOf(SPOTIFY to -13f), volumes.applyTrims(mapOf(SPOTIFY to -3f, YOUTUBE to -3f)))
+        volumes.applyHolds(mapOf(SPOTIFY to -13f, YOUTUBE to -3f))
+        assertEquals(-13f, volumes.gainFor(SPOTIFY))
         assertEquals(-13f, effectOn(201).engineGain)
-        assertEquals("an app that isn't balanced has no trim", -8f, effectOn(101).engineGain)
+        assertEquals("an app that isn't a background app is never held", -8f, effectOn(101).engineGain)
         // The next sync keeps it there, and puts a new session of the app straight at it.
         volumes.sync(listOf(player(SPOTIFY_UID, 201), player(SPOTIFY_UID, 202), player(YOUTUBE_UID, 101)), now = 1_000)
         assertEquals(-13f, effectOn(201).engineGain)
         assertEquals(-13f, effectOn(202).createdAt)
-        // Balance off: back to its level, without the trim.
+        // Let go: back at its own level.
+        volumes.applyHolds(emptyMap())
+        assertEquals(0f, effectOn(201).engineGain)
+        assertEquals(0f, effectOn(202).engineGain)
+    }
+
+    @Test
+    fun turningTheBalanceOffLetsGo() {
+        volumes.targets = mapOf(SPOTIFY to -4f)
+        volumes.balanced = setOf(SPOTIFY)
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
+        volumes.applyHolds(mapOf(SPOTIFY to -13f))
         volumes.balanced = emptySet()
-        volumes.sync(listOf(player(SPOTIFY_UID, 201), player(YOUTUBE_UID, 101)), now = 2_000)
-        assertEquals(-10f, effectOn(201).engineGain)
+        assertEquals(-4f, volumes.gainFor(SPOTIFY))
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 1_000)
+        assertEquals(-4f, effectOn(201).engineGain)
     }
 
     @Test
     fun aChangeTooSmallToHearIsNotSent() {
-        volumes.targets = mapOf(SPOTIFY to -10f)
+        volumes.targets = mapOf(SPOTIFY to 0f)
         volumes.balanced = setOf(SPOTIFY)
         volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
-        volumes.applyTrims(mapOf(SPOTIFY to -3f))
-        volumes.applyTrims(mapOf(SPOTIFY to -3.1f))
+        volumes.applyHolds(mapOf(SPOTIFY to -13f))
+        volumes.applyHolds(mapOf(SPOTIFY to -13.1f))
         assertEquals(-13f, effectOn(201).engineGain)
-        volumes.applyTrims(mapOf(SPOTIFY to -3.3f))
+        volumes.applyHolds(mapOf(SPOTIFY to -13.3f))
         assertEquals(-13.3f, effectOn(201).engineGain!!, 0.001f)
     }
 
     @Test
-    fun theTrimStaysWithinWhatALevelMayBe() {
+    fun anAppIsNeverHeldAboveItsOwnLevel() {
         volumes.targets = mapOf(SPOTIFY to -3f)
         volumes.balanced = setOf(SPOTIFY)
         volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
-        // Up: no louder than 100% while boost is off.
-        volumes.applyTrims(mapOf(SPOTIFY to 9f))
-        assertEquals(0f, effectOn(201).engineGain)
-        volumes.maxDb = AppVolumes.MAX_DB
-        volumes.applyTrims(mapOf(SPOTIFY to 12f))
-        assertEquals(AppVolumes.MAX_DB, effectOn(201).engineGain)
+        // Up: its own level is the most it is played at.
+        volumes.applyHolds(mapOf(SPOTIFY to 4f))
+        assertEquals(-3f, effectOn(201).engineGain)
         // Down: quiet, never silent.
-        volumes.applyTrims(mapOf(SPOTIFY to -100f))
-        assertEquals(AppVolumes.QUIETEST_BALANCED_DB, effectOn(201).engineGain)
+        volumes.applyHolds(mapOf(SPOTIFY to -100f))
+        assertEquals(AppVolumes.QUIETEST_HELD_DB, effectOn(201).engineGain)
+        // Its own level lowered under where it is held: the level wins.
+        volumes.applyHolds(mapOf(SPOTIFY to -10f))
+        volumes.targets = mapOf(SPOTIFY to -20f)
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 1_000)
+        assertEquals(-20f, effectOn(201).engineGain)
     }
 
     @Test
-    fun aMutedBalancedAppStaysMuted() {
+    fun aMutedHeldAppStaysMuted() {
         volumes.targets = mapOf(SPOTIFY to AppVolumes.MIN_DB)
         volumes.balanced = setOf(SPOTIFY)
         volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
-        volumes.applyTrims(mapOf(SPOTIFY to 12f))
+        volumes.applyHolds(mapOf(SPOTIFY to -12f))
         assertEquals(DynamicsGain.SILENT_DB, effectOn(201).engineGain)
     }
 
     @Test
-    fun aLevelWaitingForTheNextSoundMovesWithTheTrim() {
-        volumes.targets = mapOf(SPOTIFY to -10f)
+    fun aLevelWaitingForTheNextSoundMovesWithTheHold() {
+        volumes.targets = mapOf(SPOTIFY to 0f)
         volumes.balanced = setOf(SPOTIFY)
-        volumes.applyTrims(mapOf(SPOTIFY to -2f))
+        volumes.applyHolds(mapOf(SPOTIFY to -12f))
         // Put on a session ahead of the app's next track, at the gain of that moment.
         volumes.expect(SPOTIFY, fresh = listOf(329), known = emptySet(), now = 0)
         assertEquals(-12f, effectOn(329).engineGain)
-        // Minutes pass, the trim moves on: so does the level that waits there.
-        volumes.applyTrims(mapOf(SPOTIFY to -8f))
+        // Minutes pass, the hold moves on: so does the level that waits there.
+        volumes.applyHolds(mapOf(SPOTIFY to -18f))
         assertEquals(-18f, effectOn(329).engineGain)
         volumes.sync(listOf(player(SPOTIFY_UID, 329)), now = 60_000)
         assertEquals(-18f, effectOn(329).engineGain)
@@ -173,12 +188,22 @@ class AppVolumesTest {
     }
 
     @Test
+    fun anAppHeldBeforeItPlaysStartsThere() {
+        // Something else plays already: the music's first sound is under it from the start.
+        volumes.targets = emptyMap()
+        volumes.balanced = setOf(SPOTIFY)
+        volumes.applyHolds(mapOf(SPOTIFY to -11f))
+        volumes.sync(listOf(player(SPOTIFY_UID, 201)), now = 0)
+        assertEquals(-11f, effectOn(201).createdAt)
+    }
+
+    @Test
     fun aDeadEffectDoesNotStopTheOthersFromMoving() {
-        volumes.targets = mapOf(SPOTIFY to -10f)
+        volumes.targets = mapOf(SPOTIFY to 0f)
         volumes.balanced = setOf(SPOTIFY)
         volumes.sync(listOf(player(SPOTIFY_UID, 201), player(SPOTIFY_UID, 202)), now = 0)
         effectOn(201).dead = true
-        volumes.applyTrims(mapOf(SPOTIFY to -4f))
+        volumes.applyHolds(mapOf(SPOTIFY to -14f))
         assertEquals(-14f, effectOn(202).engineGain)
         // The sync that follows replaces the dead one, at the gain in effect.
         volumes.sync(listOf(player(SPOTIFY_UID, 201), player(SPOTIFY_UID, 202)), now = 1_000)

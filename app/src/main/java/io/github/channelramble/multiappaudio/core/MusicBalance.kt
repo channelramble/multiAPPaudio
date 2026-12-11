@@ -78,6 +78,12 @@ class MusicBalance(
         /** Whether its next move is the user's own, and so made at once. */
         var jump = false
 
+        /** Whether it was held already when the primary audio now playing began (see [FIRST_MS]). */
+        var wait = false
+
+        /** Whether the user let it go ([release]): it isn't held again until the primary audio is next heard. */
+        var free = false
+
         /** How long it has played under the primary while its offset is being found. */
         var adoptMs = 0L
     }
@@ -157,7 +163,7 @@ class MusicBalance(
                     if (!under) letGo(app)
                     app.gain
                 }
-                under -> tuck(app, sound.own, level != null, p, primarySound != null, dt)
+                under && !app.free -> tuck(app, sound.own, level != null, p, primarySound != null, dt)
                 else -> release(app, sound.own, dt)
             }
         }
@@ -199,8 +205,8 @@ class MusicBalance(
             app.pin != null -> app.pin
             p == null || m == null || offset == null -> app.gain // nothing to go by: it stays where it is, held or not
             // The primary's first moment says little about how loud it is (a fade in, a jingle):
-            // until it does, the best guess is where this app is, or was last held.
-            acquiredMs < FIRST_MS -> app.gain ?: app.last ?: (p - offset - m)
+            // an app that is held somewhere already waits there until it does.
+            app.wait && acquiredMs < FIRST_MS -> app.gain
             else -> p - offset - m
         } ?: return app.gain
         val to = target.coerceIn(minOf(MIN_GAIN_DB, own), own) // never louder than its own level
@@ -254,6 +260,7 @@ class MusicBalance(
     }
 
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
+        for (app in apps.values) app.free = false
         // Very faint sound counts as faint, not as fainter still: the music isn't taken to nothing.
         val sound = heardDb.coerceIn(PRIMARY_MIN_DB, 0f)
         val level = primary
@@ -264,6 +271,7 @@ class MusicBalance(
                 primary = sound
                 primaryQuietMs = 0
                 acquiredMs = 0
+                for (app in apps.values) app.wait = app.gain != null
             }
             // Its first seconds: found quickly, the music waits on it.
             acquiredMs < ACQUIRE_MS ->
@@ -330,6 +338,7 @@ class MusicBalance(
         soundedMs = HOLD_MS
         for (pkg in pkgs) {
             val app = apps[pkg] ?: continue
+            app.free = false
             if (app.gain == null && app.offset != null) app.gain = app.last
         }
     }
@@ -356,15 +365,24 @@ class MusicBalance(
         app.jump = app.gain != null
     }
 
-    /** [pkg] plays at its own level from now, until it is next held. */
+    /**
+     * The user put [pkg] back at its own level with nothing sounding over it: it plays there
+     * from now, and is held again only when the primary audio is next heard.
+     */
     fun release(pkg: String) {
-        apps[pkg]?.let(::letGo)
+        val app = apps[pkg] ?: return
+        letGo(app)
+        app.free = true
     }
 
-    /** Nothing plays any more, or the balance is off: every app is at its own level again. */
+    /**
+     * Nothing plays any more, or the balance is off: every app is at its own level again, and
+     * what they were held under is forgotten.
+     */
     fun releaseAll() {
         apps.values.forEach(::letGo)
         soundedMs = 0
+        heardAt = NEVER
         graceUntil = NEVER
     }
 
@@ -442,7 +460,10 @@ class MusicBalance(
         /** Further than this above where it should be, an app is on its way down: see [hurry]. */
         const val HURRY_DB = 2f
 
-        /** The primary audio's loudness: found within its first seconds, then slow both ways. */
+        /**
+         * The primary audio's loudness: not gone by in its first moment where there is something
+         * better (see [tuck]), found within its first seconds, then slow both ways.
+         */
         const val FIRST_MS = 500L
         const val ACQUIRE_MS = 3_000L
         const val ACQUIRE_RISE_MS = 300L

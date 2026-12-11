@@ -14,9 +14,10 @@ class MixerReceiver : BroadcastReceiver() {
         val data = intent.data ?: return
         val pkg = data.getQueryParameter(PARAM_PKG) ?: return
         val up = data.getQueryParameter(PARAM_DIR) == "up"
-        // The same step as the panel's. A button greyed out at either end still sends its tap;
-        // it changes nothing, so a saved boost survives a tap on + at 100% with boost off.
-        if (Config.of(context).stepLevel(pkg, up)) AudioControlService.volumesChanged(context)
+        // The same step as the panel's, from the level the notification shows (where Music
+        // balance holds the app, if it does). A button greyed out at either end still sends
+        // its tap; it changes nothing, so a saved boost survives a tap on + at 100% with boost off.
+        AudioControlService.stepLevelByHand(context, pkg, up)
     }
 
     companion object {

@@ -56,6 +56,14 @@ class LevelsTest {
     }
 
     @Test
+    fun aHeldAppShowsWhereItIsHeldButNeverAboveItsOwnLevel() {
+        assertEquals(100, Levels.shown(own = 100, held = null))
+        assertEquals(28, Levels.shown(own = 100, held = 28))
+        assertEquals("its own level is the most it plays at", 30, Levels.shown(own = 30, held = 45))
+        assertEquals("muted is muted, wherever it is held", 0, Levels.shown(own = 0, held = 28))
+    }
+
+    @Test
     fun muteKeepsTheSavedLevelBoostIncluded() {
         assertEquals(AppVolumes.MIN_DB to db(30), Levels.toggleMute(db(30), null, maxPercent = 100))
         // Boost off: the app is heard at 100%, but what comes back is the saved 150%.

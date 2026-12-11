@@ -18,7 +18,7 @@ class MixerTileService : TileService() {
         val tile = qsTile ?: return
         val config = Config.of(this)
         val changed = config.volumes.filterValues { it != 0f }
-        // Music balance holds an app whatever its level: lit for that too.
+        // Music balance looks after an app whatever its level: lit for that too.
         val balancing = config.balancing.isNotEmpty() && Config.canMeasure(this)
         tile.state = if (changed.isEmpty() && !balancing) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
         tile.subtitle = when (changed.size) {

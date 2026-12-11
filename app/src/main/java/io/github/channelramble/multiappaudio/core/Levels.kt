@@ -13,6 +13,12 @@ object Levels {
     fun inEffect(savedDb: Float, maxPercent: Int): Int = AppVolumes.dbToPercent(savedDb).coerceAtMost(maxPercent)
 
     /**
+     * The level an app's controls show: its [own], or where Music balance holds it ([held], null
+     * while it doesn't), which is never above its own. Muted is muted, wherever it is held.
+     */
+    fun shown(own: Int, held: Int?): Int = if (own == 0 || held == null) own else minOf(held, own)
+
+    /**
      * The gain to save when a control asks for [percent] (kept within 0..[maxPercent]), or null
      * when that is the level in effect already.
      */
