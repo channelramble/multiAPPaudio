@@ -133,8 +133,63 @@ class AppVolumes(
 
     private val quiet = QuietLog(log)
 
-    /** package -> gain in dB; packages at 0 dB are simply left alone. */
+    /** package -> gain in dB; packages at 0 dB are simply left alone, unless they are [balanced]. */
     var targets: Map<String, Float> = emptyMap()
+
+    /**
+     * The apps Music balance holds (see [MusicBalance]). Each plays at its level plus its trim
+     * ([applyTrims]), so it keeps its effect at 100% too: the trim needs something to act on.
+     */
+    var balanced: Set<String> = emptySet()
+        set(value) {
+            field = value
+            trims.keys.retainAll(value)
+        }
+
+    /** The loudest an app may be played: 0 dB, or the boost limit while boost is allowed. */
+    var maxDb: Float = 0f
+
+    /** package -> what Music balance adds to its level right now, in dB. */
+    private val trims = HashMap<String, Float>()
+
+    /** The gain [pkg] plays at: its level, and for a balanced app its trim on top, within what a level may be. */
+    private fun gainFor(pkg: String): Float {
+        val level = targets[pkg] ?: 0f
+        // A muted app stays muted whatever the balance would add.
+        if (pkg !in balanced || level <= MIN_DB) return level
+        return (level + (trims[pkg] ?: 0f)).coerceIn(QUIETEST_BALANCED_DB, maxDb)
+    }
+
+    /**
+     * Music balance's corrections, as they change several times a second: puts each balanced
+     * app's new gain on its sessions without a player list, and without the checks [sync] makes
+     * (they come round with the next one). A change too small to hear isn't sent at all.
+     * Returns the gains now in effect, by package.
+     */
+    fun applyTrims(newTrims: Map<String, Float>): Map<String, Float> {
+        for ((pkg, trim) in newTrims) if (pkg in balanced) trims[pkg] = trim
+        val inEffect = HashMap<String, Float>()
+        for ((session, a) in attached) {
+            if (a.pkg !in balanced) continue
+            val gain = gainFor(a.pkg)
+            inEffect[a.pkg] = gain
+            if (abs(gain - a.gainDb) < TRIM_STEP_DB || a.controlLost) continue
+            try {
+                a.effect.nudge(gain)
+                a.gainDb = gain
+            } catch (t: Throwable) {
+                // Dead, most likely: the next sync or check finds out and puts a new one on.
+                log.add("volume", "${a.pkg}: couldn't move session $session to ${"%+.1f".format(gain)} dB (${t.javaClass.simpleName})")
+            }
+        }
+        return inEffect
+    }
+
+    /**
+     * The gain this app's effect holds [session] at, or null when it has none there. With one,
+     * the effect holds the session's volume too (see [LevelMeter]).
+     */
+    fun gainOn(session: Int): Float? = attached[session]?.gainDb ?: expected[session]?.gainDb
 
     /**
      * Brings the effects in line with [targets] for the players in [players].
@@ -174,10 +229,10 @@ class AppVolumes(
         settleExpected(uids, live, pids, now)
 
         for ((session, a) in attached.entries.toList()) {
-            val gain = targets[a.pkg] ?: 0f
+            val gain = gainFor(a.pkg)
             val isLive = session in live
             when {
-                gain == 0f -> release(session, "back to 100%", now)
+                !isAdjusted(a.pkg) -> release(session, "back to 100%", now)
                 session in notApps -> release(session, "it also plays a call, ringtone, alarm or system sound", now)
                 !isLive && now - a.seenAt >= (if (a.running == true) KEEP_RUNNING_MS else KEEP_MS) ->
                     release(session, "unused for a long while", now)
@@ -203,7 +258,7 @@ class AppVolumes(
         retaken.retainAll(attached.keys + live.keys)
         for ((session, pkg) in live) {
             if (session in attached) continue
-            if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, pids[session] ?: 0, targets.getValue(pkg), now)
+            if (now >= (failures[session]?.retryAt ?: 0L)) attach(session, pkg, pids[session] ?: 0, gainFor(pkg), now)
         }
 
         dropExtraKept(now)
@@ -223,9 +278,8 @@ class AppVolumes(
     fun verifyAll(now: Long): Boolean {
         var lost = false
         for ((session, a) in attached.entries.toList()) {
-            val gain = targets[a.pkg] ?: 0f
-            if (gain == 0f || !a.live) continue
-            maintain(session, a, gain, now, verify = false)
+            if (!isAdjusted(a.pkg) || !a.live) continue
+            maintain(session, a, gainFor(a.pkg), now, verify = false)
             if (session !in attached) lost = true
         }
         return lost
@@ -246,8 +300,8 @@ class AppVolumes(
      * isn't guessed again. [now] is elapsedRealtime.
      */
     fun expect(pkg: String, fresh: List<Int>, known: Set<Int>, now: Long) {
-        val gain = targets[pkg] ?: 0f
-        if (gain == 0f) return
+        if (!isAdjusted(pkg)) return
+        val gain = gainFor(pkg)
         val ids = (guesses[pkg].orEmpty() + fresh).distinct()
             .filter { it > 0 && it !in known && it !in refuted }.takeLast(MAX_GUESSES)
         if (ids.isEmpty()) {
@@ -294,7 +348,7 @@ class AppVolumes(
             when {
                 pkg != null -> {
                     expected.remove(session)
-                    val gain = targets.getValue(pkg)
+                    val gain = gainFor(pkg)
                     try {
                         if (gain != e.gainDb) e.effect.apply(gain)
                         attached[session] = Attached(pkg, pids[session] ?: 0, e.effect, gain, now).also { it.checkedAt = now }
@@ -414,10 +468,11 @@ class AppVolumes(
     fun nextRetryAt(): Long? =
         (failures.values.map { it.retryAt } + leftovers.values.filter { it.waiting }.map { it.retryAt }).minOrNull()
 
-    /** True while any app is set to something other than 100%. */
-    fun hasTargets(): Boolean = targets.values.any { it != 0f }
+    /** True while any app is set to something other than 100%, or is held by Music balance. */
+    fun hasTargets(): Boolean = targets.values.any { it != 0f } || balanced.isNotEmpty()
 
-    fun isAdjusted(pkg: String): Boolean = (targets[pkg] ?: 0f) != 0f
+    /** Whether [pkg] has a level of its own to keep: one other than 100%, or Music balance's. */
+    fun isAdjusted(pkg: String): Boolean = (targets[pkg] ?: 0f) != 0f || pkg in balanced
 
     /** Whether [pkg] has its level on a session that had a player at the last [sync]. */
     fun hasLiveSession(pkg: String): Boolean = attached.values.any { it.pkg == pkg && it.live }
@@ -642,6 +697,12 @@ class AppVolumes(
         /** How often an untouched effect is compared with what the engine reports. */
         const val CHECK_MS = 10_000L
         private const val GAIN_TOLERANCE_DB = 0.5f
+
+        /** The smallest change of a balanced app's gain worth a call into the audio server. */
+        const val TRIM_STEP_DB = 0.2f
+
+        /** How far down Music balance may take an app that isn't muted. */
+        const val QUIETEST_BALANCED_DB = -50f
 
         const val MIN_DB = -60f
         const val MAX_DB = 6f

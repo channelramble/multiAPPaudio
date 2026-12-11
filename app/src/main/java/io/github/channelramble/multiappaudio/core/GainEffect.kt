@@ -16,6 +16,12 @@ interface GainEffect {
     /** Sets the level; [gainDb] is as saved (0 = unchanged, [AppVolumes.MIN_DB] = silent). */
     fun apply(gainDb: Float)
 
+    /**
+     * Moves the level a little, as Music balance does several times a second: the same as
+     * [apply] for what is heard, with no more calls into the audio server than it takes.
+     */
+    fun nudge(gainDb: Float) = apply(gainDb)
+
     /** The gain the engine reports right now, or null if it can't be read (the effect is dead). */
     fun readGain(): Float?
 
@@ -64,9 +70,19 @@ class DynamicsGain(session: Int, gainDb: Float, onControlChange: (Boolean) -> Un
         effect.setControlStatusListener { _, granted -> onControlChange(granted) }
     }
 
+    /** Whether the limiter was last set to work (the level was a boost); null before the first [apply]. */
+    private var limiting: Boolean? = null
+
     override fun apply(gainDb: Float) {
         effect.setInputGainAllChannelsTo(engineDb(gainDb))
         effect.setLimiterAllChannelsTo(limiter(gainDb))
+        limiting = gainDb > 0f
+    }
+
+    /** The limiter only changes when the level crosses 100%: one call otherwise, not two. */
+    override fun nudge(gainDb: Float) {
+        if (limiting != (gainDb > 0f)) return apply(gainDb)
+        effect.setInputGainAllChannelsTo(engineDb(gainDb))
     }
 
     override fun readGain(): Float? = runCatching { effect.getInputGainByChannelIndex(0) }.getOrNull()

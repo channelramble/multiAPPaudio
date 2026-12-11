@@ -483,4 +483,52 @@ class AudioDumpTest {
         assertNull(AudioDump.clientPidsOf("Hardware status: 0\n"))
         assertNull(AudioDump.clientPidsOf("Notification Clients:\n   pid    uid  name\nGlobal session refs:\n"))
     }
+
+    // ------------------------------------------------------------------ track volumes
+
+    private val volumeHeader =
+        "    Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB  VS dB  PortVol dB  PortMuted   Server FrmCnt  FrmRdy F Underruns  Flushed BitPerfect InternalMute   Latency"
+
+    private fun flinger(vararg lines: String) =
+        AudioDump.parse("Output thread 0x1 type 0 (MIXER):\n  2 Tracks of which 1 are active\n" + lines.joinToString("\n") + "\n", AudioDump.AUDIO_FLINGER)
+
+    @Test
+    fun readsEachTracksVolumeFromAudioFlinger() {
+        // As a razr with Android 16 prints it: the app's own volume at -6 dB, the phone's at -17.
+        val players = flinger(
+            volumeHeader,
+            "       S    330    yes    4930/  10449    1777     515 A  0x600 00000001 00000003  48000  1   1  2   -23    -6    -6     0          -17      false 00002A78  10872       0 f         0        0      false        false   65.22 k",
+            "            331     no    5120/  10387     401     516 P  0x000 00000001 00000003  44100  1   1  2  -8.5     0     0     0         -8.5      false 00000000   8820       0 f         0        0      false        false   40.00 k",
+        ).players
+        assertEquals(listOf(1777, 401), players.map { it.sessionId })
+        assertEquals(-23f, players[0].mixerDb!!, 0f)
+        assertEquals(-6f, players[0].trackDb!!, 0f)
+        assertEquals(-8.5f, players[1].mixerDb!!, 0f)
+        assertEquals(0f, players[1].trackDb!!, 0f)
+    }
+
+    @Test
+    fun readsVolumesPastAnExtraColumnAndInEveryForm() {
+        // A Pixel 10 Pro Fold's build has one more column after the sample rate; %5.2g prints
+        // a large value with an exponent, nothing at all as -inf, and a running volume shaper
+        // has an A stuck to its value.
+        val players = flinger(
+            volumeHeader.replace("SRate ST", "SRate x ST"),
+            "            12    yes    900/  10200     33     7 A  0x000 00000001 00000003  48000 1  1   1  2 -1.2e+02  -inf   -12  -3.5A          -17      false 00000000   960       0 f         0        0      false        false   20.00 k",
+        ).players
+        assertEquals(-120f, players.single().mixerDb!!, 0f)
+        // The louder side, with the shaper's part.
+        assertEquals(-15.5f, players.single().trackDb!!, 0f)
+    }
+
+    @Test
+    fun noVolumesWhereTheDumpPrintsNone() {
+        val older = flinger(
+            "    Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT",
+            "            12    yes    900/  10200     33     7 A  0x000 00000001 00000003  48000  1   1  2",
+        ).players.single()
+        assertNull(older.mixerDb)
+        assertNull(older.trackDb)
+        assertNull("AudioService's list has none either", AudioDump.Player(1, 10200, 900, "started", "USAGE_MEDIA", 33, "").mixerDb)
+    }
 }
