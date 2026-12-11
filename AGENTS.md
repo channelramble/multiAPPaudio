@@ -330,6 +330,10 @@ and that distance back to normal.
   by unit tests only; on Android 17 the check runs off every scan and has not been watched on a
   phone. Browsers that play each tab from another process lose their level when a tab closes.
 * Android 17 in general gets less testing than Android 16: check there before a release.
+* The main screen draws about three frames a second while it is open and nothing changes
+  (`dumpsys gfxinfo`; its poll sets texts that haven't changed). Nothing on a phone's GPU, but
+  it is most of the app's processor time on an emulator: measure the helper with no screen of
+  the app in front (0.6% of a core while Music balance holds an app, nothing while it doesn't).
 * The pre-release list on GitHub is long (every rc since 0.6.0). Deleting old ones was offered,
   not asked for.
 
