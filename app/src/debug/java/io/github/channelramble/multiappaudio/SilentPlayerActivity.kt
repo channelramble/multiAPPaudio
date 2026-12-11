@@ -78,7 +78,11 @@ class SilentPlayerActivity : Activity() {
             // Uses audio without a player: enough to be listed among AudioFlinger's clients?
             "touch" -> AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
             "idle" -> Unit
-            else -> play()
+            else -> {
+                // In the foreground for good, like a music app while it plays.
+                runCatching { startForegroundService(Intent(this, TestPlayerService::class.java)) }
+                play()
+            }
         }
         say(what)
     }

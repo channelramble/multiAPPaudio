@@ -161,6 +161,19 @@ class Config(private val prefs: SharedPreferences) {
         if (joins && level(pkg) >= 100) setLevel(pkg, BACKGROUND_PERCENT)
     }
 
+    /**
+     * An app the panel's balance button was tapped for while Android hadn't yet let the app
+     * measure sound. Only the main screen can ask for that, so the panel leaves the app's name
+     * here and opens it. Kept here and not in the Intent: any app could send one.
+     */
+    var balanceRequest: String?
+        get() = prefs.getString(KEY_BALANCE_REQUEST, null)
+        set(v) {
+            val edit = prefs.edit()
+            if (v == null) edit.remove(KEY_BALANCE_REQUEST) else edit.putString(KEY_BALANCE_REQUEST, v)
+            edit.apply()
+        }
+
     /** Whether any app has a level of its own or is held by Music balance: work for the helper. */
     val hasLevels: Boolean
         get() = volumes.values.any { it != 0f } || balancing.isNotEmpty()
@@ -323,6 +336,7 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_BALANCED = "balanced_pkgs"
         private const val KEY_BALANCE_REFS = "balance_refs"
         private const val KEY_BALANCE_PRIMARY_REF = "balance_primary_ref"
+        private const val KEY_BALANCE_REQUEST = "balance_request"
         private const val KEY_KEEP_ON_CLOSE = "keep_on_close"
         const val DEFAULT_VOLUME_STEP = 1
         val VOLUME_STEPS = listOf(1, 2, 5, 10, 20, 25)

@@ -605,8 +605,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         }
         if (on == row.balanced) return
         row.balanced = on
-        row.balance.imageTintList = ColorStateList.valueOf(if (on) palette.onPrimaryContainer else palette.onSecondaryContainer)
-        row.balanceBackground.setColor(if (on) palette.primaryContainer else palette.secondaryContainer)
+        // The icon is the same on and off, so the colour has to say it: the full accent, which
+        // nothing else on the line has.
+        row.balance.imageTintList = ColorStateList.valueOf(if (on) palette.onPrimary else palette.onSecondaryContainer)
+        row.balanceBackground.setColor(if (on) palette.primary else palette.secondaryContainer)
     }
 
     /**
@@ -618,9 +620,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val on = !(pkg in config.balancing && Config.canMeasure(context))
         if (on && !Config.canMeasure(context)) {
             Haptics.play(button, Haptics.Feel.TAP)
-            host.startActivity(
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(MainActivity.EXTRA_BALANCE, pkg)
-            )
+            config.balanceRequest = pkg
+            host.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             close()
             return
         }
