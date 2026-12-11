@@ -177,6 +177,17 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun aVideosFirstMomentDoesNotTakeTheMusicPastWhereItWasLastHeld() {
+        val balance = held()
+        balance.play(60_000, music = -14f)
+        pass(600_000)
+        // The same video again; its first readings are of a meter that is still filling.
+        val first = balance.play(400, music = -14f, video = -40f)!!
+        assertTrue("on its way to where it was, no further: $first", first >= -14.05f)
+        near(-14f, balance.play(3_000, music = -14f, video = -20f), 0.5f)
+    }
+
+    @Test
     fun theVeryFirstTimeAQuietBeginningIsLimitedToo() {
         val balance = MusicBalance()
         balance.play(2_000, music = -14f)

@@ -644,10 +644,24 @@ the app keeps playing silently.
       held 1% higher, own level untouched; dragged to the top while it was paused: at its own
       level at once, and under the video again when that played on. Muted before the video
       started and unmuted during it: at its held level from the first step.
-    * Not known yet: whether YouTube and YouTube Music apply their own loudness normalisation
-      as the track's volume (then it is counted, see above) or inside their own audio
-      processing (then it is in the reading anyway); and how any of this sounds, since the
-      emulator ran without sound. No phone, and no real music or video app, has run it.
+    * **[observed: Pixel 10 Pro Fold, Android 17, 0.7.0-rc4, 2026-12-11, YouTube Music under
+      a talk in YouTube, speaker at volume 3 of 25]** Both apps' sessions take a visualizer,
+      and both play together (YouTube as a pass-through app). Their tracks' lines read `L dB`
+      and `R dB` 0 and `VS dB` 0: neither app sets its loudness with the track's volume, so
+      whatever normalising they do is in the sound that is measured. The talk's loudness
+      estimate stayed between -17 and -20 dB while single readings ran from -14 to -35 dB
+      (pauses); songs measured from -16 dB (a quiet part) to -10 dB, and one that went from
+      -16.5 to -11 dB was taken down by 5 dB within three seconds. Held 6 dB under the talk,
+      a loud song stood at 19 to 23% on its slider. The talk paused from the panel: the music
+      stayed 28 s, then came up 2 dB a second. Resumed: YouTube's first sound came 0.8 s after
+      its player was called started, and read 20 dB too quiet for the first few steps (rc4
+      took the music 3 dB too far down for two seconds on that; see `FIRST_MS`); the music
+      was in its place half a second after the first sound. The music paused and started
+      again under the talk: at its held gain from the first step. The helper took 1.9% of one
+      core while it held the music, measured over 30 s with none of its screens open.
+    * Not known yet: how it sounds to its owner (nobody has listened with this in mind yet),
+      and whether a gain moved in steps of 1.6 dB every 50 ms can be heard as steps. Not run:
+      Bluetooth, the car, the Motorola.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest

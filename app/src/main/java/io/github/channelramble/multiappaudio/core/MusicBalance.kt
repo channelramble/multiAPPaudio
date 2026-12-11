@@ -246,7 +246,15 @@ class MusicBalance(
             // The primary's first seconds are often its quietest (a fade in, the silence before
             // the first word), and the way back up is slow: for that long the music isn't
             // taken much further down than where it was held under the last one.
-            val floor = if (startedMs < EARLY_MS) (app.anchor ?: (own - FIRST_ANCHOR_DB)) - EARLY_DROP_DB else null
+            // In its very first moment (its first sound is still filling the meter) no
+            // further than there at all: on a phone, a video that resumed read 20 dB too
+            // quiet for a few steps, and the music went 3 dB too far down for two seconds.
+            val anchor = app.anchor ?: (own - FIRST_ANCHOR_DB)
+            val floor = when {
+                acquiredMs < FIRST_MS -> anchor
+                startedMs < EARLY_MS -> anchor - EARLY_DROP_DB
+                else -> null
+            }
             (p - offset - m).let { if (floor != null) maxOf(it, floor) else it }
         }
         val target = when {
