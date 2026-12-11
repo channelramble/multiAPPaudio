@@ -183,13 +183,15 @@ helper** channel. It still says when the phone's media volume is 0.
   too loud, up slowly when one is quiet, and not at all for a short quiet break in a song or a
   pause between sentences in a video. Half a minute after the other app's last sound (sooner
   after a sound of a few seconds) it comes back up to its own level, gently. Its slider shows
-  where it is right now. Move the slider (or - / +) while both play and that becomes how far
-  under it stays, for that app, from then on; tap its percentage to put the app back to normal
-  (100%, and the usual distance). An app you had already turned down by hand keeps exactly the
-  relation it had when you turn the balance on. Limits: an app is never played louder than its
-  own level, so leave that at 100% to give the balance room; it can't measure games or apps
-  with low-latency or direct audio (the music then plays as if they weren't there); and the
-  first moment of a much louder song is still loud.
+  where it is right now. Move the slider (or - / +) while it is held, also while the video is
+  paused, and that becomes how far under it stays, for that app, from then on; its own level,
+  the one it plays at alone, isn't lowered by that. Pull it all the way up once the video has
+  stopped and you have the music back at once. Tap its percentage to put the app back to
+  normal (100%, and the usual distance). An app you had already turned down by hand keeps
+  exactly the relation it had when you turn the balance on. Limits: an app is never played
+  louder than its own level, so leave that at 100% to give the balance room; it can't measure
+  games or apps with low-latency or direct audio (the music then plays as if they weren't
+  there); and the first moment of a much louder song is still loud.
 * **The first sound after opening an app.** With media control granted, an app's level is in
   place before its first sound: the app sees a media app getting ready and puts the level on the
   audio session it is about to use. Without media control it can only find the session once it

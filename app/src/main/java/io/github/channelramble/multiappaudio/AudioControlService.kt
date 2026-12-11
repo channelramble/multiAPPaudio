@@ -1500,7 +1500,9 @@ class AudioControlService : Service() {
         val youngest = sessions.keys.maxOfOrNull { meters.since(it) ?: 0L } ?: 0L
         val missing = sessions.keys.any { session ->
             val since = meters.since(session) ?: 0L
-            now - since < ROWS_WAIT_MS && (session !in trackRows || rowsAt < since)
+            // No line yet, an older one, or one read in the moment before the track began to
+            // play (Android calls a player started a little before its track is).
+            now - since < ROWS_WAIT_MS && (rowsAt < since || trackRows[session]?.state != "started")
         }
         val every = when {
             missing -> ROWS_MISSING_MS
@@ -2181,7 +2183,7 @@ class AudioControlService : Service() {
          * read again meanwhile, and how long a failed reading of the list waits for the next.
          */
         private const val ROWS_WAIT_MS = 3_000L
-        private const val ROWS_MISSING_MS = 400L
+        private const val ROWS_MISSING_MS = 200L
         private const val ROWS_RETRY_MS = 3_000L
 
         /** A player's first seconds, in which the list is read again this often (see balanceStepNow). */

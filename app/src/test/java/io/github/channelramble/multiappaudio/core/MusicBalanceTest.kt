@@ -214,10 +214,12 @@ class MusicBalanceTest {
     }
 
     @Test
-    fun aMutedAppIsLeftAlone() {
+    fun aMutedAppIsKeptWhereItWouldBeHeld() {
         val balance = held()
-        near(-14f, balance.play(10_000, music = -2f, video = -20f, own = AppVolumes.MIN_DB), 0.1f)
-        // And isn't kept held once the video is long gone.
+        // A much louder song plays while it is muted: nobody hears it, and it is where it
+        // belongs for when it is unmuted.
+        near(-26f, balance.play(10_000, music = -2f, video = -20f, own = AppVolumes.MIN_DB), 0.3f)
+        // It isn't kept held once the video is long gone.
         assertNull(balance.play(40_000, music = -2f, own = AppVolumes.MIN_DB))
         assertFalse(balance.busy)
     }
