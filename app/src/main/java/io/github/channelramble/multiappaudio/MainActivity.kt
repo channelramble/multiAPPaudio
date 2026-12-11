@@ -607,8 +607,9 @@ class MainActivity : Activity() {
                         "Choose the app that should stay in the background (your music app) here, or with " +
                             "the balance button beside its speaker in the App volume panel. Nothing else to " +
                             "set: alone, the app plays at its own level as always. When a video or a podcast " +
-                            "starts in another app, the music dips under it within a second, louder songs " +
-                            "are taken down and quieter ones brought up. Every other app is left as it is."
+                            "starts in another app, the music dips under it within a second. Each song is " +
+                            "held by its loud parts, all the way through: a louder song is taken down, and " +
+                            "a quiet intro or break isn't turned up. Every other app is left as it is."
                     )
                 )
                 addView(
@@ -623,8 +624,10 @@ class MainActivity : Activity() {
                 addView(
                     detail(
                         "Half a minute after the other app has gone quiet, the music comes back up, " +
-                            "gently. It can't know a song before it plays, so the first moment of a much " +
-                            "louder song is still loud, and a much quieter one takes a while to come up."
+                            "gently. A song it has heard before is right from its first second. One it " +
+                            "hasn't can't be known before it plays: the first moment of a much louder one " +
+                            "is still loud, and a quieter one takes a minute or two to come up, that once. " +
+                            "Which songs those were is not kept, only a code for each."
                     )
                 )
                 addView(

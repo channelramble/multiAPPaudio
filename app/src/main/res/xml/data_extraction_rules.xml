@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12+: what Auto Backup and a move to a new phone take. Everything is kept except the
      automatic problem reports (getExternalFilesDir()/reports, see SavedReports): they hold full
-     system dumps, and the app says they stay on this phone. -->
+     system dumps, and the app says they stay on this phone; and what Music balance has learned
+     of tracks (tracks.xml: hashes of what was listened to, and how loud it was). -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="external" path="reports/" />
+        <exclude domain="sharedpref" path="tracks.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="external" path="reports/" />
+        <exclude domain="sharedpref" path="tracks.xml" />
     </device-transfer>
 </data-extraction-rules>

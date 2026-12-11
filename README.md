@@ -179,9 +179,15 @@ helper** channel. It still says when the phone's media volume is 0.
 * **Music balance, in more detail.** A background app plays at its own level for as long as it
   plays alone; nothing is measured then. When another app starts to sound, both are measured
   several times a second and the background app is turned down until it sits a set distance
-  under the other: within about a second at first, then down within a second when a song is
-  too loud, up slowly when one is quiet, and not at all for a short quiet break in a song or a
-  pause between sentences in a video. Half a minute after the other app's last sound (sooner
+  under the other, within about a second. A song is judged by its loud parts and held to that
+  all the way through: a louder song comes down within a second, and its quiet intro, the
+  break before its drop and its ending stay quieter instead of being turned up (they would be
+  the loudest thing in the room just before the loud part comes back). With media control
+  granted the app knows when the track changes, and remembers how loud each track gets, so a
+  song it has heard before is right from its first second; one it hasn't heard and that is
+  quieter than the last comes up over a minute or two, that once. What is remembered is a code
+  for each track and a number, not its title, and it is left out of backups. A pause between
+  sentences in a video doesn't count as a quieter video. Half a minute after the other app's last sound (sooner
   after a sound of a few seconds) it comes back up to its own level, gently. Its slider shows
   where it is right now. Move the slider (or - / +) while it is held, also while the video is
   paused, and that becomes how far under it stays, for that app, from then on; its own level,
@@ -191,7 +197,9 @@ helper** channel. It still says when the phone's media volume is 0.
   exactly the relation it had when you turn the balance on. Limits: an app is never played
   louder than its own level, so leave that at 100% to give the balance room; it can't measure
   games or apps with low-latency or direct audio (the music then plays as if they weren't
-  there); and the first moment of a much louder song is still loud.
+  there); the first moment of a much louder song it has never heard is still loud; and without
+  media control, or with an app that doesn't name its tracks, a quieter song after a loud one
+  only comes up after a silence between them, or over several minutes.
 * **The first sound after opening an app.** With media control granted, an app's level is in
   place before its first sound: the app sees a media app getting ready and puts the level on the
   audio session it is about to use. Without media control it can only find the session once it

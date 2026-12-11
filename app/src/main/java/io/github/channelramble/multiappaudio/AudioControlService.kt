@@ -51,6 +51,7 @@ import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.core.ScanScheduler
 import io.github.channelramble.multiappaudio.core.SessionIds
 import io.github.channelramble.multiappaudio.core.SessionWatcher
+import io.github.channelramble.multiappaudio.core.TrackMemory
 import io.github.channelramble.multiappaudio.core.UidPackages
 import io.github.channelramble.multiappaudio.core.VisualizerMeter
 import io.github.channelramble.multiappaudio.core.packagesForUid
@@ -253,6 +254,9 @@ class AudioControlService : Service() {
     private val silentSessions = HashSet<Int>()
     private val primaryHeardAt = HashMap<Int, Long>()
     private val unmeasurable = HashSet<Int>()
+
+    /** How loud the tracks heard so far get (see TrackMemory); kept in a settings file of its own, left out of backups. */
+    private lateinit var tracks: TrackMemory
 
     /** A gesture on one app's level: a slider's drag, or taps that follow each other closely (see [levelSetByHand]). */
     private class HandGesture(val pkg: String, val ownBefore: Int, val holding: Boolean) {
@@ -524,6 +528,8 @@ class AudioControlService : Service() {
                     requestScans(*SESSION_SCANS_MS, important = true)
                 }
 
+                override fun onTrack(pkg: String, track: String?) = live("track") { trackChanged(pkg, track) }
+
                 // A session found playing, or one gone, is news for the car helper either way.
                 // Asking again changes nothing unless it has a fresh reason (FocusProxy).
                 override fun onSessionsChanged() = live("sessions") {
@@ -556,6 +562,7 @@ class AudioControlService : Service() {
         car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
         meters = LevelMeters(VisualizerMeter.FACTORY, log)
         balance = Config.of(this).let {
+            tracks = TrackMemory(getSharedPreferences(TRACKS_FILE, MODE_PRIVATE).getString(TRACKS_KEY, "").orEmpty())
             MusicBalance(it.balanceOffsets, it.balanceLast, it.balanceHeld(System.currentTimeMillis(), HELD_FRESH_MS))
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
@@ -628,6 +635,7 @@ class AudioControlService : Service() {
         // checks this, and an update already due can't post the notification again after Android
         // has taken it down with the service.
         stopping = true
+        if (::tracks.isInitialized) runCatching { saveTracks() }
         handler.removeCallbacks(notificationUpdate)
         handler.removeCallbacks(confirmNotification)
         // Registered with this service's context, which Android tears down as soon as onDestroy
@@ -1271,7 +1279,13 @@ class AudioControlService : Service() {
      */
     private fun watchBalance(cfg: Config) {
         val wanted = if (Config.canMeasure(this)) cfg.balancing else emptySet()
-        for (pkg in balancing - wanted) balance.release(pkg)
+        for (pkg in balancing - wanted) {
+            balance.release(pkg)
+            // What it plays is no longer followed: what was heard of its track is kept, and
+            // nothing that comes later is counted as that track's.
+            balance.trackChanged(pkg, null, null)?.let { tracks.remember(it.key, it.loudDb, it.whole) }
+        }
+        val joined = wanted - balancing
         // An app that becomes a background app may be the very one the others were held
         // under: what was heard as "everything else" is heard anew, without it.
         if (balancing.isNotEmpty() && (wanted - balancing).isNotEmpty()) balance.forgetPrimary(SystemClock.elapsedRealtime())
@@ -1280,6 +1294,8 @@ class AudioControlService : Service() {
         }
         balancing = wanted
         volumes.balanced = wanted
+        // What a new background app plays right now, if its media session says.
+        for (pkg in joined) sessions.track(pkg)?.let { trackChanged(pkg, it) }
         if (wanted.isEmpty()) {
             stopBalance()
             balance.releaseAll()
@@ -1437,6 +1453,29 @@ class AudioControlService : Service() {
         measuredApps = emptySet()
         saveBalance()
         saveHolds(SystemClock.elapsedRealtime(), force = true)
+        // What was heard of the tracks that play is worth keeping: the rest of them goes unmeasured.
+        for (pkg in balancing) balance.trackSoFar(pkg)?.let { tracks.remember(it.key, it.loudDb, it.whole) }
+        saveTracks()
+    }
+
+    /**
+     * [pkg]'s media session has gone on to another track ([track], see SessionWatcher; null
+     * when it doesn't say which, or no longer says). The balance is told, with how loud that
+     * track got the last time if it was heard before, and what it heard of the one that ended
+     * is kept.
+     */
+    private fun trackChanged(pkg: String, track: String?) {
+        if (pkg !in balancing) return
+        val key = track?.let { TrackMemory.key(pkg, it) }
+        balance.trackChanged(pkg, key, key?.let(tracks::known), track?.let(TrackMemory::lengthMs))
+            ?.let { tracks.remember(it.key, it.loudDb, it.whole) }
+        saveTracks()
+    }
+
+    private fun saveTracks() {
+        if (!tracks.changed) return
+        tracks.changed = false
+        getSharedPreferences(TRACKS_FILE, MODE_PRIVATE).edit().putString(TRACKS_KEY, tracks.saved()).apply()
     }
 
     /**
@@ -2230,6 +2269,10 @@ class AudioControlService : Service() {
          */
         private const val HELD_KEEP_MS = 20_000L
         private const val HELD_FRESH_MS = 60_000L
+
+        /** Where TrackMemory is kept: see res/xml/data_extraction_rules.xml, which leaves it out of backups. */
+        private const val TRACKS_FILE = "tracks"
+        private const val TRACKS_KEY = "loudness"
 
         /** How far a held level has to move before the notification shows it anew, in percent. */
         private const val NOTIFY_PERCENT = 3
