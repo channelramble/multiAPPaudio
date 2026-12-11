@@ -2,7 +2,8 @@ name: Build APK
 
 on:
   push:
-    branches: ["**"]
+    # Not the snapshots tools/autosync.sh pushes every few minutes: work in progress.
+    branches-ignore: ["autosync/**"]
   pull_request:
   workflow_dispatch:
 
@@ -109,7 +110,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: ShellCheck
-        run: shellcheck adb/multiappaudio.sh adb/test-multiappaudio.sh .github/scripts/*.sh
+        run: shellcheck adb/multiappaudio.sh adb/test-multiappaudio.sh .github/scripts/*.sh tools/*.sh
 
       - name: Check the commands each subcommand sends (fake adb)
         run: adb/test-multiappaudio.sh
