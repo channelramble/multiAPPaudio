@@ -262,6 +262,14 @@ class AudioControlService : Service() {
     private var gesture: HandGesture? = null
 
     /**
+     * package -> the own level an app had before a level set while it was held raised it: what
+     * later gestures on the still-held app go back to when they ask for less again. Otherwise
+     * trying the music louder under a video, and turning it back down a moment later, would
+     * leave it louder than it ever was when the video is over.
+     */
+    private val raisedFrom = HashMap<String, Int>()
+
+    /**
      * When everything is to be let go, nothing having played since (see [balanceRelease]); 0
      * for not at all. A time and not only a timer: a sleeping phone's timers stand still.
      */
@@ -1631,7 +1639,8 @@ class AudioControlService : Service() {
             val holding = heldUnder(pkg, now)
             // Muted, its own level is the one it comes back to.
             if (holding && percent > 0) cfg.unmute(pkg, percent)
-            g = HandGesture(pkg, cfg.level(pkg), holding)
+            if (!holding || balance.held(pkg) == null) raisedFrom.remove(pkg)
+            g = HandGesture(pkg, raisedFrom[pkg] ?: cfg.level(pkg), holding)
             gesture = g
         } else if (g.holding && percent > 0) {
             cfg.unmute(pkg, percent)
@@ -1640,8 +1649,14 @@ class AudioControlService : Service() {
         val sounding = primaryApps.isNotEmpty() || balance.heardWithin(now, PRIMARY_JUST_MS)
         val result = HandLevel.decide(percent, cfg.level(pkg), g.ownBefore, g.holding, sounding)
         when (result.does) {
-            HandLevel.Does.OWN, HandLevel.Does.LET_GO -> balance.release(pkg)
-            HandLevel.Does.HOLD -> balance.setByHand(pkg, AppVolumes.percentToDb(percent))
+            HandLevel.Does.OWN, HandLevel.Does.LET_GO -> {
+                balance.release(pkg)
+                raisedFrom.remove(pkg)
+            }
+            HandLevel.Does.HOLD -> {
+                balance.setByHand(pkg, AppVolumes.percentToDb(percent))
+                if (percent > g.ownBefore) raisedFrom[pkg] = g.ownBefore else raisedFrom.remove(pkg)
+            }
             HandLevel.Does.MUTE -> cfg.mute(pkg)
         }
         result.own?.let { cfg.setLevel(pkg, it) }
@@ -1659,6 +1674,7 @@ class AudioControlService : Service() {
         val cfg = Config.of(this)
         val now = SystemClock.elapsedRealtime()
         gesture = null
+        raisedFrom.remove(pkg)
         if (!heldUnder(pkg, now)) balance.release(pkg)
         balance.resetOffset(pkg)
         cfg.setLevel(pkg, 100)

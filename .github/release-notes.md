@@ -36,7 +36,8 @@ or been heard by anyone. How it sounds is yours to judge.
   app's slider through 0, or past where you meant to stop, no longer raises the app's own
   level; a tap on - / + while the video is paused changes how far under the music is held and
   not its own level; a video that opens on a quiet second no longer takes the music away for
-  ten; tapping the percentage resets how far under at any time.
+  ten; tapping the percentage resets how far under at any time. Since rc3: trying a held app
+  louder than its own level and turning it back down later no longer leaves its own level up.
 - From an earlier test build, still to try: **Playing / Paused** as a button, and mute and the
   percentage looking like buttons.
 <!-- End of the test-build part. -->
