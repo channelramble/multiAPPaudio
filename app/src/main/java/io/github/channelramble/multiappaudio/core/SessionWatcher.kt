@@ -43,6 +43,12 @@ class SessionWatcher(
 
         /** The session list was read again, after its changes were reported. */
         fun onSessionsChanged() {}
+
+        /**
+         * [pkg]'s session has gone on to another track, or was found with one: [track] tells
+         * one from another (it has the title in it: not for logs), null when the app doesn't say.
+         */
+        fun onTrack(pkg: String, track: String?) {}
     }
 
     /** Where the sessions come from: MediaSessionManager on the phone, a fake in tests. */
@@ -64,6 +70,9 @@ class SessionWatcher(
 
         /** Its PlaybackState's state right now, STATE_NONE without one. */
         val state: Int
+
+        /** What tells its track from another right now (see [Events.onMetadata]); null without metadata. */
+        val track: String? get() = null
 
         /** Starts passing this session's changes to [events]; [unwatch] ends that. */
         fun watch(events: Events)
@@ -94,8 +103,8 @@ class SessionWatcher(
         /** The last state exactly as reported, passing ones included. */
         var rawState: Int = state
         var lastPlayingAt: Long = if (state == PlaybackState.STATE_PLAYING) now else 0L
-        var trackSeen = false
-        var track: String? = null
+        var track: String? = session.track
+        var trackSeen = track != null
     }
 
     /** In the order they were found, so an app's oldest session decides its state ([stateOf]). */
@@ -160,6 +169,9 @@ class SessionWatcher(
     /** Whether [pkg] has a media session, which [play] and [pause] act on. */
     fun has(pkg: String): Boolean = tracked.values.any { it.pkg == pkg }
 
+    /** What tells [pkg]'s track from another right now (see [Listener.onTrack]); null when it isn't known. */
+    fun track(pkg: String): String? = pick(pkg)?.track
+
     /** The apps with a media session, whatever its state. */
     fun packages(): Set<String> = tracked.values.mapTo(HashSet()) { it.pkg }
 
@@ -188,6 +200,7 @@ class SessionWatcher(
             session.watch(eventsFor(key))
             log.add("session", "+ ${t.pkg} (${stateName(t.state)})")
             listener.onActivity(t.pkg)
+            if (t.track != null) listener.onTrack(t.pkg, t.track)
         }
         for (key in tracked.keys.filter { it !in live }) {
             tracked.remove(key)?.let { gone -> runCatching { gone.session.unwatch() } }
@@ -237,6 +250,7 @@ class SessionWatcher(
         t.trackSeen = true
         t.track = track
         listener.onActivity(t.pkg)
+        listener.onTrack(t.pkg, track)
     }
 
     companion object {
@@ -291,6 +305,7 @@ private class MediaSessions(
         // the session for its package (a call into it) when it's new.
         override val packageName: String by lazy { controller.packageName }
         override val state: Int get() = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+        override val track: String? get() = controller.metadata?.let(::trackOf)
         private var callback: MediaController.Callback? = null
 
         override fun watch(events: SessionWatcher.Events) {

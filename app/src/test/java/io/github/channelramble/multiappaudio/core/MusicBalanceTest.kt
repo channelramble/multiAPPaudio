@@ -102,11 +102,14 @@ class MusicBalanceTest {
     }
 
     @Test
-    fun aQuieterSongComesUpSlowly() {
+    fun aQuieterSongComesUpOverAMinuteOrTwoTheFirstTime() {
         val balance = held()
-        val soon = balance.play(5_000, music = -20f, video = -20f)!!
-        assertTrue("not a jump: $soon", soon in -13.5f..-11f)
-        near(-8f, balance.play(90_000, music = -20f, video = -20f))
+        // The next track, never heard before, 6 dB quieter all the way through: 4 dB a minute.
+        balance.trackChanged("music", "next", known = null)
+        val soon = balance.play(10_000, music = -20f, video = -20f)!!
+        assertTrue("not a jump: $soon", soon in -14.1f..-13f)
+        near(-10f, balance.play(50_000, music = -20f, video = -20f), 0.7f)
+        near(-8f, balance.play(60_000, music = -20f, video = -20f), 0.7f)
     }
 
     @Test
@@ -115,6 +118,113 @@ class MusicBalanceTest {
         // A break of a few seconds, 20 dB down: the song comes back as loud as it was.
         near(-14f, balance.play(4_000, music = -34f, video = -20f), 0.3f)
         near(-14f, balance.play(2_000, music = -14f, video = -20f), 0.3f)
+    }
+
+    /** A song with a long quiet intro, two loud parts and a break between them, under a talk at -19 dB. */
+    private fun MusicBalance.song(drop: Float = -11f, each: (String, Float?) -> Unit = { _, _ -> }) {
+        each("intro", play(40_000, music = drop - 11f, video = -19f))
+        each("first drop", play(70_000, music = drop, video = -19f))
+        each("break", play(40_000, music = drop - 7f, video = -19f))
+        each("second drop", play(60_000, music = drop, video = -19f))
+        each("ending", play(20_000, music = drop - 9f, video = -19f))
+    }
+
+    @Test
+    fun aSongIsHeldByItsLoudPartsAllTheWayThrough() {
+        val balance = MusicBalance(offsets = mapOf("music" to 7f))
+        balance.play(2_000, music = -22f)
+        val at = HashMap<String, Float?>()
+        balance.song { part, gain -> at[part] = gain }
+        // 7 dB under the talk's -19, less the drop's own -11: 15 dB down, about 18%.
+        near(-15f, at["first drop"], 0.5f)
+        // The break and the ending are 7 and 9 dB quieter. They stay quieter: turned up by
+        // that much, the music would be at 40 and 50% just before the drop comes back.
+        near(-15f, at["break"], 1f)
+        near(-15f, at["second drop"], 0.5f)
+        near(-15f, at["ending"], 1f)
+    }
+
+    @Test
+    fun theStartingOffsetOfTheFirstTestBuildsIsNoChoice() {
+        // rc2 to rc5 wrote 6 dB down for every app; the one found by ear since takes its place.
+        val balance = MusicBalance(offsets = mapOf("music" to 6f, "radio" to 9.5f))
+        assertEquals(mapOf("radio" to 9.5f), balance.offsets())
+        balance.play(2_000, music = -14f)
+        near(usual, balance.play(10_000, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun aTrackNothingIsKnownOfIsTakenToGetAsLoudAsMostMusic() {
+        // The balance is new to it and it starts on a quiet intro: not turned up for that.
+        val balance = MusicBalance()
+        near(usual, balance.play(5_000, music = -26f, video = -20f), 0.5f)
+        // Its loud part, louder than most: down with it.
+        near(usual - 4f, balance.play(5_000, music = -10f, video = -20f), 0.5f)
+    }
+
+    @Test
+    fun aSongHeardBeforeIsHeldFromItsFirstSecond() {
+        val balance = MusicBalance(offsets = mapOf("music" to 7f))
+        balance.play(2_000, music = -22f)
+        assertNull(balance.trackChanged("music", "a", known = null))
+        balance.song()
+        // The next track begins: what was learned of this one comes back to be kept.
+        val learned = balance.trackChanged("music", "b", known = null)!!
+        assertEquals("a", learned.first)
+        near(-11f, learned.second, 0.6f)
+        balance.play(30_000, music = -16f, video = -19f, pkg = "music")
+        // The first one again, known now: through its quiet intro it is where its drops
+        // will need it, not turned up into them.
+        balance.trackChanged("music", "a", known = learned.second)
+        near(-15f, balance.play(3_000, music = -22f, video = -19f), 0.8f)
+        near(-15f, balance.play(37_000, music = -22f, video = -19f), 0.8f)
+        near(-15f, balance.play(20_000, music = -11f, video = -19f), 0.6f)
+    }
+
+    @Test
+    fun aKnownQuieterSongIsUpWithinSecondsNotMinutes() {
+        val balance = held()
+        // Known from before to get no louder than -20 dB: up 1.5 dB a second, 6 dB in four.
+        balance.trackChanged("music", "quiet one", known = -20f)
+        near(-8f, balance.play(6_000, music = -20f, video = -20f), 0.6f)
+    }
+
+    @Test
+    fun theSameTrackNamedAgainIsNotANewOne() {
+        val balance = MusicBalance(offsets = mapOf("music" to 7f))
+        balance.trackChanged("music", "a", known = null)
+        balance.play(2_000, music = -22f)
+        balance.song()
+        assertNull("its app only said it again", balance.trackChanged("music", "a", known = null))
+        near(-11f, balance.trackSoFar("music")!!.second, 0.6f)
+    }
+
+    @Test
+    fun aTrackBarelyHeardIsNotRemembered() {
+        val balance = held()
+        balance.trackChanged("music", "a", known = null)
+        balance.play(20_000, music = -14f, video = -20f)
+        assertNull(balance.trackSoFar("music"))
+        assertNull(balance.trackChanged("music", "b", known = null))
+    }
+
+    @Test
+    fun aSilenceIsTheNextTrackForAnAppThatDoesntSay() {
+        val balance = held()
+        balance.play(60_000, music = -14f, video = -20f)
+        // Without the silence, the last minute's loud parts keep the estimate where it is:
+        near(-14f, balance.play(30_000, music = -20f, video = -20f), 0.2f)
+        // after a second of silence the next song is judged by itself, and comes up (slowly).
+        balance.play(1_000, music = null, video = -20f)
+        assertTrue(balance.play(60_000, music = -20f, video = -20f)!! > -11f)
+    }
+
+    @Test
+    fun aPauseOfTheMusicIsNotASilenceBetweenTracks() {
+        val balance = held()
+        balance.play(60_000, music = -14f, video = -20f)
+        pass(30_000) // paused: no steps
+        near(-14f, balance.play(30_000, music = -20f, video = -20f), 0.2f)
     }
 
     @Test
@@ -256,15 +366,14 @@ class MusicBalanceTest {
     @Test
     fun whileItIsNotMeasuredItDoesNotJumpUp() {
         val balance = held()
-        // A quiet song, still on its way up when the track changes and its meter is new.
+        // A song known to be quiet, still on its way up when its meter is new.
+        balance.trackChanged("music", "quiet one", known = -24f)
         val before = balance.play(2_000, music = -24f, video = -20f)!!
+        assertTrue("on its way: $before", before in -13.9f..-10f)
         val after = balance.play(200, music = null, video = -20f, measured = false)!!
         assertTrue("a small step at most: $before -> $after", after - before <= 0.5f)
-        // Measured and silent, nobody hears it move.
-        val silent = held()
-        silent.play(15_000, music = -24f, video = -20f)
-        val lagging = silent.held("music")!!
-        assertTrue(silent.play(200, music = null, video = -20f)!! >= lagging)
+        // Measured and silent, nobody hears it move: it is there at once.
+        near(-4f, balance.play(200, music = null, video = -20f), 0.3f)
     }
 
     @Test
@@ -581,7 +690,8 @@ class MusicBalanceTest {
         val balance = held()
         val lines = balance.summary(now)
         assertEquals(2, lines.size)
-        assertTrue(lines[0], lines[0].startsWith("music: loudness -14.0 dB, held 8.0 dB under the rest, at -14.0 dB"))
+        assertTrue(lines[0], lines[0].startsWith("music: loudness -14.0 dB, this track's loud parts -13.5 dB over "))
+        assertTrue(lines[0], lines[0].endsWith(", held 8.0 dB under the rest, at -14.0 dB"))
         assertTrue(lines[1], lines[1].startsWith("primary audio: loudness -20.0 dB, last heard 0 s ago"))
         assertTrue(MusicBalance().summary(now).single().contains("never heard"))
     }

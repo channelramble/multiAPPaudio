@@ -62,6 +62,16 @@ class SilentPlayerActivity : Activity() {
 
     private fun handle(intent: Intent) {
         if (intent.getBooleanExtra("session", false) && session == null) openSession()
+        // --es track <name>: the media session says it plays that track, as a music app would.
+        intent.getStringExtra("track")?.let { name ->
+            session?.setMetadata(
+                android.media.MediaMetadata.Builder()
+                    .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID, name)
+                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, name)
+                    .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 200_000L)
+                    .build()
+            )
+        }
         if (intent.hasExtra("level")) {
             val wanted = intent.getFloatExtra("level", 0f).coerceIn(-90f, 0f)
             if (wanted != level) {
