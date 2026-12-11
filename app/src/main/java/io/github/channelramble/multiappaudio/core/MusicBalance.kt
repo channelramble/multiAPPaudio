@@ -446,7 +446,7 @@ class MusicBalance(
 
         /** A background app's loudness follows its sound up this fast, and down this slowly. */
         const val RISE_MS = 500L
-        const val FALL_MS = 15_000L
+        const val FALL_MS = 10_000L
 
         /** Sound this much below its loudness is a quiet stretch, believed after [QUIET_HOLD_MS]. */
         const val QUIET_DB = 12f
@@ -478,7 +478,7 @@ class MusicBalance(
         const val HOLD_MS = 30_000L
 
         /** How long what was held when the steps began stays held without the primary being heard. */
-        const val GRACE_MS = 2_000L
+        const val GRACE_MS = 3_000L
 
         /** How much of the way a value goes in [dt] ms when it follows with time constant [tau] ms. */
         private fun share(dt: Long, tau: Long): Float = (1.0 - exp(-dt.toDouble() / tau)).toFloat()

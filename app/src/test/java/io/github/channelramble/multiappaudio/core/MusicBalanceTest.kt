@@ -100,7 +100,7 @@ class MusicBalanceTest {
     fun aQuieterSongComesUpSlowly() {
         val balance = held()
         val soon = balance.play(5_000, music = -20f, video = -20f)!!
-        assertTrue("not a jump: $soon", soon in -13.5f..-11.5f)
+        assertTrue("not a jump: $soon", soon in -13.5f..-11f)
         near(-8f, balance.play(90_000, music = -20f, video = -20f))
     }
 
