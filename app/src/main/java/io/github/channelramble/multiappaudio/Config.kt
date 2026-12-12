@@ -13,6 +13,7 @@ import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.Levels
+import io.github.channelramble.multiappaudio.core.MusicBalance
 
 /** User settings, persisted in SharedPreferences. */
 class Config(private val prefs: SharedPreferences) {
@@ -183,6 +184,19 @@ class Config(private val prefs: SharedPreferences) {
         get() = floats(KEY_BALANCE_OFFSETS)
         set(v) = prefs.edit().putStringSet(KEY_BALANCE_OFFSETS, v.map { "${it.key}=${it.value}" }.toSet()).apply()
 
+    /**
+     * Once: the test builds 0.7.0-rc1 to rc5 wrote down their starting offset of 6 dB for
+     * every app. That was no choice of the user's, and it gives way to the one that came of
+     * listening (MusicBalance.DEFAULT_OFFSET_DB).
+     */
+    fun migrateBalanceOffsets() {
+        if (prefs.getBoolean(KEY_BALANCE_OFFSETS_MIGRATED, false)) return
+        val saved = balanceOffsets
+        val migrated = saved.mapValues { if (it.value == FIRST_BALANCE_OFFSET_DB) MusicBalance.DEFAULT_OFFSET_DB else it.value }
+        if (migrated != saved) balanceOffsets = migrated
+        prefs.edit().putBoolean(KEY_BALANCE_OFFSETS_MIGRATED, true).apply()
+    }
+
     /** The gain each background app was last held at (MusicBalance.last), to start from the next time. */
     var balanceLast: Map<String, Float>
         get() = floats(KEY_BALANCE_LAST)
@@ -203,7 +217,8 @@ class Config(private val prefs: SharedPreferences) {
     }
 
     private fun floats(key: String): Map<String, Float> = prefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { entry ->
-        entry.substringAfter('=', "").toFloatOrNull()?.let { entry.substringBefore('=') to it }
+        // A value that is no number (a damaged file) is left out.
+        entry.substringAfter('=', "").toFloatOrNull()?.takeIf { it.isFinite() }?.let { entry.substringBefore('=') to it }
     }.toMap()
 
     /**
@@ -362,6 +377,8 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_MUSIC_BALANCE = "music_balance"
         private const val KEY_BALANCED = "balanced_pkgs"
         private const val KEY_BALANCE_OFFSETS = "balance_offsets"
+        private const val KEY_BALANCE_OFFSETS_MIGRATED = "balance_offsets_migrated"
+        private const val FIRST_BALANCE_OFFSET_DB = 6f
         private const val KEY_BALANCE_LAST = "balance_last"
         private const val KEY_BALANCE_HELD = "balance_held"
         private const val KEY_BALANCE_HELD_AT = "balance_held_at"

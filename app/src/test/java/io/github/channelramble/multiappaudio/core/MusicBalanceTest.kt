@@ -146,16 +146,6 @@ class MusicBalanceTest {
     }
 
     @Test
-    fun theStartingOffsetOfTheFirstTestBuildsIsNoChoice() {
-        // rc2 to rc5 wrote 6 dB down for every app; the one found by ear since takes its place.
-        val balance = MusicBalance(offsets = mapOf("music" to 6f, "radio" to 9.5f))
-        assertEquals(mapOf("music" to MusicBalance.DEFAULT_OFFSET_DB, "radio" to 9.5f), balance.offsets())
-        assertTrue("to be saved, so that the settings say the same", balance.changed)
-        balance.play(2_000, music = -14f)
-        near(usual, balance.play(10_000, music = -14f, video = -20f), 0.3f)
-    }
-
-    @Test
     fun aTrackNothingIsKnownOfIsTakenToGetAsLoudAsMostMusic() {
         // The balance is new to it and it starts on a quiet intro: not turned up for that.
         val balance = MusicBalance()
@@ -686,7 +676,7 @@ class MusicBalanceTest {
         balance.beginHand("music")
         balance.setByHand("music", -30f)
         balance.play(400, music = -14f, video = -20f)
-        balance.undoHand("music", all = true)
+        balance.undoHand("music")
         assertEquals(8f, balance.offsets().getValue("music"), 0.01f)
         assertEquals("at once, not at the pace it comes up by itself", before, balance.held("music")!!, 0.01f)
         near(-14f, balance.play(2_000, music = -14f, video = -20f), 0.3f)

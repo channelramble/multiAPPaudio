@@ -582,8 +582,8 @@ class AudioDumpTest {
             effect(0, enabled = true, flags = "00000050", name = "Dynamics Processing"),
         ).joinToString("\n")
         assertEquals(setOf(3017), AudioDump.volumeHeldOf(dump))
-        assertEquals(setOf(3017), AudioDump.parse(dump, AudioDump.AUDIO_FLINGER).volumeHeld)
-        assertEquals(emptySet<Int>(), AudioDump.parse(dump, AudioDump.AUDIO_SERVICE).volumeHeld)
+        assertEquals(setOf(3017), AudioDump.parse(dump, AudioDump.AUDIO_FLINGER).volumeHeld())
+        assertEquals(emptySet<Int>(), AudioDump.parse(dump, AudioDump.AUDIO_SERVICE).volumeHeld())
         assertEquals(emptySet<Int>(), AudioDump.volumeHeldOf("no effects here"))
     }
 }

@@ -275,7 +275,7 @@ class AudioControlService : Service() {
      */
     private var trackRows: Map<Int, AudioDump.Player> = emptyMap()
 
-    /** The sessions whose volume an effect holds, from the same reading as [trackRows]. */
+    /** The sessions whose volume another app's effect holds, from the same reading as [trackRows]. */
     private var volumeHeld: Set<Int> = emptySet()
 
     /** What is held as last saved, and when (see [saveHolds]). */
@@ -283,10 +283,38 @@ class AudioControlService : Service() {
     private var holdsSavedAt = 0L
     private var rowsAt = 0L
 
-    /** Not before this is the list read again: the last reading failed. */
+    /** Not before this is the list read again: the last reading failed, [rowsFailures] times in a row by now. */
     private var rowsRetryAt = 0L
+    private var rowsFailures = 0
     private var rowsVolume = ROWS_STALE
     private var rowsAsked = false
+
+    /** The list is to be read again at the next step whatever its age: something it says may just have changed. */
+    private var rowsWanted = false
+
+    /**
+     * Counted up whenever the phone's media volume or its output may have changed: a track
+     * list that was asked for before that isn't from the volume it is labelled with.
+     */
+    private var rowsEpoch = 0
+
+    /**
+     * Until when the list is read again every second: the volume, the output or a track has
+     * just changed, and what follows from that (a track moved to its new output, an app's
+     * own volume for its next track) settles over a moment.
+     */
+    private var rowsHurryUntil = 0L
+
+    /** The phone's volume and [rowsEpoch] when the scan under way began: an AudioFlinger scan has the tracks' volumes in it. */
+    private var scanVolume = ROWS_STALE
+    private var scanEpoch = 0
+
+    /** session -> since when its readings have been louder than sound can be (see [balanceStepNow]). */
+    private val impossibleSince = HashMap<Int, Long>()
+
+    /** How many steps of the balance have failed in a row, and when it was stopped for that (see [stepBalance]). */
+    private var stepFailures = 0
+    private var balanceFailedAt = 0L
 
     /** The apps with a meter on a session, as last logged. */
     private var measuredApps: Set<String> = emptySet()
@@ -355,11 +383,14 @@ class AudioControlService : Service() {
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // Every stream reports its own new output; only media's can bring a different volume.
-            if (intent.action == STREAM_DEVICES_CHANGED && intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
+            // Every stream reports its own new output and volume; only media's matter here. One
+            // that doesn't say which it is counts: better a look too many.
+            val stream = intent.getIntExtra(EXTRA_STREAM_TYPE, AudioManager.STREAM_MUSIC)
+            val alias = intent.getIntExtra(EXTRA_STREAM_TYPE_ALIAS, stream)
+            if (stream != AudioManager.STREAM_MUSIC && alias != AudioManager.STREAM_MUSIC) return
             handler.post {
                 live("volume changed") {
-                    rowsVolume = ROWS_STALE // each track's volume is another now (see stepBalance)
+                    rowsOutdated() // each track's volume is another now (see balanceStepNow)
                     publishApps()
                 }
             }
@@ -505,6 +536,7 @@ class AudioControlService : Service() {
                 // An adjusted app is loading or changing track: its next player is about to
                 // appear, so keep looking until it does.
                 override fun onActivity(pkg: String) = live("session cue") {
+                    releaseIfDue()
                     if (!volumes.isAdjusted(pkg)) return@live
                     expectItsSession(pkg)
                     requestScans(*SESSION_SCANS_MS, important = true)
@@ -544,6 +576,7 @@ class AudioControlService : Service() {
         car = CarWatcher(applicationContext, handler, log) { connected -> live("car") { onCarChanged(connected) } }
         meters = LevelMeters(VisualizerMeter.FACTORY, log)
         balance = Config.of(this).let {
+            it.migrateBalanceOffsets()
             tracks = TrackMemory(getSharedPreferences(TRACKS_FILE, MODE_PRIVATE).getString(TRACKS_KEY, "").orEmpty())
             MusicBalance(it.balanceOffsets, it.balanceLast, it.balanceHeld(System.currentTimeMillis(), HELD_FRESH_MS))
         }
@@ -617,7 +650,6 @@ class AudioControlService : Service() {
         // checks this, and an update already due can't post the notification again after Android
         // has taken it down with the service.
         stopping = true
-        if (::tracks.isInitialized) runCatching { saveTracks() }
         handler.removeCallbacks(notificationUpdate)
         handler.removeCallbacks(confirmNotification)
         // Registered with this service's context, which Android tears down as soon as onDestroy
@@ -627,6 +659,17 @@ class AudioControlService : Service() {
         runCatching { unregisterReceiver(localeReceiver) }
         handler.post {
             handler.removeCallbacksAndMessages(null)
+            // On this thread like everything of the balance's: what it holds and what it has
+            // heard of the tracks that play, for the next start.
+            log.guard("stopping") {
+                if (balance.changed) {
+                    balance.changed = false
+                    Config.of(this).balanceOffsets = balance.offsets()
+                }
+                saveHolds(SystemClock.elapsedRealtime(), force = true)
+                for (pkg in balancing) balance.trackSoFar(pkg)?.let { tracks.remember(it.key, it.loudDb, it.whole) }
+                saveTracks()
+            }
             pauses.release()
             meters.releaseAll()
             volumes.releaseAll()
@@ -939,6 +982,7 @@ class AudioControlService : Service() {
      */
     private fun onPlaybackChanged(configs: List<AudioPlaybackConfiguration>) {
         val now = SystemClock.elapsedRealtime()
+        releaseIfDue(now)
         val change = playback.update(configs.map(::playerOf), now)
         if (playback.playing) lastPlayingAt = now
         // Without notification access the car helper learns who is playing from scans alone, and
@@ -967,8 +1011,13 @@ class AudioControlService : Service() {
         }
     }
 
-    private fun playerOf(config: AudioPlaybackConfiguration) =
-        PlaybackChanges.Player(PlaybackChanges.keyOf(config.toString()), config.audioAttributes.usage)
+    private fun playerOf(config: AudioPlaybackConfiguration): PlaybackChanges.Player {
+        val text = config.toString()
+        // For Music balance a player its app has silenced isn't there (see meterPlayers): one
+        // that is given its voice, or loses it, is a change like a start or a stop.
+        val key = PlaybackChanges.keyOf(text).let { if (balancing.isNotEmpty() && AudioDump.silencedIn(text)) "$it silenced" else it }
+        return PlaybackChanges.Player(key, config.audioAttributes.usage)
+    }
 
     /**
      * Every [PERIODIC_MS] a scan re-checks each level against its engine, which only matters while
@@ -1047,6 +1096,10 @@ class AudioControlService : Service() {
         }
         val seq = ++scanSeq
         awaitedScan = seq
+        if (balancing.isNotEmpty()) {
+            scanVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            scanEpoch = rowsEpoch
+        }
         handler.removeCallbacks(scanWatchdog)
         handler.postDelayed(scanWatchdog, SCAN_TIMEOUT_MS)
         dumpHandler.post {
@@ -1088,6 +1141,7 @@ class AudioControlService : Service() {
     private fun scanDone(seq: Int, result: Result<AudioDump.Capture>, took: Long, startedAt: Long) {
         if (stopping) return
         val attachmentsBefore = volumes.attachments
+        val metersBefore = meters.attachments
         try {
             if (seq == awaitedScan) {
                 awaitedScan = 0
@@ -1099,7 +1153,10 @@ class AudioControlService : Service() {
         } finally {
             // A scan that put a level on a new session is worth keeping up (see ScanScheduler).
             // Counted, not compared by size: at AppVolumes.MAX_EFFECTS a new one evicts an old one.
-            scans.finished(took, foundNew = volumes.attachments != attachmentsBefore)
+            // One that found a new session to measure for Music balance is, too: scrolling
+            // through short clips would otherwise slow the scans down until the clips went
+            // unmeasured, and the music came back up over them.
+            scans.finished(took, foundNew = volumes.attachments != attachmentsBefore || meters.attachments != metersBefore)
             armScan()
             // Only now: until finished() the snapshot would call this scan one that never came back.
             refreshSnapshot()
@@ -1124,7 +1181,7 @@ class AudioControlService : Service() {
     }
 
     private fun outputsChanged() {
-        rowsVolume = ROWS_STALE
+        rowsOutdated()
         if (!volumes.hasTargets()) return
         verifyUntil = SystemClock.elapsedRealtime() + VERIFY_WINDOW_MS
         requestScans(*OUTPUT_SCANS_MS, important = true)
@@ -1299,14 +1356,17 @@ class AudioControlService : Service() {
      * The background apps' own, and the media anything else plays (the primary audio). Only
      * media: a navigation or assistant prompt is no reason to turn the music down further, and
      * a game isn't measured because a meter on a session can cost its next sound the
-     * low-latency path.
+     * low-latency path. And only players that can be heard: one whose app has turned it all
+     * the way down (a feed's videos play that way until they are tapped), or that Android
+     * mutes, is no more primary audio than a paused one, and a meter on each would keep the
+     * balance busy for nothing.
      *
      * Nothing is measured while a background app plays alone: there is nothing to hold it
      * under, and it plays at its own level.
      */
     private fun meterPlayers(dump: AudioDump) {
         if (balancing.isEmpty()) return
-        // The background apps' sessions first: where meters run short, theirs come first.
+        val volume = if (dump.source == AudioDump.AUDIO_FLINGER) scanVolume else ROWS_STALE
         val wanted = LinkedHashMap<Int, String>()
         val others = LinkedHashMap<Int, String>()
         val background = HashSet<String>()
@@ -1323,6 +1383,9 @@ class AudioControlService : Service() {
                     wanted[p.sessionId] = pkg
                 }
                 p.usage in NOT_PRIMARY_USAGES -> continue
+                // AudioFlinger doesn't say why a track's whole volume is nothing: with the
+                // phone's volume up, it is the player's own doing.
+                p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> continue
                 else -> {
                     primary += pkg
                     others[p.sessionId] = pkg
@@ -1330,18 +1393,18 @@ class AudioControlService : Service() {
             }
         }
         val sessions = others.keys.toSet()
-        wanted.putAll(others)
+        // Where meters run short (LevelMeters.MAX_METERS): the background apps' sessions come
+        // first, then the others that have been heard, and the ones known to be silent last.
+        for ((session, pkg) in others) if (session !in silentSessions) wanted[session] = pkg
+        for ((session, pkg) in others) if (session in silentSessions) wanted[session] = pkg
         val now = SystemClock.elapsedRealtime()
-        // The time to let everything go came while the phone slept on its timer.
-        if (releaseAt != 0L && now >= releaseAt) {
-            disarmRelease()
-            balance.releaseAll()
-        }
+        releaseIfDue(now)
         // A player that has just started (or started again) may be as loud as the last one or
         // not at all: how loud it is, is found quickly again.
         if ((sessions - primarySessions).isNotEmpty()) balance.primaryStarted()
         silentSessions.retainAll(sessions)
         primaryHeardAt.keys.retainAll(sessions)
+        impossibleSince.keys.retainAll(sessions)
         unmeasurable.retainAll(sessions)
         // A background app that doesn't play goes where it was last held for as long as
         // something else plays: its next song then starts there, not at its own level. One
@@ -1354,29 +1417,33 @@ class AudioControlService : Service() {
             primarySessions = sessions
             if (audiblePrimary()) balance.prime(balancing - background + (background - before))
         }
+        val stepFailed = balanceFailedAt != 0L && now - balanceFailedAt < BALANCE_FAILED_MS
         when {
             background.isEmpty() -> {
                 stopBalance()
-                // Nothing plays at all: what is held stays so for a while (a pause in both),
-                // and is let go then, so that the music doesn't start quiet tomorrow.
-                if (primary.isEmpty() && balance.busy) armRelease() else disarmRelease()
+                if (primary.isEmpty()) {
+                    // Nothing plays at all. What was put somewhere ahead of its app playing
+                    // was put there for an app that has gone again: no reason is left for it.
+                    // What was held under sound stays so for a while (a pause in both), and
+                    // is let go then, so that the music doesn't start quiet tomorrow.
+                    balance.releasePrimed()
+                    if (balance.busy) armRelease() else disarmRelease()
+                } else {
+                    disarmRelease()
+                }
             }
-            primary.isNotEmpty() || balance.busy -> {
+            (primary.isNotEmpty() || balance.busy) && !stepFailed -> {
                 disarmRelease()
                 meters.sync(wanted, now)
-                unmeasurable += meters.refused().filter { it in sessions }
-                val measured = meters.sessions().values.toSortedSet()
-                if (measured != measuredApps) {
-                    measuredApps = measured
-                    log.add("balance", "measuring ${measured.joinToString().ifEmpty { "nothing: no session takes a meter" }}")
-                }
+                metersChanged(sessions)
                 // AudioFlinger's own list has each track's volume in it; after any other scan
                 // a player that is new is asked about at the next step (see balanceStepNow).
-                if (dump.source == AudioDump.AUDIO_FLINGER) {
-                    takeRows(dump.players, dump.volumeHeld, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+                if (dump.source == AudioDump.AUDIO_FLINGER && scanEpoch == rowsEpoch) {
+                    takeRows(dump.players, dump.volumeHeld(Process.myPid()), scanVolume, lastDumpAt)
                 }
                 if (!balanceStepping) {
                     balanceStepping = true
+                    stepFailures = 0
                     handler.removeCallbacks(balanceStep)
                     handler.post(balanceStep)
                 }
@@ -1389,18 +1456,42 @@ class AudioControlService : Service() {
         applyHolds()
     }
 
+    /** The meters may be others now: which sessions can't be measured, and a line in the log for which apps are. */
+    private fun metersChanged(sessions: Set<Int> = primarySessions) {
+        unmeasurable += meters.refused().filter { it in sessions }
+        unmeasurable -= meters.sessions().keys
+        val measured = meters.sessions().values.toSortedSet()
+        if (measured != measuredApps) {
+            measuredApps = measured
+            log.add("balance", "measuring ${measured.joinToString().ifEmpty { "nothing: no session takes a meter" }}")
+        }
+    }
+
     private val balanceStep = Runnable { live("balance") { stepBalance() } }
 
     /** Nothing has played for [MusicBalance.HOLD_MS]: every background app is at its own level again. */
     private val balanceRelease = Runnable {
         live("balance") {
             releaseAt = 0L
-            if (!balanceStepping && primaryApps.isEmpty() && balance.busy) {
-                balance.releaseAll()
-                applyHolds()
-                saveHolds(SystemClock.elapsedRealtime(), force = true)
-            }
+            if (!balanceStepping && primaryApps.isEmpty() && balance.busy) letGoOfAll()
         }
+    }
+
+    private fun letGoOfAll() {
+        balance.releaseAll()
+        applyHolds()
+        saveHolds(SystemClock.elapsedRealtime(), force = true)
+    }
+
+    /**
+     * The time to let everything go came while the phone slept on its timer (a Handler's
+     * clock stands still then): done now, at the first sign of life, before the music that is
+     * about to play is given the level it was held at an hour ago.
+     */
+    private fun releaseIfDue(now: Long = SystemClock.elapsedRealtime()) {
+        if (releaseAt == 0L || now < releaseAt) return
+        disarmRelease()
+        if (balance.busy) letGoOfAll()
     }
 
     private fun armRelease() {
@@ -1444,6 +1535,7 @@ class AudioControlService : Service() {
         handler.removeCallbacks(balanceStep)
         meters.releaseAll()
         measuredApps = emptySet()
+        impossibleSince.clear()
         saveBalance()
         saveHolds(SystemClock.elapsedRealtime(), force = true)
         // What was heard of the tracks that play is worth keeping: the rest of them goes unmeasured.
@@ -1459,6 +1551,10 @@ class AudioControlService : Service() {
      */
     private fun trackChanged(pkg: String, track: String?) {
         if (pkg !in balancing) return
+        // An app may play each track at a volume of its own (to even them out): its line in
+        // the track list is read again now, and closely for a while.
+        rowsWanted = true
+        rowsHurryUntil = SystemClock.elapsedRealtime() + ROWS_YOUNG_MS
         val key = track?.let { TrackMemory.key(pkg, it) }
         balance.trackChanged(pkg, key, key?.let(tracks::known), track?.let(TrackMemory::lengthMs))
             ?.let { tracks.remember(it.key, it.loudDb, it.whole) }
@@ -1519,32 +1615,59 @@ class AudioControlService : Service() {
     private fun stepBalance() {
         if (!balanceStepping) return
         var next = BALANCE_STEP_MS
+        var done = false
         try {
             next = balanceStepNow()
+            done = true
         } finally {
+            if (done) {
+                stepFailures = 0
+            } else if (++stepFailures >= STEP_FAILURES) {
+                // It fails every time: what it holds would stay held with nothing watching.
+                giveUpBalance()
+            }
             // Whatever went wrong in this step, the next one comes.
             if (balanceStepping) handler.postDelayed(balanceStep, next)
         }
     }
 
+    /** The steps keep failing: everything goes back to its own level, and the balance rests for [BALANCE_FAILED_MS]. */
+    private fun giveUpBalance() {
+        balanceFailedAt = SystemClock.elapsedRealtime()
+        log.add("balance", "its steps keep failing: everything is let go, and it rests for ${BALANCE_FAILED_MS / 1000} s")
+        runCatching { balance.releaseAll() }
+        runCatching { applyHolds() }
+        runCatching { stopBalance() }
+        balanceStepping = false
+        handler.removeCallbacks(balanceStep)
+    }
+
     /** The step itself. Returns how long until the next. */
     private fun balanceStepNow(): Long {
         val now = SystemClock.elapsedRealtime()
-        val levels = meters.read()
-        val rowsFresh = rowsVolume == audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        // The phone's media volume is at nothing (muted reads as 0 too): nobody hears a thing,
+        // and what plays without this app's effect can't be measured. Everything stays as it
+        // is until the volume is back: let go meanwhile, the music would stand at its own
+        // level for a moment then.
+        if (volume == 0) return BALANCE_IDLE_MS
+        // A meter that was refused or lost is tried again here, not only at the next scan.
+        if (meters.retry(now)) metersChanged()
+        val levels = meters.read(now)
+        val rowsFresh = rowsVolume == volume
         // A track's line only counts once it was read a moment after its session got its
         // meter: the line of a player that was paused says nothing about the one that plays
         // now, and a track that has only just started is still on its way up to its volume
         // (read then, a "video" at -20 dB came out as louder than full scale, or as nothing
-        // for a second). Until there is such a line the list is read again and again; a
-        // player's first seconds (apps fade in) get another look every second; after that
-        // every [ROWS_REFRESH_MS] will do.
+        // for a second). So the list is read once that moment has passed, and again until it
+        // has such a line; a player's first seconds (apps fade in) get another look every
+        // second; after that every [ROWS_REFRESH_MS] will do. Only for sessions that give
+        // sound, or are new enough that they may yet: a silent player needs no line.
         val sessions = meters.sessions()
-        val youngest = sessions.keys.maxOfOrNull { meters.since(it) ?: 0L } ?: 0L
-        var missing = sessions.keys.any { session ->
-            val since = meters.since(session) ?: 0L
-            now - since < ROWS_WAIT_MS && (rowsAt - since < ROWS_SETTLE_MS || trackRows[session]?.state != "started")
-        }
+        var missing = false
+        var needed = false
+        var youngest = 0L
+        var awaited = false // a primary session's first reading can't be counted yet
         val heard = HashMap<String, Float?>()
         val read = HashSet<String>() // the background apps with a reading that counts, sound or silence
         var primary: Float? = null
@@ -1553,46 +1676,81 @@ class AudioControlService : Service() {
             val since = meters.since(session) ?: 0L
             val row = trackRows[session]
             val ours = volumes.gainOn(session)
+            val young = now - since < ROWS_WAIT_MS
+            // The line of a track that didn't play when the list was read has no volume to go
+            // by: a paused track's is on its way to nothing.
+            val current = row?.takeIf { rowsAt - since >= ROWS_SETTLE_MS && it.state == "started" }
+            val settled = now - since >= ROWS_SETTLE_MS
             if (pkg in balancing) {
                 // Without this app's effect on it there is nothing to hold it with.
                 if (ours == null) continue
                 // No line for its track from since its meter went on, and still time to wait for one.
-                val waiting = (row == null || rowsAt < since) && now - since < ROWS_WAIT_MS
+                val waiting = (row == null || rowsAt < since) && young
                 if (!waiting) read += pkg
+                if (level != null) {
+                    needed = true
+                    if (waiting) missing = true
+                    if (now - since < ROWS_YOUNG_MS) youngest = maxOf(youngest, since)
+                }
                 heard[pkg] = MusicBalance.sum(heard[pkg], if (waiting) null else level?.plus(row?.trackDb ?: 0f))
-            } else if (level != null) {
-                // The line of a track that didn't play when the list was read has no volume
-                // to go by: a paused track's is on its way to nothing.
-                val current = row?.takeIf { rowsAt - since >= ROWS_SETTLE_MS && it.state == "started" }
+                continue
+            }
+            // May it sound? It does, or it is too new to tell.
+            if (level != null || now - since < NEW_SESSION_MS) {
+                needed = true
+                if (now - since < ROWS_YOUNG_MS) youngest = maxOf(youngest, since)
+                if (current == null && young) {
+                    awaited = true
+                    if (settled) missing = true
+                }
+            }
+            if (level != null) {
                 val mixer = current?.mixerDb
                 // What the app itself and Android's fades make of it, before the phone's volume.
                 val own = current?.let { (it.trackDb ?: 0f) + (it.shaperDb ?: 0f) }
+                // Android mutes this player, or its app has it turned all the way down:
+                // whatever passes its meter, nothing of it is heard.
+                val silenced = mixer != null && mixer <= AudioDump.MUTED_DB
+                var unsure = false
                 val made = when {
-                    ours != null -> level + ours + (own ?: 0f)
+                    silenced -> null
+                    // Counted without its app's own volume it would read too loud: it waits
+                    // for its line like a background app's does, a moment.
+                    ours != null -> if (own != null || !young) level + ours + (own ?: 0f) else null.also { unsure = true }
                     // Another app's effect holds its volume (an equalizer's): read as made, too.
                     current != null && session in volumeHeld -> level + (own ?: 0f)
-                    // Sound can't be louder than full scale before the phone's volume: a
-                    // reading that says so was taken against the wrong volume, and is none.
-                    // The list is read again for it right away.
-                    rowsFresh && mixer != null && own != null ->
-                        (level - (mixer - own)).takeIf { it <= IMPOSSIBLE_DB }.also { if (it == null) missing = true }
-                    else -> null
+                    rowsFresh && mixer != null && own != null -> {
+                        // Sound can't be louder than full scale before the phone's volume: a
+                        // reading that says so was taken against the wrong volume, and is
+                        // none. The list is read again for it right away, for a while.
+                        val out = level - (mixer - own)
+                        if (out <= IMPOSSIBLE_DB) {
+                            impossibleSince.remove(session)
+                            out
+                        } else {
+                            unsure = true
+                            if (now - impossibleSince.getOrPut(session) { now } < ROWS_WAIT_MS) missing = true
+                            null
+                        }
+                    }
+                    else -> null.also { unsure = true }
                 }
                 primary = MusicBalance.sum(primary, made)
-                if (made != null && made > MusicBalance.PRIMARY_GATE_DB) {
+                // Sound that can't be told for what it is yet is sound all the same.
+                if (unsure || (made != null && made > MusicBalance.PRIMARY_GATE_DB)) {
                     primaryHeardAt[session] = now
                     silentSessions -= session
                 }
             }
             // Measured for a while now, and nothing has come out of it.
-            if (pkg !in balancing && now - maxOf(since, primaryHeardAt[session] ?: 0L) >= SILENT_AFTER_MS) silentSessions += session
+            if (now - maxOf(since, primaryHeardAt[session] ?: 0L) >= SILENT_AFTER_MS) silentSessions += session
         }
         val every = when {
             missing -> ROWS_MISSING_MS
-            now - youngest < ROWS_YOUNG_MS -> ROWS_YOUNG_REFRESH_MS
+            now - youngest < ROWS_YOUNG_MS || now < rowsHurryUntil -> ROWS_YOUNG_REFRESH_MS
             else -> ROWS_REFRESH_MS
         }
-        if (now >= rowsRetryAt && (!rowsFresh || now - rowsAt >= every)) askRows()
+        if (needed && now >= rowsRetryAt && (!rowsFresh || rowsWanted || now - rowsAt >= every)) askRows(volume)
         // Every background app that plays is in it, measured or not: one that can't be
         // measured isn't taken down, and one that was is still let go.
         val background = playingBackground.associateWith {
@@ -1614,10 +1772,16 @@ class AudioControlService : Service() {
         // The other app is gone and everything is back at its own level: nothing left to do
         // until a scan finds another.
         if (primaryApps.isEmpty() && !balance.busy) stopBalance()
-        // Another app has just started and how loud it is isn't on hand yet: the sooner it
-        // is, the shorter the music plays over it at its own level.
-        val waiting = primaryApps.isNotEmpty() && primary == null && now - youngest < ROWS_WAIT_MS
-        return if (balance.hurry || waiting) BALANCE_HURRY_MS else BALANCE_STEP_MS
+        return when {
+            // An app is on its way down; or another app has just started and how loud it is
+            // isn't on hand yet: the sooner it is, the shorter the music plays over it at
+            // its own level.
+            balance.hurry || awaited -> BALANCE_HURRY_MS
+            // Another app has a player going that gives no sound, and nothing is held: a
+            // look now and then is enough to notice when it does.
+            !needed && !balance.busy -> BALANCE_IDLE_MS
+            else -> BALANCE_STEP_MS
+        }
     }
 
     /**
@@ -1685,7 +1849,7 @@ class AudioControlService : Service() {
                 balance.undoHand(pkg)
                 balance.setForNow(pkg, gain)
             }
-            HandLevel.Does.BACK -> balance.undoHand(pkg, all = true)
+            HandLevel.Does.BACK -> balance.undoHand(pkg)
             HandLevel.Does.LET_GO -> {
                 balance.undoHand(pkg)
                 balance.release(pkg)
@@ -1749,12 +1913,27 @@ class AudioControlService : Service() {
         }
     }
 
-    /** Reads AudioFlinger's track list for each track's volume, on the dump thread like every dump. */
-    private fun askRows() {
+    /**
+     * The phone's media volume or its output may have changed: the track list on hand is from
+     * before, one being read right now is too, and the next few are read close together.
+     */
+    private fun rowsOutdated() {
+        rowsEpoch++
+        rowsVolume = ROWS_STALE
+        rowsHurryUntil = SystemClock.elapsedRealtime() + ROWS_YOUNG_MS
+    }
+
+    /**
+     * Reads AudioFlinger's track list for each track's volume, on the dump thread like every
+     * dump. [volume]: the phone's media volume right now.
+     */
+    private fun askRows(volume: Int) {
         if (rowsAsked) return
         rowsAsked = true
-        val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        rowsWanted = false
+        val epoch = rowsEpoch
         val asked = SystemClock.elapsedRealtime()
+        val own = Process.myPid()
         dumpHandler.post {
             var dump: AudioDump? = null
             if (!stopping) {
@@ -1767,12 +1946,23 @@ class AudioControlService : Service() {
                 rowsAsked = false
                 live("track volumes") {
                     val read = dump
-                    if (read != null) {
-                        takeRows(read.players, read.volumeHeld, volume, asked)
-                    } else {
-                        // Couldn't be read: what was known stays (an app's own volume doesn't
-                        // change with the phone's), and it's asked again after a while.
-                        rowsRetryAt = SystemClock.elapsedRealtime() + ROWS_RETRY_MS
+                    when {
+                        read == null -> {
+                            // Couldn't be read: what was known stays (an app's own volume
+                            // doesn't change with the phone's), and it's asked again after a
+                            // while, a longer one each time.
+                            rowsFailures++
+                            val wait = ROWS_RETRY_MS shl (rowsFailures - 1).coerceAtMost(ROWS_RETRY_MAX_SHIFT)
+                            rowsRetryAt = SystemClock.elapsedRealtime() + wait
+                            if (rowsFailures == ROWS_UNREADABLE) log.add("balance", "can't read the track list for each app's volume; other apps can't be measured without it")
+                        }
+                        // The volume or the output changed while it was read: its volumes may
+                        // be from before or after. The next step asks again.
+                        epoch != rowsEpoch -> rowsFailures = 0
+                        else -> {
+                            rowsFailures = 0
+                            takeRows(read.players, read.volumeHeld(own), volume, asked)
+                        }
                     }
                 }
             }
@@ -1780,16 +1970,19 @@ class AudioControlService : Service() {
     }
 
     /**
-     * [players] as AudioFlinger printed them while the phone's media volume was [volume], and
-     * the sessions whose volume an effect holds ([held]).
+     * [players] as AudioFlinger printed them at [at] while the phone's media volume was
+     * [volume], and the sessions whose volume another app's effect holds ([held]). A session
+     * with several tracks goes by the one that plays loudest: that is the one its meter
+     * mostly hears.
      */
-    private fun takeRows(players: List<AudioDump.Player>, held: Set<Int>, volume: Int, at: Long = SystemClock.elapsedRealtime()) {
-        // When the list was asked for, where that is known: what it says is from then.
+    private fun takeRows(players: List<AudioDump.Player>, held: Set<Int>, volume: Int, at: Long) {
         rowsAt = at
         rowsVolume = volume
         volumeHeld = held
         trackRows = players.filter { it.sessionId > 0 && it.mixerDb != null }.groupBy { it.sessionId }
-            .mapValues { (_, tracks) -> tracks.firstOrNull { it.state == "started" } ?: tracks.first() }
+            .mapValues { (_, tracks) ->
+                tracks.filter { it.state == "started" }.maxByOrNull { it.mixerDb ?: Float.NEGATIVE_INFINITY } ?: tracks.first()
+            }
     }
 
     /** Why Music balance can't work right now, for the screens (see [balanceTrouble]). */
@@ -1799,10 +1992,18 @@ class AudioControlService : Service() {
         if (!Config.canMeasure(this)) return "Music balance needs a permission: open Multi-App Audio to allow it."
         val deaf = meters.unmeasured(chosen)
         if (deaf.isNotEmpty()) return "Music balance can't measure ${MainStatus.join(deaf.map(labels::label).sorted())} right now."
+        if (balanceStepping && rowsFailures >= ROWS_UNREADABLE) {
+            return "Music balance can't read how loud other apps play on this phone right now, so nothing is held under them."
+        }
         // The other app can't be measured: nothing is held under it, and the user should know why.
         val unheard = meters.unmeasured(primaryApps)
         if (unheard.isNotEmpty() && unheard.containsAll(primaryApps)) {
             return "Music balance can't measure ${MainStatus.join(unheard.map(labels::label).sorted())} right now, so nothing is held under it."
+        }
+        // More players at once than it has meters for: the ones left out may be the ones heard.
+        val crowded = meters.crowdedOut()
+        if (crowded.isNotEmpty()) {
+            return "Music balance can't measure everything that plays right now (${MainStatus.join(crowded.map(labels::label).sorted())}): too many players at once."
         }
         return null
     }
@@ -2090,6 +2291,7 @@ class AudioControlService : Service() {
             return
         }
         warnedNoDump = false
+        releaseIfDue()
         syncVolumes(dump)
         checkProcesses(dump)
         watchPlayers(dump)
@@ -2207,6 +2409,9 @@ class AudioControlService : Service() {
 
         /** AudioManager.EXTRA_VOLUME_STREAM_TYPE (hidden): which stream it was. */
         private const val EXTRA_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+
+        /** AudioManager.EXTRA_VOLUME_STREAM_TYPE_ALIAS (hidden): the stream whose volume the changed one shares. */
+        private const val EXTRA_STREAM_TYPE_ALIAS = "android.media.EXTRA_VOLUME_STREAM_TYPE_ALIAS"
         private const val NOTIFICATION_ID = 1
 
         /** Scans after a media player started or stopped while a level is set: now, then as the next player appears. */
@@ -2233,6 +2438,16 @@ class AudioControlService : Service() {
         private const val BALANCE_HURRY_MS = 50L
         private const val ROWS_REFRESH_MS = 15_000L
 
+        /** How often it steps while nothing it measures gives sound and nothing is held, or the phone's volume is at nothing. */
+        private const val BALANCE_IDLE_MS = 1_000L
+
+        /** A session this new may yet give sound: its track's line is asked for, and the steps come close together. */
+        private const val NEW_SESSION_MS = 600L
+
+        /** After this many failed steps in a row the balance lets everything go and rests this long (see giveUpBalance). */
+        private const val STEP_FAILURES = 10
+        private const val BALANCE_FAILED_MS = 60_000L
+
         /** No media volume: the track list on hand is from another volume, or there is none. */
         private const val ROWS_STALE = -1
 
@@ -2246,6 +2461,10 @@ class AudioControlService : Service() {
         /** A line read sooner than this after its session got its meter isn't gone by (see balanceStepNow). */
         private const val ROWS_SETTLE_MS = 150L
         private const val ROWS_RETRY_MS = 3_000L
+        private const val ROWS_RETRY_MAX_SHIFT = 5 // tops out at a minute and a half
+
+        /** After this many failed readings in a row the screens say that the list can't be read. */
+        private const val ROWS_UNREADABLE = 3
 
         /** A player's first seconds, in which the list is read again this often (see balanceStepNow). */
         private const val ROWS_YOUNG_MS = 6_000L
