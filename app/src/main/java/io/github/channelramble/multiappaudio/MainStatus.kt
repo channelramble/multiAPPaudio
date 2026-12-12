@@ -3,6 +3,7 @@ package io.github.channelramble.multiappaudio
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
 import io.github.channelramble.multiappaudio.core.Blocked
+import io.github.channelramble.multiappaudio.core.Levels
 
 /**
  * The main screen's status lines, worked out from plain values so they can be tested without a
@@ -120,6 +121,7 @@ object MainStatus {
      * why (ActiveApps.App.blockReason): the same advice as the panel's, since each cause needs a
      * different fix and some none the helper can make. [changed]: some app is turned up or down.
      * [running]: the helper runs. [appliedNow]: the turned apps playing with their level on, by name.
+     * [held]: the apps Music balance holds under something right now, by name.
      */
     fun volumeDetail(
         hasDump: Boolean,
@@ -128,14 +130,28 @@ object MainStatus {
         changed: Boolean,
         running: Boolean,
         appliedNow: List<String>,
+        held: List<String> = emptyList(),
     ): String = when {
         !hasDump -> "Run the Setup command for app detection first."
         unreadable != null -> "Can't read which apps are playing: $unreadable"
         blocked.isNotEmpty() -> Blocked.advice(blocked).orEmpty()
-        !changed -> "No app is turned up or down right now."
+        !changed && held.isEmpty() -> "No app is turned up or down right now."
         !running -> "Helper starting…"
-        appliedNow.isEmpty() -> "Waiting for those apps to play."
-        else -> "Applied now to ${appliedNow.joinToString(", ")}."
+        appliedNow.isEmpty() && held.isEmpty() -> "Waiting for those apps to play."
+        else -> listOfNotNull(
+            appliedNow.takeIf { it.isNotEmpty() }?.let { "Applied now to ${it.joinToString(", ")}." },
+            held.takeIf { it.isNotEmpty() }?.let { "Music balance is holding ${join(it)} under what else plays." },
+        ).joinToString(" ")
+    }
+
+    /**
+     * How the App volume card's status line and the tile name one app's level: [own] is the
+     * level the user gave it, [held] where Music balance holds it under something right now
+     * (null while it doesn't), both in percent. A held app shows where it is, and says why.
+     */
+    fun levelText(name: String, own: Int, held: Int?): String {
+        val shown = Levels.shown(own, held)
+        return "$name ${MixerNotification.percentText(shown)}" + if (held != null && shown < own) " (held)" else ""
     }
 
     /** An app Motorola's Multi-volume turned down: its [name], its [level] there (0..1), and how long ago, if known. */

@@ -18,25 +18,27 @@ object MixerStatus {
      * Otherwise where media plays ([output]) and whether the phone's media volume is 0 there
      * ([silentOutput]), then why apps can't be adjusted ([blocked]) or heard ([muted]), and
      * whether Music balance is stuck ([balanceTrouble]) or the notification's own controls are
-     * hidden ([notifications]). With no warning, what Music balance holds ([balance]) or, without
-     * it, how the panel works.
+     * hidden ([notifications]). With no warning, what Music balance does ([balance]) or, without
+     * it, how the panel works. While it holds an app ([holding]) its line shows with the
+     * warnings too: it says what the app's slider does right now.
      */
     fun text(
         grantDump: String?, running: Boolean, unreadable: String?, output: String?, silentOutput: Boolean,
         blocked: String?, muted: String?, notifications: String?,
-        balance: String? = null, balanceTrouble: String? = null,
+        balance: String? = null, balanceTrouble: String? = null, holding: Boolean = false,
     ): String {
         if (grantDump != null) return "Grant DUMP once over ADB so playing apps show up here:\n$grantDump"
         if (!running) return "Starting…"
         if (unreadable != null) return "Can't see which apps are playing, so changes won't apply yet ($unreadable)."
         val warnings = listOfNotNull(MixerNotification.SILENT_OUTPUT.takeIf { silentOutput }, blocked, muted, balanceTrouble, notifications)
-        return (listOfNotNull(output) + warnings.ifEmpty { listOf(balance ?: HOW) }).joinToString("\n")
+        val rest = if (warnings.isEmpty()) listOf(balance ?: HOW) else warnings + listOfNotNull(balance.takeIf { holding })
+        return (listOfNotNull(output) + rest).joinToString("\n")
     }
 
     /**
      * What Music balance does right now, or null with no background app listed. [names]: the
-     * background apps that are listed. [held]: the ones among them it holds under something at
-     * this moment, whose sliders then show where, and set how far under.
+     * background apps that are listed. [held]: the ones among them it has turned down under
+     * something at this moment, whose sliders then show where, and set how far under.
      */
     fun balance(names: List<String>, held: List<String> = emptyList()): String? = when {
         names.isEmpty() -> null

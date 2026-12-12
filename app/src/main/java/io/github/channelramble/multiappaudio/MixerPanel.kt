@@ -155,8 +155,13 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         override fun run() {
             render()
             // A level that Music balance holds moves by itself: its slider follows closely.
-            val held = AudioControlService.instance?.balanceLevels?.isNotEmpty() == true
-            main.postDelayed(this, if (held) POLL_HELD_MS else POLL_MS)
+            // Also before it holds anything, with a background app in the list: when
+            // something starts over it, its slider is there with it.
+            val service = AudioControlService.instance
+            val background = config.balancing
+            val close = service != null && (service.balanceLevels.isNotEmpty() ||
+                (background.isNotEmpty() && service.mixerApps.any { it.pkg in background }))
+            main.postDelayed(this, if (close) POLL_HELD_MS else POLL_MS)
         }
     }
 
@@ -513,6 +518,12 @@ class MixerPanel(private val context: Context, private val window: Window, priva
         val listed = apps.orEmpty()
         val muted = listed.filter { it.muted }
         val known = config.knownMuted
+        val background = listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }
+        // The ones Music balance has turned down right now. Not one that is muted (nothing of
+        // it is heard, wherever it is held), nor one that is quiet enough at its own level.
+        val turnedDown = service?.balanceLevels.orEmpty().let { held ->
+            background.filter { app -> held[app.pkg].let { it != null && it < config.level(app.pkg) } }.map { labels.label(it.pkg) }.sorted()
+        }
         val status = MixerStatus.text(
             grantDump = if (AudioDump.hasPermission(context)) null else Adb.grantDump(context),
             running = service != null,
@@ -523,16 +534,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             blocked = Blocked.advice(listed.filter { it.blocked }.map { labels.label(it.pkg) to it.blockReason }),
             muted = MixerStatus.muted(muted.map { labels.label(it.pkg) }, chosen = muted.all { it.pkg in known }),
             notifications = notificationsHint,
-            balance = listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.let { background ->
-                // The ones whose slider now says how far under. Not a muted one: nothing of
-                // it is heard, wherever it is held.
-                val under = service?.balanceLevels?.keys.orEmpty()
-                MixerStatus.balance(
-                    background.map { labels.label(it.pkg) }.sorted(),
-                    background.filter { it.pkg in under && config.level(it.pkg) > 0 }.map { labels.label(it.pkg) }.sorted(),
-                )
-            },
+            balance = MixerStatus.balance(background.map { labels.label(it.pkg) }.sorted(), turnedDown),
             balanceTrouble = service?.balanceTrouble,
+            holding = turnedDown.isNotEmpty(),
         )
         if (statusText.text.toString() != status) statusText.text = status
         if (apps == null) return

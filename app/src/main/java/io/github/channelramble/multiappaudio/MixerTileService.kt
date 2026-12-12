@@ -7,7 +7,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.view.ContextThemeWrapper
 import io.github.channelramble.multiappaudio.core.AppLabels
-import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.EventLog
 
 /** Quick Settings tile that opens the App volume panel; lit while any app isn't at 100%. */
@@ -21,12 +20,13 @@ class MixerTileService : TileService() {
         // Music balance looks after an app whatever its level: lit for that too.
         val balancing = config.balancing.isNotEmpty() && Config.canMeasure(this)
         tile.state = if (changed.isEmpty() && !balancing) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-        tile.subtitle = when (changed.size) {
+        // An app Music balance holds under something right now plays at another level too.
+        val held = if (balancing) AudioControlService.instance?.balanceLevels.orEmpty().filter { (pkg, level) -> level < config.level(pkg) } else emptyMap()
+        val apps = changed.keys + held.keys
+        tile.subtitle = when (apps.size) {
             0 -> if (balancing) "Music balance on" else "All at 100%"
-            1 -> changed.entries.first().let { (pkg, db) ->
-                "${AppLabels(packageManager).label(pkg)} ${MixerNotification.percentText(AppVolumes.dbToPercent(db))}"
-            }
-            else -> "${changed.size} apps changed"
+            1 -> apps.first().let { pkg -> MainStatus.levelText(AppLabels(packageManager).label(pkg), config.level(pkg), held[pkg]) }
+            else -> "${apps.size} apps changed"
         }
         tile.updateTile()
     }
