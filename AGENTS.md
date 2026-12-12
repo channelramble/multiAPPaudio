@@ -62,7 +62,9 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 585 at the last count
+app/src/test/              unit tests (JUnit 4, no Robolectric); 699 at the last count, with
+                           Music balance's simulation (Sim*.kt, MusicBalanceSimTest; reports in
+                           app/build/sim/) and randomized invariants (BalanceFuzz, *Invariants*)
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
 docs/RESEARCH.md           platform facts with sources: read before touching audio behaviour
 .github/workflows/         build.yml (every push), release.yml (tags)
@@ -77,7 +79,7 @@ tools/autosync.sh          snapshots the working tree to GitHub (see "Auto-sync"
 | Read who plays what | `AudioDump` (parses `dumpsys audio` and `media.audio_flinger`), `ScanScheduler`, `PlaybackChanges`, `SessionIds`, `Packages`, `AppAudio` |
 | Hold each app's level | `AppVolumes` (which sessions get an effect, keep, repair, drop), `GainEffect` / `DynamicsGain`, `Levels`, `LeftoverEffects`, `Blocked` |
 | List apps for the UI | `ActiveApps`, `SessionWatcher` (media sessions; needs notification access) |
-| Music balance | `MusicBalance` (the control loop), `HandLevel` (what a level set by hand means), `TrackMemory` (how loud each track gets), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
+| Music balance | `MusicBalance` (the control loop), `HandLevel` and `HandGestures` (what a level set by hand means), `BalanceLevels` (Normal, Low, Lowest and the slider), `TrackMemory` (how loud each track gets), `LevelMeter` / `VisualizerMeter` / `LevelMeters` |
 | Reset when an app closes | `ClosedApps` |
 | The car | `FocusProxy`, `FocusRequests`, `CarWatcher`, `AutoSwitchGuard`, `PassThroughPauses` |
 | Reports | `EventLog`, `ProblemReport`, `ReportRedactor` |
@@ -129,16 +131,21 @@ hang. Nothing else may touch the state: the screens read `@Volatile` snapshots.
 3. **UI.** `ActiveApps` turns the players into the list the notification and the panel show.
    The panel changes levels through `Config`, then `AudioControlService.volumesChanged`.
 4. **Music balance.** A background app alone plays at its own level and nothing is measured.
-   While another app plays media too, a 200 ms step reads a `Visualizer` on both apps'
-   sessions, `MusicBalance` works out the gain that puts the loud parts of the background
-   app's track its offset (4.5 dB unless the user moved its slider while held) under the
-   other (a track is judged by its loudest tenth and held to that all through; `TrackMemory`
-   keeps how loud each track gets, by a hash of its name), and `AppVolumes.applyHolds`
-   puts it on; 30 s after the other's last sound it is let go again. A hold is never above the
-   app's own level. The screens show a held app at its held level (`Levels.shown`), and a level
-   set while it is held goes through the helper (`AudioControlService.setLevelByHand`), which
-   makes it the app's new offset (`HandLevel` has the rules; the app's own level is never
-   lowered that way).
+   While another app plays media that can be heard (a muted feed video doesn't count), a
+   200 ms step reads a `Visualizer` on both apps' sessions, `MusicBalance` works out the gain
+   that puts the loud parts of the background app's track its offset (4.5 dB unless the user
+   moved its slider while held) plus the user's choice of how loud the music stays (`down`:
+   Normal 0, Low 4, Lowest 10 dB, or the slider's) under the other, and
+   `AppVolumes.applyHolds` puts it on. A track is judged by its loudest tenth and held to that
+   all through; `TrackMemory` keeps how loud each track gets, by a hash of its name. The
+   other's loudness is a slow estimate that ignores pauses, the quiet before the first word
+   and a silent room, and is found again quickly for each new player. 30 s after the other's
+   last sound (10 s once its player is gone) the music is let go again. A hold is never above
+   the app's own level. The screens show a held app at its held level (`Levels.shown`), and a
+   level set while it is held goes through the helper (`AudioControlService.setLevelByHand`):
+   while the other plays it becomes the app's offset, and while that is paused a level
+   higher than the hold only stands until it plays on (`HandLevel` and `HandGestures` have the
+   rules; the app's own level is never lowered that way).
 5. **The car.** With Android Auto projecting, `FocusProxy` takes audio focus for pass-through
    apps that play alone, since Android Auto only asks the car for audio when an app takes focus.
 
@@ -200,8 +207,10 @@ trips people up.
 
 No phone at hand is no reason to ship blind: Android's audio system runs the same in the
 emulator, and a clean image has nothing private on it, so its screenshots can be shown. This
-is how 0.7.0's Music balance was first run (Android 16 and 17, arm64 images on an Apple
-Silicon Mac; `default` images are AOSP without Google apps).
+is how 0.7.0's Music balance was first run (Android 14, 16 and 17, arm64 images on an Apple
+Silicon Mac; `default` images are AOSP without Google apps). Android 14's image is worth its
+2 GB: its audio server prints its tables differently (see `docs/RESEARCH.md`), and Music
+balance did nothing there until rc7.
 
 ```
 sdkmanager --install "emulator" "system-images;android-36;default;arm64-v8a"   # 37.0 for Android 17
@@ -265,99 +274,75 @@ stay reachable and nothing is rewritten. CI skips these branches.
 
 ## Current state
 
-*Last updated 2026-12-11.*
+*Last updated 2026-12-12.*
 
 **Public release: v0.6.2** (2026-12-04): per-app volume, pass-through and the car helper, touch
 feedback, the two-line panel rows, reset on closing. Tested on a Motorola razr fold 2026
 (Android 16); earlier versions also on a Pixel 10 Pro Fold (Android 17).
 
 **In testing: 0.7.0** on the branch `music-balance`. `v0.7.0-rc1` (2026-12-10) had the first
-Music balance; `v0.7.0-rc2` to `v0.7.0-rc4` (2026-12-11) have the one described here, rc3
-with what the second review found, rc4 with what a bug-test pass of rc3 as published found on
-the Android 16 emulator (one thing: a held app raised above its own level and lowered again
-seconds later kept the raised own level). rc4 ran on the Pixel 10 Pro Fold (Android 17) with
-the real YouTube and YouTube Music on 2026-12-11 and did what it does on the emulators (see
-`docs/RESEARCH.md`); `v0.7.0-rc5` only keeps the music from going a little too far down in
-the first moment of a video that resumes, seen there. The owner then listened to rc5 (a talk
-in YouTube over a drum and bass track in YouTube Music): good around 30%, too loud when the
-quiet parts of the song were turned up to 60 or 70%. `v0.7.0-rc6` answers that: a track is
-judged by its loud parts and held to that all the way through, each track's loudness is
-remembered, and the starting offset is the one that gave "around 30%" (4.5 dB). rc6 is the
-one to test. The Motorola has not had any of them.
+Music balance; rc2 to rc4 (2026-12-11) the hands-off one (nothing changes until something
+else plays); rc4 ran on the Pixel 10 Pro Fold with the real YouTube and YouTube Music; rc5
+kept the music from going too far down as a video resumes; rc6 judges a track by its loud
+parts (the owner had heard quiet parts turned up to 60 or 70% under a talk) and remembers
+each track, with the starting offset that gave the owner's "around 30%" (4.5 dB). The owner
+liked rc6 ("you did FANTASTIC with the audio balance") and asked for two things on
+2026-12-12: a very in-depth review of the balancing, "refine it to be PERFECT", and then a
+choice of how loud the music stays (Normal; Low, "a tad lower"; Lowest, "way lower"; and a
+polished slider with the three marked on it, which, while in use, makes the three
+unselectable; "the same logic used to balance music, just aiming for the respective lower
+volume amounts"). **rc7 has both.**
 
-* `v0.6.3-rc1` (2026-12-05, branch `panel-buttons`): Playing / Paused as a button, mute and the
-  percentage as filled buttons. Never released on its own; it is part of 0.7.0.
-* rc1's Music balance held a background app around the level the user set, all the time, and
-  took an app at 100% down to 30% when it was turned on. The owner turned that down: it makes
-  an app quieter for someone who isn't playing anything else. **rc2's is hands-off**: a
-  background app plays at its own level alone, is turned down under another app only while
-  that one sounds, and comes back up half a minute after. Nothing to set; the slider of a held
-  app shows where it is and sets how far under it stays (kept per app).
-* Two independent reviews of the code (one per design) and two rounds on emulators found the
-  bugs listed in the commits; all are fixed and tested. Unit tests: 585. The second review's
-  main finds: two ways a held app's own level went up unasked (its slider taken through 0, or
-  dragged past where the hand came to rest), a tap during a paused video that became the
-  app's own level, a quiet first second of a video that took the music away for ten, and a
-  one-second sound that held the music for thirty with two background apps chosen. What a
-  level set by hand means is now one pure function, `core/HandLevel`, with its own tests.
+* The review (2026-12-12), five helpers on rc6's code: two independent reads (engine;
+  service and screens), research (how the visualizer measures, what the literature says
+  about speech over music: keep 4.5 dB), a simulation that scores every step of 40 kinds of
+  listening (`MusicBalanceSimTest`; kept in the tests) and randomized invariant tests (21
+  reproductions, all fixed; kept too). What came of it, by commit: Music balance never worked
+  on Android 12 to 14 (the track table's format), now it does; a level set by hand counts
+  where the hand comes to rest and only for what it was about (a drag to mute or back where
+  it began changes nothing; turned up against a paused video it is "for now"); a hand's
+  level under a track not known yet no longer creeps up; muted players don't count; meters
+  are retried and backed off; track volumes are labelled with the right media volume; a hold
+  that ran out while the phone slept is let go at the first sign of life; ten failed steps
+  let everything go; the primary's first seconds, a silent room, a quieter video after an ad
+  and blips are handled as the simulation scored best; the screens say when an app is held;
+  the permission prompt has no dead ends. Unit tests: 699.
+* rc7 ran on the Android 14, 16 and 17 emulators (numbers in `docs/RESEARCH.md`): held within
+  half a second on all three, a closed video app lets the music up after 10 s, a muted video
+  changes nothing, the phone's volume at 0 stops the steps, the hand rules and the level
+  choice do what they say. **rc7 has not run on a phone.**
+* The second-pass reads of rc7's code by the two reviewers were cut off by a usage limit and
+  resumed; their findings, if any, come after rc7.
 
-**Run on emulators (Android 16 and 17, 2026-12-10 and -11), with noise of known levels from
-test players** (details and numbers in `docs/RESEARCH.md`): the permission flow; measuring
-another app's session, from the background too; readings exact and independent of this app's
-gain and of the media volume; a background app alone: untouched and unmeasured; another app
-starting over it: under it in about a second; a louder and a quieter "song"; a quieter and a
-louder "video"; the video paused for a moment, for longer than half a minute, and resumed;
-a sound of a second; music starting under a video that already plays; a silent player in
-another app; two background apps; the slider, - / +, the level button and mute on a held app,
-in the panel, the tile's dialog and the notification; a level moved while the video is paused;
-an app the user had at 30% keeping its relation; the helper killed, and updated, while it
-holds an app; both apps paused and the music played alone later; the phone's volume changed
-under it; the balance switched off, and the permission taken away, while it holds an app; a
-held app's slider taken through 0 and dragged past its mark; a video that opens on a quiet
-second; with rc3 as published: the permission prompt from the panel's button, sixty quick
-taps on the notification's - / + (all counted), reset on closing for a background app, the
-music app closed while held and opened again under the video, the phone's volume at 0, two
-other apps at once, boost on a held app, a two-minute random soak (no crash, no error, the
-music never above its own level).
-
-**Not run anywhere yet:** the Motorola; whether YouTube keeps one audio session from video
-to video; how it sounds, and so whether the offset of
-`MusicBalance.DEFAULT_OFFSET_DB` and the speeds are right by ear, and whether a gain moved in
-steps can be heard as steps; Bluetooth and the car; Android ducking the music under a
-navigation prompt; an equalizer app's effect on the primary's session; touch feedback on the
-new buttons. From the second review, not yet looked at: the release timer and a phone that
-sleeps (covered by a point in time now, never run); more than eight sessions wanting a meter.
+**Not run anywhere yet:** rc7 on a phone; the Motorola with any of them; whether YouTube keeps
+one audio session from video to video; whether a gain moved in steps can be heard as steps;
+Bluetooth and the car; Android ducking the music under a navigation prompt; an equalizer
+app's effect on the primary's session; more than eight sessions wanting a meter; a phone
+that sleeps through the release (covered by a point in time, never run).
 
 **Decisions made without asking, to confirm with the owner:** reset on closing is off by
 default; tapping "Paused" plays the app again and a paused app stays listed. Music balance:
-the music comes back up 30 s after the other app's last sound (rc1 left it where it was, which
-the owner had accepted, but with nothing turned down beforehand there would be no way back);
-a background app is never played louder than its own level; an app the user had turned down
-by hand keeps that relation instead of the usual distance; moving a held app's slider changes
-how far under it is held, for good, also while the video is paused, unless it is pulled all
-the way up then, which lets it go; and the level button puts both an app's level and that
-distance back to normal.
+the music comes back up 30 s after the other app's last sound, 10 s once that app's player
+is gone; a background app is never played louder than its own level; an app the user had
+turned down by hand keeps that relation instead of the usual distance; moving a held app's
+slider while the other plays changes how far under it is held, for good; while the other is
+paused, turning it down does the same and turning it up only lasts until it plays on (all
+the way up lets it go); the level button puts both an app's level and that distance back to
+normal. The level choice: Low is 4 dB and Lowest 10 dB further under than Normal, the slider
+runs from 3 dB closer than Normal to 16 dB further, the buttons run from Lowest on the left
+to Normal on the right like the slider, the slider is switched on with "Fine-tune with a
+slider", and an app's own offset is counted from the chosen level.
 
 ## Backlog and open questions
 
-* **Asked for by the owner on 2026-12-12, next after the review below:** a choice on the main
-  screen of how loud Music balance keeps the music under the rest. "The current level will be
-  the normal balance option, a tad lower will be low, and way lower will be LOWEST", plus a
-  slider for anything between and around them: polished, not marked experimental, with
-  Normal, Low and Lowest marked on it "to give some context to finite adjustments", and while
-  the slider is in use the three options can't be selected. "These will not be finite levels,
-  rather the same logic used to balance music, just aiming for the respective lower volume
-  amounts based on setting." A start is parked on the local branch `balance-levels-wip`
-  (`core/BalanceLevels`, `MusicBalance.down`, the settings, marks on `ExpressiveSlider`; the
-  main screen's controls, tests and docs are missing).
-* **In progress since 2026-12-12:** the owner asked for "a very in depth review of how the
-  audio balancing works", to refine it "to be PERFECT", before the choice above is built. Five
-  helpers were set on rc6's code: a simulation that scores the engine on realistic scenarios,
-  randomized invariant tests, two independent reviews (engine; service and screens) and
-  research into how Android's visualizer measures and what the literature says about speech
-  over music. Their worktrees are siblings of this one (`mma-sim`, `mma-fuzz`, `mma-review`)
-  and are removed when their results are in.
-
+* Music balance, from the review, not done: weigh what is measured by the speech band
+  (300 to 4000 Hz) rather than broadband RMS, which overrates bass-heavy music by 4 to 7 dB
+  against midrange-dense music (log the share in debug builds on a phone first); a quiet rule
+  for pauses in a video's first 3 s (the simulation's best candidate, `acquireQuietDb`); undo
+  the meter window's dilution at a session's start; a track change acted on at once, not at
+  the next step; applause (no fix found); `TRACK_GAP_MS` sits inside the meter window, so a
+  gap under about 1.2 s doesn't register; stepping every 300 ms would save a third of the
+  steps with no measurable difference.
 * Music balance: use the DynamicsProcessing limiter as a ceiling for the first second of a
   louder song never heard before; a setting for how long the music waits before it
   comes back up, if 30 s turns out wrong in use; a way to see and set "how far under" as a

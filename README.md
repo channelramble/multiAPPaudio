@@ -14,10 +14,11 @@ unlocks it, and from then on everything happens in the app.
   * or use the **App volume Quick Settings tile**.
 
   Each app's level is remembered and applies whenever it plays. Need more than 100%? Turn on
-  **Allow boost above 100%** for up to 200%, with a limiter so it can't clip.
+  **Allow boost above 100%** for up to 200%, with a limiter against clipping.
 * **Music balance.** Keep music in the background: while a video or a podcast plays in another
   app, the app you choose is turned down to sit under it, and kept there from song to song.
-  When it plays alone again it comes back up. Nothing to set.
+  When it plays alone again it comes back up. Nothing to set, though you can choose how far
+  under it stays: Normal, Low, Lowest, or anywhere with a slider.
 * **Several apps at once** (Samsung-style multi-app audio). Music and videos stop pausing each
   other. Calls, alarms and navigation prompts still interrupt.
 * **Android Auto fix.** Android Auto can't pause YouTube or swap in YouTube Music, and YouTube
@@ -29,7 +30,8 @@ unlocks it, and from then on everything happens in the app.
 
 Everything survives reboots and updates. The app has no internet permission. Music balance asks
 for the Record audio permission, which Android requires for measuring how loud apps play; the app
-doesn't use the microphone and keeps no sound.
+doesn't use the microphone and keeps no sound. Allow it "While using the app": what is allowed
+"Only this time" is taken away again a while after you leave the app.
 
 ## Install
 
@@ -130,9 +132,11 @@ so the next track starts at your level instead of at full volume.
   200%), **Each - / + tap changes volume by** (1, 2, 5, 10, 20 or 25%; 1% by default), **Keep the
   App volume notification**, **Reset an app to 100% when it closes** (off by default; **Choose
   apps** picks which), and **Reset all to 100%**, which also reaches apps that aren't running.
-* **Music balance:** the switch, and **Choose background apps**. The balance button beside an
-  app's speaker in the panel does the same for that app. While a background app is held under
-  something, its slider shows where, and moving it sets how far under it stays.
+* **Music balance:** the switch, **Choose background apps**, and **How loud the music stays**:
+  **Lowest**, **Low** or **Normal**, or **Fine-tune with a slider** for anything between and
+  around them (the three are marked on it). The balance button beside an app's speaker in the
+  panel makes that app a background app. While a background app is held under something, its
+  slider shows where, and moving it sets how far under it stays.
 * **Multi-app audio:** shows whether it's on, and **Resume media after calls**.
 * **Android Auto:** **Choose apps** to add more pass-through apps besides YouTube, plus **Play
   pass-through apps in the car on their own**, **Undo automatic source switches**, **Pause
@@ -176,30 +180,41 @@ helper** channel. It still says when the phone's media volume is 0.
   can control it for a given app's audio. App volume takes it back once, and while it has it, the
   equalizer doesn't change that app's sound. If the equalizer takes it again, the app shows
   **Can't adjust**: turn the equalizer off for that app, or leave that app at 100% here.
-* **Music balance, in more detail.** A background app plays at its own level for as long as it
-  plays alone; nothing is measured then. When another app starts to sound, both are measured
-  several times a second and the background app is turned down until it sits a set distance
-  under the other, within about a second. A song is judged by its loud parts and held to that
-  all the way through: a louder song comes down within a second, and its quiet intro, the
-  break before its drop and its ending stay quieter instead of being turned up (they would be
-  the loudest thing in the room just before the loud part comes back). With media control
-  granted the app knows when the track changes, and remembers how loud each track gets, so a
-  song it has heard before is right from its first second; one it hasn't heard and that is
-  quieter than the last comes up over a minute or two, that once. What is remembered is a code
-  for each track and a number, not its title, and it is left out of backups. A pause between
-  sentences in a video doesn't count as a quieter video. Half a minute after the other app's last sound (sooner
-  after a sound of a few seconds) it comes back up to its own level, gently. Its slider shows
-  where it is right now. Move the slider (or - / +) while it is held, also while the video is
-  paused, and that becomes how far under it stays, for that app, from then on; its own level,
-  the one it plays at alone, isn't lowered by that. Pull it all the way up once the video has
-  stopped and you have the music back at once. Tap its percentage to put the app back to
-  normal (100%, and the usual distance). An app you had already turned down by hand keeps
-  exactly the relation it had when you turn the balance on. Limits: an app is never played
-  louder than its own level, so leave that at 100% to give the balance room; it can't measure
-  games or apps with low-latency or direct audio (the music then plays as if they weren't
-  there); the first moment of a much louder song it has never heard is still loud; and without
-  media control, or with an app that doesn't name its tracks, a quieter song after a loud one
-  only comes up after a silence between them, or over several minutes.
+* **Music balance, in more detail.** A background app plays at its own level for as long as
+  nothing else plays; nothing is measured then. A video playing muted in a feed doesn't count.
+  When another app starts to sound, both are measured several times a second and the
+  background app is turned down until it sits a set distance under the other, within about a
+  second. A song is judged by its loud parts and held to that all the way through: a louder
+  song comes down within a second, and its quiet intro, the break before its drop and its
+  ending stay quieter instead of being turned up (they would be the loudest thing in the room
+  just before the loud part comes back). With media control granted the app knows when the
+  track changes, and remembers how loud each track gets, so a song it has heard for half a
+  minute or more under something before is right from its first second; one it hasn't heard
+  and that is much quieter than the last comes up over a few minutes, that once (10 dB takes
+  about three). What is remembered is a code for each track and a number, not its title, and
+  it is left out of backups. Pauses between sentences, the quiet before a video's first word
+  and a room with nobody speaking don't count as a quieter video; a quieter video after an ad
+  in the same player is found within seconds. Half a minute after the other app's last sound
+  (sooner after a sound of a few seconds, and ten seconds after the other app has closed) the
+  music comes back up to its own level, gently.
+  **How far under:** **Normal** is the balance as it comes, **Low** keeps the music a little
+  further under the rest, **Lowest** a good way further, and the slider goes anywhere from a
+  little closer than Normal to well under Lowest. None of them is a fixed volume: the music is
+  still measured and held song by song, only with a lower aim. A change is in effect at once.
+  **By hand:** while it is held, a background app's slider shows where it is right now. Move
+  it (or - / +) while the other app plays, and that becomes how far under it stays, for that
+  app, from then on. While the other app is paused, turning it down does the same, and turning
+  it up plays the music that loud until the other app plays on; pulled all the way up, you
+  have the music back at its own level at once. Its own level, the one it plays at alone, is
+  never lowered that way. Tap its percentage to put the app back to normal (100%, and the
+  usual distance). An app you had turned down by hand to sit under the other already keeps
+  that relation when you turn the balance on.
+  **Limits:** an app is never played louder than its own level, so leave that at 100% to give
+  the balance room; it can't measure games or apps with low-latency or direct audio (the music
+  then plays as if they weren't there); the first moment of a much louder song it has never
+  heard is still loud; and without media control, or with an app that doesn't name its tracks,
+  a quieter song after a loud one comes up only after a silence between them, or over several
+  minutes.
 * **The first sound after opening an app.** With media control granted, an app's level is in
   place before its first sound: the app sees a media app getting ready and puts the level on the
   audio session it is about to use. Without media control it can only find the session once it
@@ -340,6 +355,12 @@ workflow refuses to publish an APK signed with any other key. To check a downloa
   Android 17, which locks the former away from apps. The effect goes on as soon as a session
   exists, before it plays, and stays on between tracks. Each one is checked against the audio
   engine regularly and repaired if a route change or an audio restart reset it.
+* **Music balance** puts Android's `Visualizer` on the background app's audio session and on
+  the other apps' media sessions, in its level-only mode (no sound is captured), and reads how
+  loud each plays. Where this app's own effect is on a session the reading is the sound as the
+  app made it; elsewhere the phone's volume is taken off again with the volumes AudioFlinger
+  lists for each track. `core/MusicBalance.kt` works out the gain from those readings several
+  times a second, and the same effect as per-app volume puts it on.
 * **Multi-app audio, pass-through and mute** are Android's own settings and app-ops. They're set
   over ADB because Android doesn't let apps change them, and the app shows their state.
 * **The helper** is a small foreground service, and its notification is the App volume control
@@ -371,6 +392,9 @@ setup commands again afterwards.
   reaches), and `core/LeftoverEffects.kt` finds effects a stopped helper left behind.
 * `core/AppOpModes.kt` reads back whether the pass-through and mute commands took effect.
 * `core/MultiVolume.kt` spots Motorola's Multi-volume at work from the audio server's log.
+* `core/MusicBalance.kt` is Music balance's control loop; `core/LevelMeter.kt` measures, with
+  `core/TrackMemory.kt` (how loud each track gets), `core/HandLevel.kt` (what a level set by
+  hand means) and `core/BalanceLevels.kt` (Normal, Low, Lowest and the slider).
 * `core/ActiveApps.kt` works out which apps are playing right now.
 * `MixerNotification.kt`, `MixerActivity.kt` and `MixerTileService.kt` are the App volume
   notification, slider panel and Quick Settings tile.

@@ -42,8 +42,8 @@ object MixerStatus {
      */
     fun balance(names: List<String>, held: List<String> = emptyList()): String? = when {
         names.isEmpty() -> null
-        held.size == 1 -> "Music balance is holding ${held[0]} under the rest. Its slider sets how far under."
-        held.isNotEmpty() -> "Music balance is holding ${MainStatus.join(held)} under the rest. Their sliders set how far under."
+        held.size == 1 -> "Music balance is holding ${held[0]} under the rest. Move its slider while both play to set how far under."
+        held.isNotEmpty() -> "Music balance is holding ${MainStatus.join(held)} under the rest. Move their sliders while they play to set how far under."
         else -> "Music balance turns ${MainStatus.join(names)} down while something else plays."
     }
 

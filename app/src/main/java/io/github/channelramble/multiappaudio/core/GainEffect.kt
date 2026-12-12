@@ -44,7 +44,9 @@ fun interface GainEffectFactory {
 
 /**
  * [DynamicsProcessing] used as a plain gain: the input gain turns the session down or up, and the
- * limiter only works while boosting, so a boost can't clip.
+ * limiter only works while boosting, against clipping. (A 10:1 limiter with a 1 ms attack over
+ * -1 dB: a boost of up to 6 dB keeps steady sound under full scale; whether the sharpest
+ * transients get past its attack hasn't been measured.)
  */
 class DynamicsGain(session: Int, gainDb: Float, onControlChange: (Boolean) -> Unit) : GainEffect {
 
@@ -117,7 +119,7 @@ class DynamicsGain(session: Int, gainDb: Float, onControlChange: (Boolean) -> Un
         /** The gain the engine is given for a saved level. */
         fun engineDb(gainDb: Float): Float = if (gainDb <= AppVolumes.MIN_DB) SILENT_DB else gainDb
 
-        /** The limiter only works while boosting, so a boost can't clip. */
+        /** The limiter only works while boosting, against clipping (see the class comment). */
         private fun limiter(gainDb: Float) = DynamicsProcessing.Limiter(
             /* inUse */ true, /* enabled */ gainDb > 0f, /* linkGroup */ 0,
             /* attackTime ms */ 1f, /* releaseTime ms */ 60f, /* ratio */ 10f,

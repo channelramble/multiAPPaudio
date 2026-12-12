@@ -6,8 +6,8 @@ package io.github.channelramble.multiappaudio.core
  * track, never by the name: what someone listens to is nobody's business, a saved file's
  * included (and the file it is kept in is left out of backups).
  *
- * A track is only taken at its word once most of it was heard: the first forty seconds of a
- * song are often its quiet intro, and remembered as "this is how loud it gets" they would have
+ * A track is only taken at its word once most of it was heard: the first half minute of a
+ * song is often its quiet intro, and remembered as "this is how loud it gets" they would have
  * it turned up into its own loud part the next time. A part of a track can only say that the
  * track gets at least that loud.
  *

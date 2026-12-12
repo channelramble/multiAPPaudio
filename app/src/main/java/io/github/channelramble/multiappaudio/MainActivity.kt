@@ -630,7 +630,7 @@ class MainActivity : Activity() {
                 )
                 addView(
                     detail(
-                        "Boost lets levels go up to 200%, with a limiter so it can't clip. With boost " +
+                        "Boost lets levels go up to 200%, with a limiter against clipping. With boost " +
                             "off, boosted apps play at 100% and get their boost back when you turn it on."
                     )
                 )
@@ -706,16 +706,18 @@ class MainActivity : Activity() {
                             "set: alone, the app plays at its own level as always. When a video or a podcast " +
                             "starts in another app, the music dips under it within a second. Each song is " +
                             "held by its loud parts, all the way through: a louder song is taken down, and " +
-                            "a quiet intro or break isn't turned up. Every other app is left as it is."
+                            "a quiet intro or break isn't turned up. Every other app keeps its level; its " +
+                            "sound is only measured."
                     )
                 )
                 addView(
                     detail(
                         "Want the music louder or quieter under the video? Move its slider while both " +
-                            "play: where you put it is how far under it stays from then on. The slider " +
-                            "shows where the music is right now, and its level button puts everything " +
-                            "back to normal. The music is never played louder than its own level, so " +
-                            "leave that at 100% to give the balance room."
+                            "play: where you put it is how far under it stays from then on. With the video " +
+                            "paused, turning it up plays it that loud until the video plays on, and all the " +
+                            "way up gives you the music back. The slider shows where the music is right " +
+                            "now, and its level button puts everything back to normal. The music is never " +
+                            "played louder than its own level, so leave that at 100% to give the balance room."
                     )
                 )
                 addView(
@@ -730,10 +732,11 @@ class MainActivity : Activity() {
                 addView(
                     detail(
                         "Half a minute after the other app has gone quiet, the music comes back up, " +
-                            "gently. A song it has heard before is right from its first second. One it " +
-                            "hasn't can't be known before it plays: the first moment of a much louder one " +
-                            "is still loud, and a quieter one takes a minute or two to come up, that once. " +
-                            "Which songs those were is not kept, only a code for each."
+                            "gently; ten seconds after it, if that app has closed. With media control, a " +
+                            "song it has heard under something before is right from its first second. One " +
+                            "it hasn't can't be known before it plays: the first moment of a much louder one " +
+                            "is still loud, and a much quieter one takes a few minutes to come up, that " +
+                            "once. Which songs those were is not kept, only a code for each."
                     )
                 )
                 addView(
