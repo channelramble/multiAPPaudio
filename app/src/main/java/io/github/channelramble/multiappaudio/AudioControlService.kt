@@ -260,6 +260,9 @@ class AudioControlService : Service() {
 
     /** Whether the last scan found a media player of another app playing silenced (see [onPlaybackChanged]). */
     private var silencedAbout = false
+
+    /** The apps whose players the music was last held under (see [meterPlayers]). */
+    private var heldUnderApps: Set<String> = emptySet()
     private val unmeasurable = HashSet<Int>()
 
     /** How loud the tracks heard so far get (see TrackMemory); kept in a settings file of its own, left out of backups. */
@@ -1361,6 +1364,7 @@ class AudioControlService : Service() {
             silentSessions.clear()
             primaryHeardAt.clear()
             heardSessions.clear()
+            heldUnderApps = emptySet()
             unmeasurable.clear()
         }
         // What is held goes on with the first effect put on (after a restart, too), not after it.
@@ -1406,14 +1410,14 @@ class AudioControlService : Service() {
                     wanted[p.sessionId] = pkg
                 }
                 p.usage in NOT_PRIMARY_USAGES -> continue
-                // A player of an app the music was just held under, paused or stopped: it may
-                // play on (see primaryGone below).
-                !started -> if (pkg in primaryApps) lingering = true
+                // A player of an app the music was held under, paused or stopped: it may play
+                // on (see primaryGone below).
+                !started -> if (pkg in heldUnderApps) lingering = true
                 // AudioFlinger doesn't say why a track's whole volume is nothing: with the
                 // phone's volume up, it is the player's own doing.
                 p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> {
                     silenced = true
-                    if (pkg in primaryApps) lingering = true
+                    if (pkg in heldUnderApps) lingering = true
                 }
                 else -> {
                     primary += pkg
@@ -1422,7 +1426,13 @@ class AudioControlService : Service() {
             }
         }
         silencedAbout = silenced
+        // The apps the music is held under: the last ones that played, for as long as it is
+        // held (not only the last scan's: the second scan after a pause has none playing).
+        if (primary.isNotEmpty()) heldUnderApps = primary else if (!balance.busy) heldUnderApps = emptySet()
         val sessions = others.keys.toSet()
+        if (Log.isLoggable(BALANCE_LOG_TAG, Log.DEBUG)) {
+            Log.d(BALANCE_LOG_TAG, "scan: background=$background primary=$primary sessions=$sessions lingering=$lingering silenced=$silenced stepping=$balanceStepping")
+        }
         // Where meters run short (LevelMeters.MAX_METERS): the background apps' sessions come
         // first, then the others that have been heard, and the ones known to be silent last.
         for ((session, pkg) in others) if (session !in silentSessions) wanted[session] = pkg

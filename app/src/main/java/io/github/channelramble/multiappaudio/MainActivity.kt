@@ -1935,7 +1935,8 @@ class MainActivity : Activity() {
             frame.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT or Gravity.TOP))
         }
         val base = labels.first().textSize
-        val gap = dp(6).toFloat()
+        // Room enough between two names that they don't read as one ("Low Normal").
+        val gap = dp(16).toFloat()
         // Measured with a paint of its own: the labels' own are theirs to keep in step with their size.
         val measure = Paint(labels.first().paint)
         // Each name centred under its mark, kept inside the line; smaller, down to two thirds,
