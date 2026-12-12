@@ -663,8 +663,10 @@ class MainActivity : Activity() {
                 visibility = View.GONE
                 addView(flatButton("Choose background apps") { pickApps(Pick.BALANCE) })
                 addView(text("How loud the music stays", 15f).apply { setPadding(0, dp(14), 0, dp(6)) })
-                balanceChoice = choice(BalanceLevels.NAMES, config.balanceLevel) { chosen ->
-                    config.balanceLevel = chosen
+                // From the quietest on the left to Normal on the right, as they stand on the
+                // slider underneath: further right is louder, as on any volume control.
+                balanceChoice = choice(BalanceLevels.NAMES.reversed(), shownLevel(config.balanceLevel)) { chosen ->
+                    config.balanceLevel = shownLevel(chosen)
                     balanceAimChanged()
                 }
                 addView(balanceChoice.view)
@@ -1138,10 +1140,11 @@ class MainActivity : Activity() {
             balanceSliderSwitch.isChecked = slider
             balanceSliderBox.visibility = if (slider) View.VISIBLE else View.GONE
             balanceChoice.enable(!slider)
-            balanceChoice.choose(if (slider) BalanceLevels.DOWN_DB.indexOf(config.balanceCustomDb) else config.balanceLevel)
+            val level = if (slider) BalanceLevels.DOWN_DB.indexOf(config.balanceCustomDb) else config.balanceLevel
+            balanceChoice.choose(if (level < 0) -1 else shownLevel(level))
             if (slider) {
                 balanceSlider.setValue(BalanceLevels.sliderOf(config.balanceCustomDb))
-                val aim = BalanceLevels.describe(config.balanceCustomDb)
+                val aim = "Now: ${BalanceLevels.describe(config.balanceCustomDb)}"
                 if (balanceAim.text.toString() != aim) balanceAim.text = aim
             }
             balanceSwitch.isChecked = config.musicBalance && canMeasure
@@ -1438,6 +1441,9 @@ class MainActivity : Activity() {
         config.balanceCustom = on
         balanceAimChanged()
     }
+
+    /** Where a level of BalanceLevels stands among the buttons, which go from the quietest to Normal; and back. */
+    private fun shownLevel(level: Int): Int = BalanceLevels.NAMES.size - 1 - level
 
     /** How loud the music stays was changed: the helper holds it there from now, at once if it holds anything. */
     private fun balanceAimChanged() {
