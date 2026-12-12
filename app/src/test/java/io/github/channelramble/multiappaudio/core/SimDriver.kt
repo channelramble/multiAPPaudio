@@ -154,6 +154,9 @@ internal class Scenario(val id: String, val title: String) {
     val videos = ArrayList<VideoPlayer>()
     val apps = ArrayList<MusicApp>()
     val spans = ArrayList<Span>()
+
+    /** What is true in it for each app, once worked out (see SimTruth). */
+    val truths = HashMap<String, SimTruth>()
     var ms = 0L
         private set
     val frames: Int get() = (ms / FRAME_MS).toInt()

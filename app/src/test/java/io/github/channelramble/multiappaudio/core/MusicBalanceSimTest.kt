@@ -20,6 +20,24 @@ class MusicBalanceSimTest {
 
     private fun real(scenario: Scenario): BalanceEngine = RealEngine(MusicBalance(offsets = scenario.offsets))
 
+    /** The engine with other numbers (see [Tuning]). */
+    private fun tuned(tuning: Tuning = Tuning()): (Scenario) -> BalanceEngine = { TunableBalance(tuning, offsets = it.offsets) }
+
+    /** The engine in the simulation's copy is the app's own, step for step: what is tried on the one holds for the other. */
+    @Test
+    fun theCopyIsTheEngine() {
+        for (scenario in SimScenarios.all()) {
+            val real = run(scenario)
+            val copy = run(scenario, engine = tuned())
+            assertEquals("(${scenario.id}) steps", real.steps.size, copy.steps.size)
+            for ((a, b) in real.steps.zip(copy.steps)) {
+                assertEquals("(${scenario.id}) a step's time", a.at, b.at)
+                assertEquals("(${scenario.id}) at ${SimReport.time(a.at)}", a.gains, b.gains)
+            }
+            assertEquals("(${scenario.id}) what was remembered", real.remembered, copy.remembered)
+        }
+    }
+
     @Test
     fun theSoundsAreLikeTheOnesMeasuredOnThePhone() {
         val text = StringBuilder()
@@ -43,7 +61,7 @@ class MusicBalanceSimTest {
         line("drum and bass: ending", readings(song.clip, 231, 250))
         text.append("drum and bass: loud parts %.1f dB\n".format(song.loudDb))
         File(out, "sounds.txt").writeText(text.toString())
-        assertEquals("the talk's loud parts are where they were put", -18f, talk.loudDb, 0.05f)
+        assertEquals("the talk is as loud as it was made", SimSignals.TALK_DB, talk.loudDb, 0.05f)
     }
 
     @Test
@@ -108,5 +126,38 @@ class MusicBalanceSimTest {
             }
         }
         File(out, "settles.txt").writeText(text.toString())
+    }
+
+    /** How the room's level under a speaker moves where the engine's estimate of the speaker settles. */
+    @Test
+    fun theRoomUnderTheSpeaker() {
+        val text = StringBuilder()
+        for (pauses in listOf("talk" to Pauses.TALK, "dense" to Pauses.DENSE)) for (room in listOf(12f, 14f, 15.5f, 17.5f, 19f, 22f, 28f, null)) for (seed in listOf(1L, 2L)) {
+            val scenario = Scenario("x", "room").apply {
+                music().start(0).play(SimSignals.even("steady", 21, -14f, 420f))
+                video().start(10_000, 600).play(SimSignals.speech(seed, 400_000, roomUnderDb = room, pauses = pauses.second)).stop()
+                end()
+            }
+            val recording = run(scenario, SimOptions(trace = true))
+            val clip = scenario.videos[0].segments[0].clip
+            val speaking = (0 until clip.frames).filter { clip.content[it] }.map { clip.reading(it) }
+            val all = (0 until clip.frames).map { clip.reading(it) }
+            val estimates = recording.steps.filter { it.at >= 40_000 && it.at < 410_000 }.mapNotNull { it.primaryEstimate }
+            val mean = estimates.average().toFloat()
+            text.append("%-5s room %5s under, seed %d: estimate mean %.2f (%.1f to %.1f), p5..p95 %.1f..%.1f; percentile %.0f of speaking readings; speaking p10 %.1f p50 %.1f p90 %.1f; all min %.1f\n".format(
+                pauses.first, room?.toString() ?: "none", seed, mean, estimates.min(), estimates.max(), SimOracle.percentile(estimates, 5), SimOracle.percentile(estimates, 95),
+                100f * speaking.count { it < mean } / speaking.size, SimOracle.percentile(speaking, 10), SimOracle.percentile(speaking, 50), SimOracle.percentile(speaking, 90), all.min(),
+            ))
+        }
+        File(out, "room.txt").writeText(text.toString())
+    }
+
+    /** Every step of every scenario, to look into: build/sim/steps-<engine>-<scenario>-<app>.txt. */
+    @Test
+    fun everyStep() {
+        for (scenario in SimScenarios.all()) {
+            val recording = run(scenario, SimOptions(trace = true), tuned())
+            for (app in scenario.apps) File(out, "steps-baseline-${scenario.id}-${app.pkg}.txt").writeText(SimReport.steps(recording, app.pkg))
+        }
     }
 }

@@ -28,6 +28,13 @@ internal class SimTruth(
     private val n = scenario.frames
     val ideal = FloatArray(n) { Float.NaN }
 
+    /**
+     * How far the music as it sounded at each moment, played at its own level, was above the
+     * place its loud parts belong (the video's loudness less the offset): with the gain added,
+     * how far above its place it was heard. NaN where the two don't both sound.
+     */
+    val heardAtOwn = FloatArray(n) { Float.NaN }
+
     /** Something passing sounds in the primary audio (applause, another app's short sound), or did within the meter's half second. */
     val event = BooleanArray(n)
 
@@ -92,6 +99,7 @@ internal class SimTruth(
             while (next < transitions.size && transitions[next].frame <= f) since = transitions[next++].frame
             if (primary[f].isNaN() || track[f].isNaN()) continue
             ideal[f] = minOf(app.ownDb, primary[f] - offsetDb - track[f])
+            heardAtOwn[f] = (app.meter.read((f + 1) * FRAME_MS) ?: -120f) - (primary[f] - offsetDb)
             steady[f] = !event[f] && f - since >= STEADY_AFTER_MS / FRAME_MS
         }
     }
@@ -123,6 +131,14 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
 
     /** The same share with the moments left out in which something passing was louder than the talk anyway. */
     val aboveQuietShare: Float
+
+    /**
+     * The same as it was heard: the share of the time the music's sound of the moment was more
+     * than [ABOVE_DB] above the place its loud parts belong, and the worst of it. A gain that
+     * is too high through a quiet intro steps on nothing; this counts what did.
+     */
+    val heardShare: Float
+    val worstHeardDb: Float
 
     /** "Lost": the share of the time it was more than [LOST_DB] under the ideal, the worst of it, and the longest such stretch. */
     val lostShare: Float
@@ -157,6 +173,8 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
         var worstUnder = Float.POSITIVE_INFINITY
         var lostRun = 0
         var longestLost = 0
+        var heard = 0
+        var worstHeard = Float.NEGATIVE_INFINITY
         for (f in from until to) {
             val ideal = truth.ideal[f]
             if (ideal.isNaN()) {
@@ -177,6 +195,9 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
                 worstAboveAt = f
             }
             if (err < worstUnder) worstUnder = err
+            val over = truth.heardAtOwn[f] + gain[f]
+            if (over > ABOVE_DB) heard++
+            if (over > worstHeard) worstHeard = over
             if (err < -LOST_DB) {
                 lost++
                 lostRun++
@@ -193,6 +214,8 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
         aboveShare = if (both == 0) 0f else above.toFloat() / both
         aboveQuietShare = if (quiet == 0) 0f else aboveQuiet.toFloat() / quiet
         lostShare = if (both == 0) 0f else lost.toFloat() / both
+        heardShare = if (both == 0) 0f else heard.toFloat() / both
+        worstHeardDb = if (both == 0) 0f else worstHeard
         worstAboveDb = if (both == 0) 0f else worstAbove
         worstUnderDb = if (both == 0) 0f else worstUnder
         worstAboveAtMs = worstAboveAt * FRAME_MS
@@ -315,11 +338,12 @@ internal object SimReport {
     private fun pct(share: Float): String = "%.1f%%".format(share * 100)
 
     const val HEADER =
-        "                              both s | err mean   p95   bias | >+3dB time   worst      for      at | <-6dB time   worst  longest | duck s settle s | sd30  pp30 pump/min | back s"
+        "                              both s | err mean   p95   bias | >+3dB time   worst      for      at | heard >+3  worst | <-6dB time   worst  longest | duck s settle s | sd30  pp30 pump/min | back s"
 
-    fun row(score: Score): String = "%-28s %8.0f | %8.2f %5.1f %6.2f | %10s %+7.1f %7.1fs %7s | %10s %+7.1f %7.1fs | %6s %8s | %4s %5s %8s | %6s".format(
+    fun row(score: Score): String = "%-28s %8.0f | %8.2f %5.1f %6.2f | %10s %+7.1f %7.1fs %7s | %9s %+6.1f | %10s %+7.1f %7.1fs | %6s %8s | %4s %5s %8s | %6s".format(
         score.name.take(28), score.bothS, score.meanErr, score.p95Err, score.bias,
         pct(score.aboveShare), score.worstAboveDb, score.worstAboveS, time(score.worstAboveAtMs),
+        pct(score.heardShare), score.worstHeardDb,
         pct(score.lostShare), score.worstUnderDb, score.longestLostS,
         f(score.duckS, 2), if (score.onsets.isNotEmpty() && score.settleS == null) "never" else f(score.settleS, 1),
         f(score.sd30, 2), f(score.pp30), f(score.pumpPerMin),
@@ -331,7 +355,7 @@ internal object SimReport {
         val scenario = recording.scenario
         val out = ArrayList<Score>()
         for (app in scenario.apps) {
-            val truth = SimTruth(scenario, app)
+            val truth = scenario.truths.getOrPut(app.pkg) { SimTruth(scenario, app) }
             val who = if (scenario.apps.size > 1) "${app.pkg}: " else ""
             out += Score(recording, truth, who + "all of it", 0, scenario.ms)
             for (span in scenario.spans) out += Score(recording, truth, who + span.name, span.fromMs, span.toMs)
@@ -351,6 +375,22 @@ internal object SimReport {
             append("    answered: ")
             append(onsets.joinToString("; ") { (_, o) -> "${o.kind.says} at ${time(o.atMs)}: out of the way in ${f(o.duckS, 2)} s, in place in ${if (o.settleS == null) "never" else f(o.settleS, 1) + " s"}" })
             append('\n')
+        }
+    }
+
+    /** Every step of [recording] for [pkg]: what the helper read, the ideal, the gain it came to, and the engine's own estimates where the run kept them. */
+    fun steps(recording: Recording, pkg: String): String = buildString {
+        val scenario = recording.scenario
+        val truth = scenario.truths.getOrPut(pkg) { SimTruth(scenario, scenario.apps.first { it.pkg == pkg }) }
+        append("     time  primary   music   ideal    gain     err | engine: primary  track\n")
+        for (step in recording.steps) {
+            val frame = (step.at / FRAME_MS).toInt().coerceAtMost(scenario.frames - 1)
+            val ideal = truth.ideal[frame]
+            val gain = step.gains[pkg] ?: truth.app.ownDb
+            append("%9s %8s %7s %7s %7s %7s | %15s %6s%s\n".format(
+                "%d:%05.2f".format(step.at / 60_000, (step.at % 60_000) / 1000f), f(step.primary), f(step.heard[pkg]), if (ideal.isNaN()) "-" else f(ideal), f(gain, 2),
+                if (ideal.isNaN()) "-" else "%+.1f".format(gain - ideal), f(step.primaryEstimate, 2), f(step.loudEstimate[pkg], 2), if (step.hurry) " hurry" else "",
+            ))
         }
     }
 

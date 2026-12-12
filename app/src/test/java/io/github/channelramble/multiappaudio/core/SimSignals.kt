@@ -70,9 +70,8 @@ internal class Clip(val power: FloatArray, val content: BooleanArray, val event:
     val ms: Long get() = power.size * FRAME_MS
 
     /**
-     * How loud it is, as a listener would say: the level that [SimOracle.PRIMARY_PERCENTILE]
-     * percent of the meter's readings stay under while it is about something. A part of a clip
-     * ([slice]) is as loud as the whole: a video paused and played on is the same video.
+     * How loud it is (see [SimOracle.PRIMARY_PERCENTILE]). A part of a clip ([slice]) is as
+     * loud as the whole: a video paused and played on is the same video.
      */
     val loudDb: Float by lazy { whole?.loudDb ?: SimOracle.loudness(this) }
 
@@ -166,15 +165,23 @@ internal class Part(val s: Float, val db: Float, val fromDb: Float = db, val bea
 internal object SimSignals {
 
     /**
+     * How loud the talk is, and how far under it its room: with these a reading a second runs
+     * from -14 to -37 dB, most of them -15 to -22 while the speaker speaks, and the engine's
+     * estimate stays between -17.5 and -21 dB, as on the phone.
+     */
+    const val TALK_DB = -19f
+    const val ROOM_UNDER_DB = 17.5f
+
+    /**
      * [ms] of someone speaking: the phrases of [voice] one after another with a speaker's pauses
      * between them, each phrase a little louder or quieter than the last ([phraseDb]) and the
      * whole drifting by [driftDb] over half a minute, in a room whose own sound is [roomUnderDb]
-     * under the speech (null: a studio, digital silence between the words). Its loud parts are
+     * under the speech (null: a studio, digital silence between the words). Its loudness is
      * put at [levelDb] exactly (see [Clip.loudDb]).
      */
     fun speech(
-        seed: Long, ms: Long, levelDb: Float = -18f, voice: List<FloatArray> = SimSpeech.LECTURER, pauses: Pauses = Pauses.TALK,
-        roomUnderDb: Float? = 17.5f, phraseDb: Float = 1.2f, driftDb: Float = 1f,
+        seed: Long, ms: Long, levelDb: Float = TALK_DB, voice: List<FloatArray> = SimSpeech.LECTURER, pauses: Pauses = Pauses.TALK,
+        roomUnderDb: Float? = ROOM_UNDER_DB, phraseDb: Float = 1.2f, driftDb: Float = 1f,
     ): Clip {
         val rng = Rng(seed)
         val n = (ms / FRAME_MS).toInt()
@@ -368,8 +375,14 @@ internal class SimMeter(power: FloatArray) {
 /** What is true of the sounds, which the balance has to find out: how loud a talk is, and a song's loud parts. */
 internal object SimOracle {
 
-    /** The share of a speaker's readings that are under what is called the loudness of the talk. */
-    const val PRIMARY_PERCENTILE = 70
+    /**
+     * How loud a talk is, is where this share of the meter's readings lies while the speaker
+     * speaks. Set by the engine the owner has listened to and likes: under a talk in a quiet
+     * room its estimate comes to rest there, whatever the speaker's pauses are like (see
+     * MusicBalanceSimTest.theRoomUnderTheSpeaker). So an engine that is as far under a talk
+     * as that one, is right by this; what is scored is how well it stays there.
+     */
+    const val PRIMARY_PERCENTILE = 40
 
     /** How loud [clip] is: see [Clip.loudDb]. */
     fun loudness(clip: Clip): Float {

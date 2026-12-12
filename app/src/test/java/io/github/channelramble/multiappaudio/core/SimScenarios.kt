@@ -14,7 +14,7 @@ internal object SimScenarios {
     const val SOUND_AFTER_MS = 600L
     private const val S = 1_000L
 
-    private fun talk(seed: Long, s: Int, db: Float = -18f): Clip = SimSignals.speech(seed, s * S, db)
+    private fun talk(seed: Long, s: Int, db: Float = SimSignals.TALK_DB): Clip = SimSignals.speech(seed, s * S, db)
 
     /** The five songs of the playlist, their loud parts at -10, -16, -12, -20 and -14 dB. */
     private fun playlist(): List<Song> = listOf(
@@ -29,6 +29,8 @@ internal object SimScenarios {
     fun steadySong(): Scenario = Scenario("a", "a talk over one long steady song").apply {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 480f))
         video().start(10 * S, SOUND_AFTER_MS).play(talk(1, 400)).stop()
+        span("its first 10 s", 10 * S + SOUND_AFTER_MS, 20 * S + SOUND_AFTER_MS)
+        span("from its first minute on", 70 * S, 411 * S)
         end()
     }
 
@@ -71,14 +73,15 @@ internal object SimScenarios {
     fun applause(): Scenario = Scenario("d", "a talk with applause (8 dB louder, 5 and 10 s), laughter and a 15 s jingle").apply {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 400f))
         val said = talk(4, 330)
-            .with(SimSignals.burst(41, 5 * S, -10f), 60 * S)
-            .with(SimSignals.burst(42, 10 * S, -10f), 120 * S)
-            .with(SimSignals.burst(43, 3 * S, -13f, decayMs = 800), 170 * S)
-            .with(SimSignals.steady(44, 15 * S, -14f), 220 * S)
+            .with(SimSignals.burst(41, 5 * S, SimSignals.TALK_DB + 8f), 60 * S)
+            .with(SimSignals.burst(42, 10 * S, SimSignals.TALK_DB + 8f), 120 * S)
+            .with(SimSignals.burst(43, 3 * S, SimSignals.TALK_DB + 5f, decayMs = 800), 170 * S)
+            .with(SimSignals.steady(44, 15 * S, SimSignals.TALK_DB + 4f), 220 * S)
         video().start(10 * S, SOUND_AFTER_MS).play(said).stop()
         span("before any of it", 10 * S, 70 * S)
         span("applause of 5 s and after", 70 * S, 130 * S)
         span("applause of 10 s and after", 130 * S, 180 * S)
+        span("  the 15 s after it", 140 * S + SOUND_AFTER_MS, 155 * S + SOUND_AFTER_MS)
         span("laughter and after", 180 * S, 230 * S)
         span("the jingle and after", 230 * S, 340 * S)
         end()
@@ -97,15 +100,18 @@ internal object SimScenarios {
         player.start(third + 45 * S, 800).play(said.slice(140 * S, 200 * S)).stop()
         span("until the first pause", 10 * S, first)
         span("after 5 s", first, second)
+        span("  the 10 s after it", first + 5 * S, first + 15 * S)
         span("after 20 s", second, third)
+        span("  the 10 s after it", second + 20 * S, second + 30 * S)
         span("after 45 s", third, player.at)
+        span("  the 10 s after it", third + 45 * S, third + 55 * S)
         end(tailMs = 60 * S)
     }
 
     private fun videos(change: (VideoPlayer, Clip) -> Unit): Scenario.() -> Unit = {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 400f))
         val player = video().start(10 * S, SOUND_AFTER_MS)
-        val levels = listOf(-18f, -28f, -18f, -10f, -18f)
+        val levels = listOf(0f, -10f, 0f, 8f, 0f).map { SimSignals.TALK_DB + it }
         val names = listOf("the first video", "the next, 10 dB quieter", "back to the first's level", "one 8 dB louder", "back again")
         for ((i, db) in levels.withIndex()) {
             val clip = talk(60L + i, 60, db)
@@ -145,7 +151,7 @@ internal object SimScenarios {
     /** (h1) A sound of one second from another app while the music plays alone. */
     fun shortSound(): Scenario = Scenario("h1", "a sound of one second from another app, the music playing alone").apply {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 90f))
-        video().start(20 * S, 300).play(SimSignals.steady(81, 1 * S, -18f)).stop()
+        video().start(20 * S, 300).play(SimSignals.steady(81, 1 * S, SimSignals.TALK_DB)).stop()
         end()
     }
 
@@ -153,7 +159,7 @@ internal object SimScenarios {
     fun shortSoundOverTalk(): Scenario = Scenario("h2", "a sound of one second (3 dB over the talk) from a third app during the talk").apply {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 200f))
         video().start(10 * S, SOUND_AFTER_MS).play(talk(9, 170)).stop()
-        video(passing = true).start(90 * S, 300).play(SimSignals.steady(82, 1 * S, -15f)).stop()
+        video(passing = true).start(90 * S, 300).play(SimSignals.steady(82, 1 * S, SimSignals.TALK_DB + 3f)).stop()
         span("before the sound", 10 * S, 90 * S)
         span("the minute after it", 90 * S, 150 * S)
         end()
@@ -241,10 +247,10 @@ internal object SimScenarios {
     /** (o) Other kinds of speaker: one who thinks aloud, with silences of up to 8 s, and a studio voice with digital silence between its phrases. */
     fun otherSpeakers(): Scenario = Scenario("o", "a speaker who pauses for up to 8 s, then a studio voice with digital silence between phrases").apply {
         music().start(0).play(SimSignals.even("steady", 21, -14f, 500f))
-        val player = video().start(10 * S, SOUND_AFTER_MS).play(SimSignals.speech(18, 220 * S, -18f, pauses = Pauses.SLOW)).stop()
+        val player = video().start(10 * S, SOUND_AFTER_MS).play(SimSignals.speech(18, 220 * S, pauses = Pauses.SLOW)).stop()
         val next = player.at + 2 * S
         player.start(next, SOUND_AFTER_MS)
-            .play(SimSignals.speech(19, 220 * S, -18f, voice = SimSpeech.NARRATOR, pauses = Pauses.DENSE, roomUnderDb = null, phraseDb = 0.6f)).stop()
+            .play(SimSignals.speech(19, 220 * S, voice = SimSpeech.NARRATOR, pauses = Pauses.DENSE, roomUnderDb = null, phraseDb = 0.6f)).stop()
         span("long pauses", 10 * S, next)
         span("studio voice", next, player.at)
         end()
