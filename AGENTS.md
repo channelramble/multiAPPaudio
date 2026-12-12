@@ -340,6 +340,24 @@ distance back to normal.
 
 ## Backlog and open questions
 
+* **Asked for by the owner on 2026-12-12, next after the review below:** a choice on the main
+  screen of how loud Music balance keeps the music under the rest. "The current level will be
+  the normal balance option, a tad lower will be low, and way lower will be LOWEST", plus a
+  slider for anything between and around them: polished, not marked experimental, with
+  Normal, Low and Lowest marked on it "to give some context to finite adjustments", and while
+  the slider is in use the three options can't be selected. "These will not be finite levels,
+  rather the same logic used to balance music, just aiming for the respective lower volume
+  amounts based on setting." A start is parked on the local branch `balance-levels-wip`
+  (`core/BalanceLevels`, `MusicBalance.down`, the settings, marks on `ExpressiveSlider`; the
+  main screen's controls, tests and docs are missing).
+* **In progress since 2026-12-12:** the owner asked for "a very in depth review of how the
+  audio balancing works", to refine it "to be PERFECT", before the choice above is built. Five
+  helpers were set on rc6's code: a simulation that scores the engine on realistic scenarios,
+  randomized invariant tests, two independent reviews (engine; service and screens) and
+  research into how Android's visualizer measures and what the literature says about speech
+  over music. Their worktrees are siblings of this one (`mma-sim`, `mma-fuzz`, `mma-review`)
+  and are removed when their results are in.
+
 * Music balance: use the DynamicsProcessing limiter as a ceiling for the first second of a
   louder song never heard before; a setting for how long the music waits before it
   comes back up, if 30 s turns out wrong in use; a way to see and set "how far under" as a
