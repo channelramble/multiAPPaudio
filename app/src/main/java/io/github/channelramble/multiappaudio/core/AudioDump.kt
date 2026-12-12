@@ -197,7 +197,9 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
         // EffectChain::dump and EffectBase::dump.
         private val EFFECT_CHAIN = Regex("""^\s*\d+ effects for session (-?\d+)\s*$""")
-        private val EFFECT_STATE = Regex("""^\s*\d+\s+\d+\s+[yn]\s+[yn]\s+([yn])\s+[yn]\s*$""")
+        // The values under "Session State Registered Internal Enabled Suspended"; up to
+        // Android 14 there is no "Internal".
+        private val EFFECT_STATE = Regex("""^\s*\d+\s+\d+\s+[yn]\s+(?:[yn]\s+)?([yn])\s+[yn]\s*$""")
         private val EFFECT_FLAGS = Regex("""^\s*- flags: (\p{XDigit}+)""")
 
         /** EFFECT_FLAG_VOLUME_MASK and EFFECT_FLAG_VOLUME_CTRL (audio_effect.h). */
@@ -210,7 +212,8 @@ class AudioDump private constructor(private val raw: String, val source: String)
          * passes the session's sound to its effects at full level and leaves the volume to
          * that effect (EffectChain::setVolume_l), which decides what a meter on the session
          * reads (see LevelMeter). Each effect is printed with its state ("Session State
-         * Registered Internal Enabled Suspended" and a line of values) and its flags in hex.
+         * Registered Internal Enabled Suspended" and a line of values; up to Android 14 without
+         * "Internal") and its flags in hex.
          */
         fun volumeHeldOf(audioFlingerDump: String): Set<Int> {
             val held = HashSet<Int>()
@@ -328,11 +331,12 @@ class AudioDump private constructor(private val raw: String, val source: String)
         /**
          * A playback track line (Track::appendDump): optional fast-track index and type letter, then
          * `Id Active pid/uid Session PortId State Flags Format ChannelMask`, then the rest (sample
-         * rate, stream type, usage, ...). Log lines start with a date and record tracks with yes/no,
-         * so neither matches.
+         * rate, stream type, usage, ...). Up to Android 14 the client is the pid alone, and the
+         * uid is looked up in the client list (see [audioFlingerTracks]). Log lines start with a
+         * date and record tracks with yes/no, so neither matches.
          */
         private val TRACK = Regex(
-            """^\s*(?:F\d+\s+)?(?:[A-Z?]\s+)?(\d+)\s+(yes|no)\s+(\d+)/\s*(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\S{1,2})\s+0x\p{XDigit}+\s+\p{XDigit}+\s+\p{XDigit}+\s+(.*)$"""
+            """^\s*(?:F\d+\s+)?(?:[A-Z?]\s+)?(\d+)\s+(yes|no)\s+(\d+)(?:/\s*(\d+))?\s+(-?\d+)\s+(-?\d+)\s+(\S{1,2})\s+0x\p{XDigit}+\s+\p{XDigit}+\s+\p{XDigit}+\s+(.*)$"""
         )
         /**
          * A low-latency (AAudio MMAP) playback track (MmapTrack::appendDump):
@@ -614,8 +618,18 @@ class AudioDump private constructor(private val raw: String, val source: String)
             val tracks = ArrayList<Player>()
             var usageOffset = DEFAULT_USAGE_OFFSET
             var volumes: VolumeColumns? = null
+            // Up to Android 14 a track's line names its client by pid alone (the column is
+            // "Client", not "Client(pid/uid)"): the uid is then the one the client list has for
+            // that pid. A pid the list doesn't have leaves the line unread, like any other line
+            // that can't be understood, so that a dump without the list is reported and not
+            // taken for silence.
+            val uidOfPid: Map<Int, Int> by lazy {
+                val found = HashMap<Int, Int>()
+                clientsOf(raw)?.byUid?.forEach { (uid, pids) -> pids.forEach { found[it] = uid } }
+                found
+            }
             for (line in raw.lineSequence()) {
-                if (line.contains("Client(pid/uid)") && line.contains("SRate")) {
+                if (line.contains("Client") && line.contains("Session") && line.contains("SRate")) {
                     val names = line.trim().split(WHITESPACE)
                     val rate = names.indexOf("SRate")
                     val usg = names.indexOf("Usg")
@@ -638,7 +652,8 @@ class AudioDump private constructor(private val raw: String, val source: String)
                     )
                     continue
                 }
-                val (id, pid, uid, session) = ints(g[1], g[3], g[4], g[5]) ?: continue
+                val (id, pid, session) = ints(g[1], g[3], g[5]) ?: continue
+                val uid = g[4].toIntOrNull() ?: uidOfPid[pid] ?: continue
                 val cells = g[8].trim().split(WHITESPACE)
                 val usage = cells.getOrNull(usageOffset)?.toIntOrNull(16)
                 tracks += Player(
