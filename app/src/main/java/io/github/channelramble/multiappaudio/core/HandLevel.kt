@@ -94,37 +94,28 @@ object HandLevel {
 class HandGestures(private val gestureMs: Long) {
 
     /**
-     * One gesture on [pkg]. [heldBefore]: where the app was held when it began, in percent
-     * (null: it wasn't held under anything); [gainBefore] the same in dB, as the balance had
-     * it; [offsetBefore] how far under the primary audio it was held then.
+     * One gesture on [pkg]. [heldBefore]: the level its controls showed when it began, if that
+     * was where Music balance held it under something; null when it wasn't held so.
      */
-    class Gesture(val pkg: String, val heldBefore: Int?, val gainBefore: Float?, val offsetBefore: Float?) {
+    class Gesture(val pkg: String, val heldBefore: Int?) {
         internal var at = 0L
         internal var ownBefore: Int? = null
     }
-
-    /**
-     * What an app is like when a gesture on it begins (see [Gesture]). [held]: the level its
-     * controls showed for it, when that was where Music balance held it under something; null
-     * when it wasn't held so.
-     */
-    class Start(val held: Int?, val gain: Float?, val offset: Float?)
 
     private var gesture: Gesture? = null
     private val raisedFrom = HashMap<String, Int>()
 
     /**
-     * A control of [pkg] was touched at [at]: the gesture this belongs to, begun now ([start]
-     * says from what) unless one on the same app is under way.
+     * A control of [pkg] was touched at [at]: the gesture this belongs to, begun now unless
+     * one on the same app is under way. [held] is asked when it begins (see [Gesture]).
      */
-    fun touch(pkg: String, at: Long, start: () -> Start): Gesture {
+    fun touch(pkg: String, at: Long, held: () -> Int?): Gesture {
         var g = gesture?.takeIf { it.pkg == pkg && at - it.at in 0..gestureMs }
         if (g == null) {
-            val from = start()
-            g = Gesture(pkg, from.held, from.gain, from.offset)
+            g = Gesture(pkg, held())
             gesture = g
             // An own level raised under a hold only stands to be put back while that hold lasts.
-            if (from.held == null) raisedFrom.remove(pkg)
+            if (g.heldBefore == null) raisedFrom.remove(pkg)
         }
         g.at = at
         return g

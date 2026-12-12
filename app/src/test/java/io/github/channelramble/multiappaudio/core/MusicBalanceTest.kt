@@ -647,6 +647,154 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun aLevelSetByHandIsHowFarUnderAtOnceAsWellAsItCanBeTold() {
+        val balance = held()
+        balance.changed = false
+        pass(10_000) // the music is paused
+        balance.setByHand("music", -20f) // 6 dB further down than it was held
+        near(14f, balance.offsets().getValue("music"), 0.3f)
+        assertTrue(balance.changed)
+        // Nothing plays again before everything is let go: what the hand said isn't lost.
+        balance.releaseAll()
+        near(14f, balance.offsets().getValue("music"), 0.3f)
+    }
+
+    @Test
+    fun aDragThatEndsInMuteLeavesHowFarUnderAsItWas() {
+        val balance = held()
+        balance.beginHand("music")
+        // Down through 25%, 10% and 3%, each for a step or two, as a drag goes.
+        for (gain in listOf(-12f, -20f, -30f)) {
+            balance.setByHand("music", gain)
+            balance.play(400, music = -14f, video = -20f)
+        }
+        near(24f, balance.offsets().getValue("music"), 0.5f)
+        // And on to nothing, which mutes it: how far under is what it was before the drag.
+        balance.changed = false
+        balance.undoHand("music")
+        assertEquals(8f, balance.offsets().getValue("music"), 0.01f)
+        assertTrue(balance.changed)
+        balance.play(2_000, music = -14f, video = -20f, own = AppVolumes.MIN_DB)
+        // Unmuted with the mute button, it is where it was held, not at 3%.
+        near(-14f, balance.play(400, music = -14f, video = -20f), 0.5f)
+    }
+
+    @Test
+    fun aDragThatComesBackToWhereItBeganChangesNothing() {
+        val balance = held()
+        val before = balance.held("music")!!
+        balance.beginHand("music")
+        balance.setByHand("music", -30f)
+        balance.play(400, music = -14f, video = -20f)
+        balance.undoHand("music", all = true)
+        assertEquals(8f, balance.offsets().getValue("music"), 0.01f)
+        assertEquals("at once, not at the pace it comes up by itself", before, balance.held("music")!!, 0.01f)
+        near(-14f, balance.play(2_000, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun turnedUpForNowItIsBackInItsPlaceWhenTheVideoPlaysOn() {
+        val balance = held()
+        balance.play(5_000, music = -14f) // the video is paused
+        balance.changed = false
+        balance.beginHand("music")
+        balance.setForNow("music", -6f)
+        assertEquals(-6f, balance.held("music")!!, 0.01f)
+        near(-6f, balance.play(10_000, music = -14f), 0.01f)
+        assertEquals("how far under hasn't changed", 8f, balance.offsets().getValue("music"), 0.01f)
+        assertFalse(balance.changed)
+        assertEquals("where it starts under the next video hasn't either", -14f, balance.last().getValue("music"), 0.5f)
+        // The video plays on: the music is back under it within a second.
+        near(-14f, balance.play(1_000, music = -14f, video = -20f))
+        near(-14f, balance.play(10_000, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun turnedUpForNowItIsLetGoWithTheRestWhenTheVideoStaysAway() {
+        val balance = held()
+        balance.play(5_000, music = -14f)
+        balance.setForNow("music", -6f)
+        near(-6f, balance.play(20_000, music = -14f), 0.01f)
+        // Half a minute after the video's last sound it comes up to its own level, as ever.
+        assertNull(balance.play(15_000, music = -14f))
+    }
+
+    @Test
+    fun aDragUpThatFirstWentDownLeavesHowFarUnderAsItWas() {
+        val balance = held()
+        balance.play(5_000, music = -14f) // the video is paused
+        balance.beginHand("music")
+        balance.setByHand("music", -20f) // down first: how far under
+        balance.play(400, music = -14f)
+        near(14f, balance.offsets().getValue("music"), 0.3f)
+        balance.undoHand("music") // then up past where it began: for now
+        balance.setForNow("music", -6f)
+        assertEquals(8f, balance.offsets().getValue("music"), 0.01f)
+        near(-6f, balance.play(2_000, music = -14f), 0.01f)
+    }
+
+    @Test
+    fun aLevelSetUnderATrackTakenToBeLouderThanItIsStaysWhereItWasPut() {
+        // A talk at -19 over a track never heard, whose loud parts are at -22: it is taken to
+        // get as loud as most music (-14), and held by that.
+        val balance = MusicBalance()
+        balance.play(2_000, music = -22f)
+        near(-9.5f, balance.play(10_000, music = -22f, video = -19f))
+        // Too quiet that way: the user puts it at 60%.
+        balance.setByHand("music", -4.4f)
+        // The track goes on showing how quiet it is. The level the user chose stays ...
+        for (minute in 1..4) near(-4.4f, balance.play(60_000, music = -22f, video = -19f), 0.3f)
+        // ... and the offset is what that level means against the track as it is
+        // (-19 + 21.5 + 4.4), not the one that would let every later track play 7 dB louder.
+        near(6.9f, balance.offsets().getValue("music"), 0.5f)
+    }
+
+    @Test
+    fun aLevelSetUnderATrackThatHasShownHowLoudItIsMovesWithTheTrack() {
+        val balance = held()
+        balance.setByHand("music", -10f)
+        balance.play(10_000, music = -14f, video = -20f)
+        near(4f, balance.offsets().getValue("music"), 0.3f)
+        // A long quiet stretch of the same track, until it counts as how loud the track is
+        // now: that is the track getting quieter, not a wrong guess. The offset stays.
+        balance.play(900_000, music = -24f, video = -20f)
+        near(4f, balance.offsets().getValue("music"), 0.3f)
+    }
+
+    @Test
+    fun theHandWinsOverAnyDistance() {
+        // A quiet video (-30) and loud music (-10): 60% is 15.6 dB over the video.
+        val balance = MusicBalance()
+        balance.play(2_000, music = -10f)
+        balance.play(10_000, music = -10f, video = -30f)
+        balance.setByHand("music", -4.4f)
+        near(-4.4f, balance.play(10_000, music = -10f, video = -30f), 0.1f)
+        near(-15.6f, balance.offsets().getValue("music"), 0.3f)
+        // Also over the faintest sound there is.
+        val faint = MusicBalance()
+        faint.play(2_000, music = -10f)
+        faint.play(10_000, music = -10f, video = -50f)
+        faint.setByHand("music", -4.4f)
+        near(-4.4f, faint.play(10_000, music = -10f, video = -50f), 0.1f)
+    }
+
+    @Test
+    fun aLevelSetInAVideosFirstSecondsStaysWhereItWasPut() {
+        val balance = held()
+        assertNull(balance.play(40_000, music = -14f))
+        // The next video opens quietly, and the user moves the music right then.
+        balance.primaryStarted()
+        balance.play(1_000, music = -14f, video = -28f)
+        balance.setByHand("music", -10f)
+        // How loud the video is, is still being found: the music doesn't follow that around.
+        var worst = 0f
+        repeat(100) { worst = maxOf(worst, abs(-10f - balance.play(200, music = -14f, video = -20f)!!)) }
+        assertTrue("moved $worst dB from where it was put", worst < 0.3f)
+        // The video's -20 less the music's -14 at -10.
+        near(4f, balance.offsets().getValue("music"), 0.5f)
+    }
+
+    @Test
     fun backToTheUsualDistanceAtOnce() {
         val balance = MusicBalance(offsets = mapOf("music" to 20f))
         balance.play(2_000, music = -14f)

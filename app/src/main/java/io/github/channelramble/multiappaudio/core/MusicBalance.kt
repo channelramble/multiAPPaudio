@@ -114,6 +114,20 @@ class MusicBalance(
         /** A gain set by hand while held, until it is known how far under the primary that is. */
         var pin: Float? = null
 
+        /** A gain set by hand that stands only until the primary audio is next heard ([setForNow]). */
+        var forNow: Float? = null
+
+        /**
+         * How loud its track was taken to be when a level set by hand became its offset, for
+         * as long as the track hasn't shown that it gets that loud (see [hear]); and how far
+         * the offset has moved for that since it was last marked as worth saving.
+         */
+        var handLoud: Float? = null
+        var unsaved = 0f
+
+        /** What [undoHand] puts back: how it was when the gesture under way began. */
+        var before: Before? = null
+
         /** Whether its next move is the user's own, and so made at once. */
         var jump = false
 
@@ -132,6 +146,9 @@ class MusicBalance(
         /** How long it has played under the primary while its offset is being found. */
         var adoptMs = 0L
     }
+
+    /** A background app's offset and hold as a gesture on its level found them (see [beginHand]). */
+    private class Before(val offset: Float?, val handLoud: Float?, val gain: Float?, val pin: Float?, val forNow: Float?)
 
     private val apps = HashMap<String, Background>()
 
@@ -263,11 +280,17 @@ class MusicBalance(
             val settled = app.heardMs >= SETTLE_MS && acquiredMs >= SETTLE_MS
             val pin = app.pin
             when {
-                pin != null -> if (settled) {
-                    // Where the user put it is how far under it stays from now on.
-                    app.offset = (p - m - pin).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+                // Where the user put it is how far under it stays from now on: told for good
+                // once both are heard for what they are (in the primary's first seconds its
+                // loudness is still being found, and an offset taken from that would have the
+                // music drift off as it is). Until then it stays where the hand put it.
+                pin != null -> if (sounding && app.heardMs >= SETTLE_MS && acquiredMs >= ACQUIRE_MS) {
+                    setOffset(app, p - m - pin)
                     app.pin = null
-                    changed = true
+                    // A track that hasn't shown yet that it gets as loud as it is taken to
+                    // be: see [hear] for what happens when it turns out not to.
+                    val parts = loudParts(app)
+                    app.handLoud = m.takeIf { parts == null || m > parts + PROVEN_DB }
                 }
                 app.offset != null -> Unit
                 own >= 0f -> {
@@ -302,8 +325,10 @@ class MusicBalance(
             }
             (p - offset - m).let { if (floor != null) maxOf(it, floor) else it }
         }
+        val forNow = app.forNow
         val target = when {
             app.pin != null -> app.pin
+            forNow != null -> forNow
             computed == null -> app.gain // nothing to go by: it stays where it is, held or not
             // The primary's first moment says even less: an app that is held somewhere already
             // waits there for it.
@@ -318,14 +343,23 @@ class MusicBalance(
         if (sounding && gain - to > HURRY_DB) hurry = true
         app.jump = false
         app.gain = gain
-        app.last = gain
+        // Where it is for now isn't where it belongs under something.
+        if (forNow == null) app.last = gain
         return gain
+    }
+
+    private fun setOffset(app: Background, offset: Float) {
+        val to = offset.coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+        if (app.offset != to) changed = true
+        app.offset = to
+        app.unsaved = 0f
     }
 
     /** Nothing else has sounded for a while: [app] comes back up to its own level. */
     private fun release(app: Background, own: Float, dt: Long): Float? {
         val gain = app.gain ?: return null
         app.pin = null
+        app.forNow = null
         app.jump = false
         app.adoptMs = 0
         val next = gain + RELEASE_DB_PER_S * dt / 1000f
@@ -336,6 +370,7 @@ class MusicBalance(
     private fun letGo(app: Background) {
         app.gain = null
         app.pin = null
+        app.forNow = null
         app.jump = false
         app.primed = false
         app.adoptMs = 0
@@ -384,6 +419,39 @@ class MusicBalance(
                 if (to < level) app.loud = maxOf(to, level - FALL_DB_PER_S * dt / 1000f)
             }
         }
+        keepHandLevel(app, parts)
+    }
+
+    /**
+     * The user set [app]'s level while its track was taken to be louder than it has shown
+     * itself to be (one that isn't known starts from a guess). They set it by what they heard,
+     * and that was the track as it is: when the estimate comes down to it, the level they
+     * chose stays, and what moves is the offset. Otherwise the music would creep up from where
+     * it was put, all the way to its own level for a track 8 dB under the guess, and the
+     * offset that was too small would stay for every track after.
+     */
+    private fun keepHandLevel(app: Background, parts: Float?) {
+        val taken = app.handLoud ?: return
+        val loud = app.loud ?: return
+        val offset = app.offset
+        if (loud < taken && offset != null) {
+            app.offset = (offset + (taken - loud)).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
+            app.handLoud = loud
+            // Saved now and then, not at every step of the way.
+            app.unsaved += taken - loud
+            if (app.unsaved >= SAVE_SHIFT_DB) {
+                app.unsaved = 0f
+                changed = true
+            }
+        }
+        // It has come down to what the track shows: from here on the track is known.
+        if (parts != null && loud <= parts + PROVEN_DB) endHandLevel(app)
+    }
+
+    private fun endHandLevel(app: Background) {
+        app.handLoud = null
+        if (app.unsaved > 0f) changed = true
+        app.unsaved = 0f
     }
 
     /** One more second of [app]'s track heard at [level]. */
@@ -414,6 +482,7 @@ class MusicBalance(
     }
 
     private fun forgetTrack(app: Background) {
+        endHandLevel(app)
         app.heard.fill(0f)
         app.heardS = 0f
         app.heardWhole = 0
@@ -464,7 +533,10 @@ class MusicBalance(
     fun trackSoFar(pkg: String): Learned? = apps[pkg]?.let(::learned)
 
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
-        for (app in apps.values) app.free = false
+        for (app in apps.values) {
+            app.free = false
+            app.forNow = null
+        }
         graceSpent = false
         // Very faint sound counts as faint, not as fainter still: the music isn't taken to nothing.
         val sound = heardDb.coerceIn(PRIMARY_MIN_DB, 0f)
@@ -590,15 +662,69 @@ class MusicBalance(
 
     /**
      * The user set [pkg] to [gainDb] while it was held: it is there at once, and how far under
-     * the primary audio that is becomes its offset as soon as both can be told.
+     * the primary audio that is becomes its offset. As well as it can be told right now, so
+     * that it isn't lost if nothing plays long enough to tell it better (by how far the hand
+     * moved it from where it was held, or else from what is known of both sounds); and for
+     * good as soon as both are heard for what they are (see [tuck]).
      */
     fun setByHand(pkg: String, gainDb: Float) {
         val app = app(pkg)
         val gain = gainDb.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+        val held = app.gain
+        val offset = app.offset
+        val p = primary
+        val m = app.loud
+        when {
+            held != null && offset != null -> setOffset(app, offset - (gain - held))
+            p != null && m != null -> setOffset(app, p - m - gain)
+        }
+        app.handLoud = null
         app.pin = gain
+        app.forNow = null
         app.gain = gain
         app.last = gain
         app.free = false
+    }
+
+    /**
+     * The user turned [pkg] up to [gainDb] while nothing sounded over it: it plays there until
+     * the primary audio is next heard, or is let go like any hold. How far under it belongs
+     * doesn't change.
+     */
+    fun setForNow(pkg: String, gainDb: Float) {
+        val app = app(pkg)
+        val gain = gainDb.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+        app.pin = null
+        app.forNow = gain
+        app.gain = gain
+        app.free = false
+    }
+
+    /** A gesture on [pkg]'s level begins: how it is now is what [undoHand] puts back. */
+    fun beginHand(pkg: String) {
+        val app = app(pkg)
+        app.before = Before(app.offset, app.handLoud, app.gain, app.pin, app.forNow)
+    }
+
+    /**
+     * The gesture on [pkg]'s level has come to something that sets no offset (muted, let go,
+     * turned up for now, or back where it began): the offset is the one from before it again,
+     * whatever the levels it passed through made of it. With [all], the hold is too.
+     */
+    fun undoHand(pkg: String, all: Boolean = false) {
+        val app = apps[pkg] ?: return
+        val before = app.before ?: return
+        if (app.offset != before.offset) changed = true
+        app.offset = before.offset
+        app.handLoud = before.handLoud
+        app.unsaved = 0f
+        app.pin = null
+        app.forNow = null
+        if (all && app.gain != null && before.gain != null) {
+            app.gain = before.gain
+            app.pin = before.pin
+            app.forNow = before.forNow
+        }
     }
 
     /** [pkg] goes back to the offset every app starts with, at once if it is held. */
@@ -606,7 +732,11 @@ class MusicBalance(
         val app = app(pkg)
         if (app.offset != DEFAULT_OFFSET_DB) changed = true
         app.offset = DEFAULT_OFFSET_DB
+        app.handLoud = null
+        app.unsaved = 0f
+        app.before = null
         app.pin = null
+        app.forNow = null
         app.adoptMs = 0
         app.jump = app.gain != null
     }
@@ -652,7 +782,12 @@ class MusicBalance(
         fun db(v: Float?) = if (v == null) "?" else "%.1f".format(v)
         val lines = apps.entries.sortedBy { it.key }.map { (pkg, app) ->
             val offset = app.offset?.let { "held ${db(it)} dB under the rest" } ?: "offset not found yet"
-            val where = app.gain?.let { "at ${db(it)} dB" + if (app.pin != null) " (set by hand)" else "" } ?: "at its own level"
+            val how = when {
+                app.pin != null -> " (set by hand)"
+                app.forNow != null -> " (set by hand, for now)"
+                else -> ""
+            }
+            val where = app.gain?.let { "at ${db(it)} dB$how" } ?: "at its own level"
             val parts = loudParts(app)?.let { ", this track's loud parts ${db(it)} dB over ${app.heardS.toInt()} s" } ?: ""
             val before = app.known?.let { ", known from before at ${db(it)} dB" } ?: ""
             "$pkg: loudness ${db(app.loud)} dB$parts$before, $offset, $where"
@@ -681,8 +816,20 @@ class MusicBalance(
          */
         const val DEFAULT_OFFSET_DB = 4.5f
         private const val FIRST_DEFAULT_OFFSET_DB = 6f
-        const val MIN_OFFSET_DB = -12f
+
+        /**
+         * As far as an offset goes either way: every level the hand can set under any sound
+         * there is has one within these (a held app at 1% under a loud video, one at full
+         * level over the faintest), so that the level the user sets is the level they get.
+         */
+        const val MIN_OFFSET_DB = -60f
         const val MAX_OFFSET_DB = 40f
+
+        /** No further than this above its loud parts as heard so far, a track has shown how loud it is (see [keepHandLevel]). */
+        private const val PROVEN_DB = 0.05f
+
+        /** An offset that follows a track's loudness down is saved each time it has moved this far. */
+        private const val SAVE_SHIFT_DB = 0.5f
 
         /**
          * An app that was turned down by hand keeps that relation as its offset when it is at
