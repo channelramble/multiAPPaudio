@@ -746,6 +746,47 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun anAppAsLoudAsTheVideoAtItsOwnLevelIsTakenDownWithoutTheWait() {
+        val balance = MusicBalance()
+        val own = -2f // 80%: at -16 dB it is 4 dB over a video at -20
+        balance.play(2_000, music = -14f, own = own)
+        // No relation there that anyone could have meant: it doesn't play over the video
+        // for ten seconds while that is found out.
+        near(usual, balance.play(4_000, music = -14f, video = -20f, own = own), 0.5f)
+        assertEquals(MusicBalance.DEFAULT_OFFSET_DB, balance.offsets().getValue("music"), 0.01f)
+        // One that is a little under the video already may be where its user wants it:
+        // that takes the ten seconds to say.
+        val under = MusicBalance()
+        under.play(2_000, music = -14f, own = -8f)
+        assertNull(under.play(8_000, music = -14f, video = -20f, own = -8f))
+        assertNull(under.offsets()["music"])
+    }
+
+    @Test
+    fun onceTheOtherAppsPlayerIsGoneTheMusicIsBackSooner() {
+        val balance = held()
+        balance.play(5_000, music = -14f) // the video has stopped
+        // Its player is gone, not paused: nothing is about to play on.
+        balance.primaryGone()
+        near(-14f, balance.play(4_000, music = -14f), 0.01f)
+        // Ten seconds after its last sound the music is on its way back up,
+        val up = balance.play(3_000, music = -14f)
+        assertTrue("at $up", up == null || up > -13f)
+        assertNull(balance.play(10_000, music = -14f))
+        // where a paused one keeps it down for the half minute.
+        now = 10_000L
+        val paused = held()
+        near(-14f, paused.play(25_000, music = -14f), 0.01f)
+        // A short sound is still held for no longer than it lasted.
+        now = 10_000L
+        val blip = MusicBalance(offsets = mapOf("music" to 8f))
+        blip.play(2_000, music = -14f)
+        blip.play(1_000, music = -14f, video = -20f)
+        blip.primaryGone()
+        assertNull(blip.play(12_000, music = -14f))
+    }
+
+    @Test
     fun aLevelChangedWhileItFindsOutIsTheOneThatCounts() {
         val balance = MusicBalance()
         balance.play(2_000, music = -14f, own = -6f)

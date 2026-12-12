@@ -347,8 +347,14 @@ class MusicBalance(
                 // relation the user wants, so it is taken as it is, once it can be told.
                 sounding && primarySounds && settled -> {
                     app.adoptMs += dt
-                    if (app.adoptMs >= ADOPT_MS) {
-                        val found = p - m - own
+                    val found = p - m - own
+                    if (found < MIN_ADOPT_DB - ADOPT_SURE_DB) {
+                        // Even turned down as it is, it is as loud as the other sound or
+                        // louder: no relation worth keeping, and no need to listen for ten
+                        // seconds to say so while it plays over it.
+                        app.offset = DEFAULT_OFFSET_DB
+                        changed = true
+                    } else if (app.adoptMs >= ADOPT_MS) {
                         app.offset = if (found >= MIN_ADOPT_DB) found.coerceAtMost(MAX_OFFSET_DB) else DEFAULT_OFFSET_DB
                         changed = true
                     }
@@ -794,6 +800,15 @@ class MusicBalance(
      */
     private fun holdMs(): Long = soundedMs.coerceIn(MIN_HOLD_MS, HOLD_MS)
 
+    /**
+     * No other app has a player any more, not even a paused one: nothing is about to play on.
+     * What is held under the last sound stays held for [GONE_HOLD_MS] of quiet at the most,
+     * not for the half minute that a pause is given.
+     */
+    fun primaryGone() {
+        soundedMs = soundedMs.coerceAtMost(GONE_HOLD_MS)
+    }
+
     private fun towards(from: Float, to: Float, dt: Long): Float {
         val most = (if (to < from) DOWN_DB_PER_S else UP_DB_PER_S) * dt / 1000f
         return when {
@@ -1064,11 +1079,13 @@ class MusicBalance(
 
         /**
          * An app that was turned down by hand keeps that relation as its offset when it is at
-         * least this far under the primary audio, found over this long of both playing. A
+         * least this far under the primary audio, found over this long of both playing; one
+         * that is [ADOPT_SURE_DB] or more short of that needs no such time to be told. A
          * level set by hand while it is held takes as long to become its offset.
          */
         const val MIN_ADOPT_DB = 3f
         const val ADOPT_MS = 10_000L
+        const val ADOPT_SURE_DB = 3f
 
         /** How long both have to have sounded before their loudness is taken for what it is. */
         const val SETTLE_MS = 1_500L
@@ -1192,9 +1209,10 @@ class MusicBalance(
         const val EARLY_DROP_DB = 6f
         const val FIRST_ANCHOR_DB = 12f
 
-        /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
+        /** How long the background stays held after the primary audio's last sound (see [holdMs]); and the most once the other app's player is gone altogether. */
         const val MIN_HOLD_MS = 2_500L
         const val HOLD_MS = 30_000L
+        const val GONE_HOLD_MS = 10_000L
 
         /** How long what was held when the steps began stays held without the primary being heard. */
         const val GRACE_MS = 3_000L

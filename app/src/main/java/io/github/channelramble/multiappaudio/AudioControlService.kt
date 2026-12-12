@@ -335,6 +335,9 @@ class AudioControlService : Service() {
     /** [balanceLevels] as the notification last showed them: it isn't posted again for every percent. */
     private var notifiedLevels: Map<String, Int> = emptyMap()
 
+    /** Where each held app is to the percent, which [balanceLevels] follows at a little distance (see [applyHolds]). */
+    private var heldLevels: Map<String, Int> = emptyMap()
+
     /** Why Music balance can't do its work right now, in a sentence for the screens; null when it can. */
     @Volatile
     var balanceTrouble: String? = null
@@ -1371,21 +1374,26 @@ class AudioControlService : Service() {
         val others = LinkedHashMap<Int, String>()
         val background = HashSet<String>()
         val primary = HashSet<String>()
+        // Whether another app has a media player that doesn't play right now but is still
+        // there (paused, stopped, silenced): it may play on.
+        var lingering = false
         for (p in dump.players) {
-            if (p.state != "started" || p.sessionId <= 0) continue
+            if (p.state == "released" || p.sessionId <= 0) continue
             if (!AppAudio.isAppUid(p.uid) || !AppAudio.isAppUsage(p.usage)) continue
             val pkgs = uidPackages.get(p.uid)
             val pkg = pkgs.firstOrNull { it in balancing } ?: pkgs.firstOrNull() ?: continue
+            val started = p.state == "started"
             when {
                 pkg == packageName -> continue
-                pkg in balancing -> {
+                pkg in balancing -> if (started) {
                     background += pkg
                     wanted[p.sessionId] = pkg
                 }
                 p.usage in NOT_PRIMARY_USAGES -> continue
+                !started -> lingering = true
                 // AudioFlinger doesn't say why a track's whole volume is nothing: with the
                 // phone's volume up, it is the player's own doing.
-                p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> continue
+                p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> lingering = true
                 else -> {
                     primary += pkg
                     others[p.sessionId] = pkg
@@ -1399,6 +1407,10 @@ class AudioControlService : Service() {
         for ((session, pkg) in others) if (session in silentSessions) wanted[session] = pkg
         val now = SystemClock.elapsedRealtime()
         releaseIfDue(now)
+        // The other app's player is gone, not paused: nothing is about to play on, and the
+        // music needn't wait half a minute for it.
+        val gone = primary.isEmpty() && !lingering
+        if (gone) balance.primaryGone()
         // A player that has just started (or started again) may be as loud as the last one or
         // not at all: how loud it is, is found quickly again.
         if ((sessions - primarySessions).isNotEmpty()) balance.primaryStarted()
@@ -1427,7 +1439,7 @@ class AudioControlService : Service() {
                     // What was held under sound stays so for a while (a pause in both), and
                     // is let go then, so that the music doesn't start quiet tomorrow.
                     balance.releasePrimed()
-                    if (balance.busy) armRelease() else disarmRelease()
+                    if (balance.busy) armRelease(if (gone) MusicBalance.GONE_HOLD_MS else MusicBalance.HOLD_MS) else disarmRelease()
                 } else {
                     disarmRelease()
                 }
@@ -1469,7 +1481,7 @@ class AudioControlService : Service() {
 
     private val balanceStep = Runnable { live("balance") { stepBalance() } }
 
-    /** Nothing has played for [MusicBalance.HOLD_MS]: every background app is at its own level again. */
+    /** Nothing has played for a while ([armRelease]): every background app is at its own level again. */
     private val balanceRelease = Runnable {
         live("balance") {
             releaseAt = 0L
@@ -1494,10 +1506,13 @@ class AudioControlService : Service() {
         if (balance.busy) letGoOfAll()
     }
 
-    private fun armRelease() {
-        if (releaseAt != 0L) return
-        releaseAt = SystemClock.elapsedRealtime() + MusicBalance.HOLD_MS
-        handler.postDelayed(balanceRelease, MusicBalance.HOLD_MS)
+    /** Everything is let go [after] ms from now, unless that is due sooner already or something plays before. */
+    private fun armRelease(after: Long) {
+        val at = SystemClock.elapsedRealtime() + after
+        if (releaseAt != 0L && releaseAt <= at) return
+        releaseAt = at
+        handler.removeCallbacks(balanceRelease)
+        handler.postDelayed(balanceRelease, after)
     }
 
     private fun disarmRelease() {
@@ -1571,6 +1586,12 @@ class AudioControlService : Service() {
      * Puts on what the balance holds, and publishes for the screens the level of each app that
      * is held under something ([heldUnder]), which is what its slider shows in place of its
      * own (see Levels.shown).
+     *
+     * The screens follow at a little distance. Both loudnesses are estimates that never quite
+     * stand still, and a percentage that followed each small move of theirs wouldn't either
+     * (TalkBack reads every change of a slider it is on). A level that has moved by
+     * [SHOW_PERCENT] or more shows at once; one that has stood still for a moment shows
+     * exactly; the notification, which costs more to change, waits for [NOTIFY_PERCENT].
      */
     private fun applyHolds() {
         val holds = balance.holds().filterKeys { it in balancing }
@@ -1581,18 +1602,36 @@ class AudioControlService : Service() {
         // on anything, and its controls must not say it is.
         val blocked = if (holds.isEmpty()) emptySet() else volumes.blockedPackages()
         val levels = holds.filterKeys { it !in blocked && heldUnder(it, now) }.mapValues { heldPercent(it.value) }
-        if (levels == balanceLevels) return
-        balanceLevels = levels
-        // The notification follows at a distance: a level that drifts with every song isn't
-        // worth a new notification for each percent. Once it has stood still for a moment
-        // the notification says exactly where.
-        val moved = levels.keys != notifiedLevels.keys ||
-            levels.any { (pkg, level) -> abs(level - (notifiedLevels[pkg] ?: level)) >= NOTIFY_PERCENT }
+        if (levels == heldLevels) return
+        heldLevels = levels
+        val shown = balanceLevels
+        val moved = levels.keys != shown.keys || levels.any { (pkg, level) -> abs(level - (shown[pkg] ?: level)) >= SHOW_PERCENT }
         handler.removeCallbacks(settleHeldLevels)
-        if (moved) showHeldLevels() else handler.postDelayed(settleHeldLevels, NOTIFY_SETTLE_MS)
+        if (moved) publishHeldLevels() else handler.postDelayed(settleHeldLevels, NOTIFY_SETTLE_MS)
     }
 
-    private val settleHeldLevels = Runnable { live("balance") { if (balanceLevels != notifiedLevels) showHeldLevels() } }
+    /** The screens are told where each held app is right now; the notification too, if that is far from what it shows. */
+    private fun publishHeldLevels() {
+        val levels = heldLevels
+        balanceLevels = levels
+        val moved = levels.keys != notifiedLevels.keys ||
+            levels.any { (pkg, level) -> abs(level - (notifiedLevels[pkg] ?: level)) >= NOTIFY_PERCENT }
+        if (moved) showHeldLevels()
+    }
+
+    private val settleHeldLevels = Runnable {
+        live("balance") {
+            balanceLevels = heldLevels
+            if (balanceLevels != notifiedLevels) showHeldLevels()
+        }
+    }
+
+    /** After a level was set by hand: every screen says exactly where it is now. */
+    private fun showHandLevel() {
+        handler.removeCallbacks(settleHeldLevels)
+        balanceLevels = heldLevels
+        showHeldLevels()
+    }
 
     /** The notification shows the held levels as they are now, at its own pace. */
     private fun showHeldLevels() {
@@ -1870,7 +1909,7 @@ class AudioControlService : Service() {
         if (balance.changed) saveBalance()
         applyVolumesFromConfig()
         saveHolds(now, force = false)
-        showHeldLevels()
+        showHandLevel()
     }
 
     /**
@@ -1888,7 +1927,7 @@ class AudioControlService : Service() {
         if (balance.changed) saveBalance()
         applyVolumesFromConfig()
         saveHolds(now, force = false)
-        showHeldLevels()
+        showHandLevel()
     }
 
     /** See [levelSetByHand]. Safe from any thread. */
@@ -2501,6 +2540,9 @@ class AudioControlService : Service() {
         /** How far a held level has to move before the notification shows it anew, in percent; and how long it has to stand still to be shown exactly. */
         private const val NOTIFY_PERCENT = 3
         private const val NOTIFY_SETTLE_MS = 2_000L
+
+        /** How far a held level has to move before the sliders show it anew, in percent. */
+        private const val SHOW_PERCENT = 2
 
         /** How long after its last sound another app that plays still counts as heard: a pause between sentences isn't silence (see [primarySounds]). */
         private const val PRIMARY_JUST_MS = 3_000L
