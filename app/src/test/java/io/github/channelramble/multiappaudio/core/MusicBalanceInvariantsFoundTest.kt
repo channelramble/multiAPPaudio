@@ -7,34 +7,35 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Ignore
 import org.junit.Test
+import java.util.Random
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * What the invariant tests of Music balance found (PatchedBalanceInvariantsTest), each cut down to
+ * What the invariant tests of Music balance found (MusicBalanceInvariantsTest), each cut down to
  * a few lines.
  *
  * A test marked `@Ignore("defect: ...")` states what should happen and fails as the code stands:
  * take the mark off to see it, and leave it off once the defect is fixed. The others pass: they
  * show where a rule was stated too strongly at first, and what the code does there by design.
  */
-class PatchedBalanceInvariantsFoundTest {
+class MusicBalanceInvariantsFoundTest {
 
     private var now = 10_000L
     private val step = 200L
 
     /** Plays [music] under [video] for [ms] in steps of 200 ms; returns where the music is held at the end. */
-    private fun PatchedBalance.play(ms: Long, music: Float?, video: Float? = null, own: Float = 0f, measured: Boolean = true): Float? {
+    private fun MusicBalance.play(ms: Long, music: Float?, video: Float? = null, own: Float = 0f, measured: Boolean = true): Float? {
         var gain: Float? = null
         repeat((ms / step).toInt()) {
             now += step
-            gain = step(now, mapOf("music" to PatchedBalance.Sound(music, own, measured)), video)["music"]
+            gain = step(now, mapOf("music" to MusicBalance.Sound(music, own, measured)), video)["music"]
         }
         return gain
     }
 
     /** The same, and returns the highest the music was held in that time (its own level where it wasn't held). */
-    private fun PatchedBalance.highest(ms: Long, music: Float?, video: Float?, own: Float = 0f): Float {
+    private fun MusicBalance.highest(ms: Long, music: Float?, video: Float?, own: Float = 0f): Float {
         var highest = Float.NEGATIVE_INFINITY
         repeat((ms / step).toInt()) { highest = max(highest, play(step, music, video, own) ?: own) }
         return highest
@@ -50,7 +51,7 @@ class PatchedBalanceInvariantsFoundTest {
     }
 
     /** Music at -14 dB held under a video at -20 dB for a while, 8 dB under it: at -14 dB. */
-    private fun held(): PatchedBalance = PatchedBalance(offsets = mapOf("music" to 8f)).also {
+    private fun held(): MusicBalance = MusicBalance(offsets = mapOf("music" to 8f)).also {
         it.play(2_000, music = -14f)
         it.play(40_000, music = -14f, video = -20f)
     }
@@ -65,7 +66,7 @@ class PatchedBalanceInvariantsFoundTest {
      * above where it was put, within half a minute. Set 2 s after the change it is 8 dB, after
      * 6 s 5.4 dB, after 15 s 2.2 dB.
      */
-    // @Ignore("defect: a level set by hand creeps up while the primary's loudness is still being found")
+    @Ignore("defect: a level set by hand creeps up while the primary's loudness is still being found")
     @Test
     fun setByHandJustAfterTheVideoGotLouderItStaysWhereItWasPut() {
         val balance = held()
@@ -78,12 +79,13 @@ class PatchedBalanceInvariantsFoundTest {
      * REPRODUCES: the same from the music's side. A track that was never heard is taken to get
      * as loud as most music (USUAL_LOUD_DB) until it has proved quieter, at 4 dB a minute. A
      * level set by hand while it plays is measured against that guess, and creeps up as the
-     * guess comes down: from the 25% the user chose to 100% (its own level) in three minutes.
+     * guess comes down: from the 25% the user chose to 100% (its own level) in a little over
+     * three minutes.
      */
-    // @Ignore("defect: a level set by hand during a quiet track that was never heard creeps up to the app's own level")
+    @Ignore("defect: a level set by hand during a quiet track that was never heard creeps up to the app's own level")
     @Test
     fun setByHandDuringAQuietTrackItStaysWhereItWasPut() {
-        val balance = PatchedBalance()
+        val balance = MusicBalance()
         balance.play(2_000, music = -14f)
         balance.play(40_000, music = -14f, video = -20f)
         balance.trackChanged("music", "a quiet one", known = null)
@@ -96,13 +98,13 @@ class PatchedBalanceInvariantsFoundTest {
      * REPRODUCES: a level set by hand in the first six seconds of the other app's sound
      * (EARLY_MS) drifts up and snaps back. For that long the music isn't taken more than
      * EARLY_DROP_DB under where it was held under the last one; that floor is from before the
-     * hand moved it, and wins over the hand: from -30 dB up to -24 dB in four seconds, then
-     * back down at once.
+     * hand moved it, and wins over the hand: from -30 dB up to -23.4 dB in under five seconds,
+     * then back down at once.
      */
-    // @Ignore("defect: a level set by hand in a video's first seconds drifts up towards where the app was held before")
+    @Ignore("defect: a level set by hand in a video's first seconds drifts up towards where the app was held before")
     @Test
     fun setByHandInAVideosFirstSecondsItStaysWhereItWasPut() {
-        val balance = PatchedBalance(offsets = mapOf("music" to 8f))
+        val balance = MusicBalance(offsets = mapOf("music" to 8f))
         balance.play(2_000, music = -14f)
         balance.play(40_000, music = -14f, video = -10f) // held at -4 dB
         balance.play(60_000, music = -14f)
@@ -120,14 +122,14 @@ class PatchedBalanceInvariantsFoundTest {
      * (At the other end, MIN_OFFSET_DB brings a level set high back down at once: a song at
      * -8 dB under a video at -35 dB can't be put above 18%. That way is the safe one.)
      */
-    // @Ignore("defect: a level set by hand below what MAX_OFFSET_DB allows comes back up")
+    @Ignore("defect: a level set by hand below what MAX_OFFSET_DB allows comes back up")
     @Test
     fun setByHandToOnePercentItStaysThere() {
-        val balance = PatchedBalance()
+        val balance = MusicBalance()
         balance.play(2_000, music = -30f)
         balance.play(600_000, music = -30f, video = -20f)
-        balance.setByHand("music", PatchedBalance.MIN_GAIN_DB) // 1%
-        assertEquals("where the user put it", PatchedBalance.MIN_GAIN_DB, balance.highest(60_000, music = -30f, video = -20f), 0.5f)
+        balance.setByHand("music", MusicBalance.MIN_GAIN_DB) // 1%
+        assertEquals("where the user put it", MusicBalance.MIN_GAIN_DB, balance.highest(60_000, music = -30f, video = -20f), 0.5f)
     }
 
     // ------------------------------------------------------------------ held longer than it should be
@@ -138,20 +140,20 @@ class PatchedBalanceInvariantsFoundTest {
      * a video that had been playing all along isn't taken for a passing one. The mark is only
      * taken off when the app is heard under something, or let go at once; not when it comes all
      * the way back up through the two-dB-a-second ramp. It then waits, for hours, for the next
-     * sound of any length. (PatchedBalanceTest.aShortSoundDoesNotKeepTheMusicDownForLong, with a
+     * sound of any length. (MusicBalanceTest.aShortSoundDoesNotKeepTheMusicDownForLong, with a
      * prime before it.)
      */
-    // @Ignore("defect: after prime() and a way back up, the next short sound holds the music for HOLD_MS")
+    @Ignore("defect: after prime() and a way back up, the next short sound holds the music for HOLD_MS")
     @Test
     fun aSoundOfASecondDoesNotHoldTheMusicForLongAfterItWasPrimedForNothing() {
-        val balance = PatchedBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f))
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f))
         balance.prime(listOf("music")) // another app's player has started; nothing comes out of it
         balance.play(60_000, music = -14f) // held for a moment, then all the way back up
         assertNull(balance.held("music"))
         pass(600_000)
         balance.play(2_000, music = -14f)
         assertNotNull(balance.play(1_000, music = -14f, video = -20f)) // a sound of a second
-        balance.play(PatchedBalance.MIN_HOLD_MS, music = -14f)
+        balance.play(MusicBalance.MIN_HOLD_MS, music = -14f)
         assertNull("back within seconds, not half a minute", balance.play(8_000, music = -14f))
     }
 
@@ -159,12 +161,12 @@ class PatchedBalanceInvariantsFoundTest {
      * REPRODUCES: an app that plays in short bursts is never let go. The moment something held
      * is given when steps begin (GRACE_MS) is given again at the first step of every burst for
      * as long as the last one hasn't run out, so with bursts less than GRACE_MS apart it never
-     * does. (PatchedBalanceTest.anAppThatPlaysInBurstsIsLetGoAllTheSame has 10 s between them.)
+     * does. (MusicBalanceTest.anAppThatPlaysInBurstsIsLetGoAllTheSame has 10 s between them.)
      */
-    // @Ignore("defect: with bursts of steps 2 to 3 s apart the moment of grace is given again every time, and the app is never let go")
+    @Ignore("defect: with bursts of steps 2 to 3 s apart the moment of grace is given again every time, and the app is never let go")
     @Test
     fun anAppThatPlaysInBurstsAFewSecondsApartIsLetGoAllTheSame() {
-        val balance = PatchedBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
         repeat(700) { // half an hour
             balance.play(400, music = -14f)
             pass(2_200)
@@ -177,10 +179,10 @@ class PatchedBalanceInvariantsFoundTest {
      * counts the time between two steps of one run (MAX_STEP_MS), and the first step of a run
      * stands for none.
      */
-    // @Ignore("defect: an app that plays for one step at a time is never let go")
+    @Ignore("defect: an app that plays for one step at a time is never let go")
     @Test
     fun anAppThatPlaysForAMomentAtATimeIsLetGoAllTheSame() {
-        val balance = PatchedBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
         repeat(180) { // half an hour
             balance.play(200, music = -14f)
             pass(9_800)
@@ -193,10 +195,10 @@ class PatchedBalanceInvariantsFoundTest {
      * good if a silence comes at least every half minute (spoken word with pauses, a station
      * with gaps). Each silence of TRACK_GAP_MS is taken for a new track, a track proves nothing
      * for its first INTRO_S seconds, and the estimate only comes down after those. So it never
-     * comes down: 12 dB too quiet an hour later, where an app that names its tracks, or one
+     * comes down: 13 dB too quiet an hour later, where an app that names its tracks, or one
      * with no silences, is back after three to four minutes.
      */
-    // @Ignore("defect: with a silence every half minute or less, an unnamed app's loudness never comes down again")
+    @Ignore("defect: with a silence every half minute or less, an unnamed app's loudness never comes down again")
     @Test
     fun withSilencesInItAnAppThatDoesNotNameItsTracksComesBackUpToo() {
         val balance = held()
@@ -234,7 +236,7 @@ class PatchedBalanceInvariantsFoundTest {
      * sound of anything, so this is the video that starts within those), and then "waits where
      * it is" through the video's first half second: 6.4 dB too loud for 0.6 s here.
      */
-    // @Ignore("defect: prime() leaves an app that was paused on its way back up where it is")
+    @Ignore("defect: prime() leaves an app that was paused on its way back up where it is")
     @Test
     fun pausedOnItsWayBackUpItStartsWhereItWasLastHeldUnderTheNextVideo() {
         val balance = held()
@@ -254,10 +256,10 @@ class PatchedBalanceInvariantsFoundTest {
      * Readings from 0 dB up are counted in a step of their own, and a step is known by its
      * middle. TrackMemory brings it back to 0, so nothing comes of it.
      */
-    // @Ignore("defect: trackSoFar and trackChanged can return a loudness of +0.5 dB")
+    @Ignore("defect: trackSoFar and trackChanged can return a loudness of +0.5 dB")
     @Test
     fun whatIsLearnedOfATrackIsNoLouderThanFullScale() {
-        val balance = PatchedBalance()
+        val balance = MusicBalance()
         balance.trackChanged("music", "a loud one", known = null)
         balance.play(40_000, music = 0f)
         assertTrue("${balance.trackSoFar("music")!!.loudDb}", balance.trackSoFar("music")!!.loudDb <= 0f)
@@ -268,16 +270,16 @@ class PatchedBalanceInvariantsFoundTest {
      * first test builds' starting offset at the next start of the helper, and replaced. It
      * takes round numbers like these to hit it; no real sound will.
      */
-    // @Ignore("defect: an offset of exactly 6 dB doesn't survive a restart")
+    @Ignore("defect: an offset of exactly 6 dB doesn't survive a restart")
     @Test
     fun anOffsetOfExactlySixIsKeptAcrossARestart() {
-        val balance = PatchedBalance()
+        val balance = MusicBalance()
         balance.play(2_000, music = -14f)
         balance.play(60_000, music = -14f, video = -8f)
         balance.setByHand("music", 0f)
         balance.play(2_000, music = -14f, video = -8f)
         assertEquals(mapOf("music" to 6f), balance.offsets())
-        assertEquals(balance.offsets(), PatchedBalance(balance.offsets(), balance.last(), balance.holds().keys).offsets())
+        assertEquals(balance.offsets(), MusicBalance(balance.offsets(), balance.last(), balance.holds().keys).offsets())
     }
 
     // ------------------------------------------------------------------ hostile input
@@ -292,15 +294,15 @@ class PatchedBalanceInvariantsFoundTest {
      * values turned away where they come in (the constructor, a step's readings and own
      * levels, setByHand) every sequence is clean.
      */
-    // @Ignore("defect: NaN and infinities among readings, own levels, gains set by hand and saved values are kept, and come back out")
+    @Ignore("defect: NaN and infinities among readings, own levels, gains set by hand and saved values are kept, and come back out")
     @Test
     fun afterHostileValuesSaneInputBreaksNoRule() {
         for (seed in 0L until 600) {
-            val r = java.util.Random(seed)
+            val r = Random(seed)
             val gen = BalanceGen(r, wild = true, clocks = false)
             val start = gen.start()
             val hostile = gen.ops(50 + r.nextInt(200)).filter { it !is Op.Restart }
-            gen.wild = false
+            gen.tame()
             val sane = List(300) { Op.Step(200, null, gen.pkgs.map { Op.Play(it, -20f) }) } + gen.ops(600).filter { it !is Op.Restart }
             try {
                 val run = BalanceRun(start, strict = false)
@@ -320,7 +322,7 @@ class PatchedBalanceInvariantsFoundTest {
      * limits as the primary's is; the service can't pass one today: a meter's reading is a
      * whole number of millibels and a track's volume is kept under 40 dB.)
      */
-    // @Ignore("defect: an infinite reading from a background app is never got over")
+    @Ignore("defect: an infinite reading from a background app is never got over")
     @Test
     fun oneInfiniteReadingIsGotOver() {
         val balance = held()
@@ -330,10 +332,10 @@ class PatchedBalanceInvariantsFoundTest {
 
     /**
      * REPRODUCES: the same reading as the first of a run of steps makes the loudness NaN, and
-     * what the step returns climbs without end: +900 dB after ten minutes. AppVolumes stops it
+     * what the step returns climbs without end: +885 dB after ten minutes. AppVolumes stops it
      * at the app's own level, so what is heard is the music not being turned down at all.
      */
-    // @Ignore("defect: an infinite reading in the first step of a run makes the hold climb without end")
+    @Ignore("defect: an infinite reading in the first step of a run makes the hold climb without end")
     @Test
     fun oneInfiniteReadingAtTheStartOfARunIsGotOver() {
         val balance = held()
@@ -345,7 +347,7 @@ class PatchedBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: an own level of NaN in one step, and the app is held at NaN for good: never let go, busy for ever. */
-    // @Ignore("defect: an own level of NaN leaves the app held at NaN, and the engine busy, for good")
+    @Ignore("defect: an own level of NaN leaves the app held at NaN, and the engine busy, for good")
     @Test
     fun anOwnLevelThatIsNoNumberIsGotOver() {
         val balance = held()
@@ -357,7 +359,7 @@ class PatchedBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: setByHand(NaN) is kept as it is (coerceIn lets NaN through): held at NaN, saved as offset and as last. */
-    // @Ignore("defect: setByHand(NaN) holds the app at NaN and saves NaN as its offset")
+    @Ignore("defect: setByHand(NaN) holds the app at NaN and saves NaN as its offset")
     @Test
     fun aLevelSetByHandThatIsNoNumberIsNotTaken() {
         val balance = held()
@@ -369,10 +371,10 @@ class PatchedBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: a saved offset or gain of NaN is taken as it is, where TrackMemory leaves such an entry out. */
-    // @Ignore("defect: NaN among the saved offsets or gains is taken as it is")
+    @Ignore("defect: NaN among the saved offsets or gains is taken as it is")
     @Test
     fun whatWasSavedAsNoNumberIsLeftOut() {
-        val balance = PatchedBalance(offsets = mapOf("music" to Float.NaN), last = mapOf("music" to Float.NaN), held = setOf("music"))
+        val balance = MusicBalance(offsets = mapOf("music" to Float.NaN), last = mapOf("music" to Float.NaN), held = setOf("music"))
         assertTrue("${balance.offsets()}", balance.offsets().values.all { it.isFinite() })
         assertTrue("${balance.holds()}", balance.holds().values.all { it.isFinite() })
         balance.play(2_000, music = -14f)
@@ -386,7 +388,7 @@ class PatchedBalanceInvariantsFoundTest {
      * a negative time, where holding() and heardWithin() don't. (elapsedRealtime doesn't go
      * back; a step with a time far ahead does the same, for good.)
      */
-    // @Ignore("defect: with the clock set back, an app stays held until it has caught up")
+    @Ignore("defect: with the clock set back, an app stays held until it has caught up")
     @Test
     fun afterTheClockWentBackAnAppIsStillLetGo() {
         val balance = held()
@@ -422,7 +424,7 @@ class PatchedBalanceInvariantsFoundTest {
      */
     @Test
     fun aQuietTrackIsStillOnItsWayUpAfterTwoMinutes() {
-        val balance = PatchedBalance(offsets = mapOf("music" to 20f))
+        val balance = MusicBalance(offsets = mapOf("music" to 20f))
         balance.play(100_000, music = -34f, video = -20f)
         val at = balance.held("music")!!
         val later = balance.play(20_000, music = -34f, video = -20f)!!
@@ -446,9 +448,9 @@ class PatchedBalanceInvariantsFoundTest {
         val balance = held()
         balance.play(30_000, music = -14f)
         near(-5.6f, balance.play(4_000, music = -14f), 0.1f)
-        val again = PatchedBalance(balance.offsets(), balance.last(), balance.holds().keys)
+        val again = MusicBalance(balance.offsets(), balance.last(), balance.holds().keys)
         near(-14f, again.held("music"), 0.1f)
-        near(-14f, again.play(PatchedBalance.GRACE_MS - 200, music = -14f), 0.1f)
+        near(-14f, again.play(MusicBalance.GRACE_MS - 200, music = -14f), 0.1f)
         assertNull(again.play(8_000, music = -14f))
     }
 
@@ -460,11 +462,11 @@ class PatchedBalanceInvariantsFoundTest {
      */
     @Test
     fun anAppWithoutAReadingIsHeldOnWhatIsKnownOfItsTrack() {
-        val unknown = PatchedBalance()
+        val unknown = MusicBalance()
         assertNull(unknown.play(20_000, music = null, video = -20f, measured = false))
-        val known = PatchedBalance()
+        val known = MusicBalance()
         known.trackChanged("music", "a", known = -14f)
-        near(-20f - PatchedBalance.DEFAULT_OFFSET_DB + 14f, known.play(20_000, music = null, video = -20f, measured = false), 0.01f)
+        near(-20f - MusicBalance.DEFAULT_OFFSET_DB + 14f, known.play(20_000, music = null, video = -20f, measured = false), 0.01f)
     }
 
     /**

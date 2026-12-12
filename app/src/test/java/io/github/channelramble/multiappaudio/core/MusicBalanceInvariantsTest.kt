@@ -11,13 +11,13 @@ import kotlin.math.min
 
 /**
  * Music balance under random sequences of calls: what must hold after every one of them (see
- * [Rule] and [BalanceRun]), and what must hold of whole sequences. Every sequence comes from a
+ * [BalanceRule] and [BalanceRun]), and what must hold of whole sequences. Every sequence comes from a
  * seed, and a failure prints the seed and the shortest sequence found that breaks the same rule.
  *
- * What these tests found is in PatchedBalanceInvariantsFoundTest, each finding cut down to a few
+ * What these tests found is in MusicBalanceInvariantsFoundTest, each finding cut down to a few
  * lines. Where a rule here leaves something out because of one of them, it says so.
  */
-class PatchedBalanceInvariantsTest {
+class MusicBalanceInvariantsTest {
 
     // ------------------------------------------------------------------ after every call
 
@@ -26,7 +26,7 @@ class PatchedBalanceInvariantsTest {
      * and infinities where the engine says what it makes of them (no sound, or as loud as sound
      * gets; a memory that is no number), own levels from muted to boosted, apps that come and
      * go, steps from 0 ms to days apart, every other call at any moment, restarts from what was
-     * saved. Every rule of [Rule] holds after every call.
+     * saved. Every rule of [BalanceRule] holds after every call.
      */
     @Test
     fun randomSequencesBreakNoRule() {
@@ -50,7 +50,7 @@ class PatchedBalanceInvariantsTest {
      * Hostile input: NaN, infinities and absurd numbers for every level, gain and saved value, a
      * clock that runs backwards or jumps to either end of time, odd names. Nothing throws, and
      * the views of what is held agree with each other. (What some of it leaves behind is in
-     * PatchedBalanceInvariantsFoundTest.)
+     * MusicBalanceInvariantsFoundTest.)
      */
     @Test
     fun hostileInputNeverThrows() {
@@ -95,7 +95,10 @@ class PatchedBalanceInvariantsTest {
                 val same = plain.engine.holds() == asked.engine.holds() && plain.engine.offsets() == asked.engine.offsets() &&
                     plain.engine.last() == asked.engine.last() && plain.engine.hurry == asked.engine.hurry
                 if (!same) {
-                    fail("seed $seed, call ${i + 1} (${op.show()}): ${plain.engine.summary(plain.now)} but, asked, ${asked.engine.summary(asked.now)}")
+                    fail(
+                        "seed $seed, call ${i + 1} (${op.show()}): ${plain.engine.summary(plain.now)} but, asked, " +
+                            asked.engine.summary(asked.now),
+                    )
                 }
             }
             assertEquals("seed $seed", plain.engine.summary(plain.now), asked.engine.summary(asked.now))
@@ -112,7 +115,7 @@ class PatchedBalanceInvariantsTest {
      *
      * The steps of the tail are never further apart than two steps of one run may be
      * (MAX_STEP_MS). Further apart they are bursts, and an app that plays in bursts can stay
-     * held for good: see PatchedBalanceInvariantsFoundTest.
+     * held for good: see MusicBalanceInvariantsFoundTest.
      */
     @Test
     fun leftAloneEveryAppComesAllTheWayBackUp() {
@@ -126,7 +129,7 @@ class PatchedBalanceInvariantsTest {
             val plays = gen.pkgs.filter { r.nextInt(4) != 0 }.map { Op.Play(it, -40f + r.nextInt(38), UNMUTED[r.nextInt(UNMUTED.size)]) }
             var passed = 0L
             while (passed <= BalanceGen.ALL_THE_WAY_UP_MS) {
-                val after = if (apart > 0) apart else 1L + r.nextInt(PatchedBalance.MAX_STEP_MS.toInt())
+                val after = if (apart > 0) apart else 1L + r.nextInt(MusicBalance.MAX_STEP_MS.toInt())
                 passed += after
                 ops += Op.Step(after, NO_SOUND[r.nextInt(NO_SOUND.size)], plays)
             }
@@ -155,7 +158,7 @@ class PatchedBalanceInvariantsTest {
      * on: from there, none of them is ever held higher than in the first.
      *
      * What the sequences leave out from that point, because it breaks this for reasons that are
-     * no fault of the rule (each is in PatchedBalanceInvariantsFoundTest): a level set by hand
+     * no fault of the rule (each is in MusicBalanceInvariantsFoundTest): a level set by hand
      * (how far under it stays is taken from the readings of the moment, so a louder song is
      * recorded as belonging less far under), and the primary coming back while an app is half
      * way back up (one that is still held "waits where it is" through the primary's first
@@ -185,7 +188,7 @@ class PatchedBalanceInvariantsTest {
      *
      * How long it takes is not 120 s whatever plays, as this was first stated: a track quieter
      * than music mostly is (USUAL_LOUD_DB) comes up at FALL_DB_PER_S once INTRO_S of it were
-     * heard, by design (see PatchedBalanceInvariantsFoundTest.aQuietTrackIsStillOnItsWayUpAfterTwoMinutes).
+     * heard, by design (see MusicBalanceInvariantsFoundTest.aQuietTrackIsStillOnItsWayUpAfterTwoMinutes).
      * A new engine is given 120 s and that; one that has been through a random sequence,
      * [LONG_MS]: what it heard before fades by half in three minutes.
      */
@@ -207,7 +210,7 @@ class PatchedBalanceInvariantsTest {
                 Op.Play(it, level, if (r.nextInt(8) == 0) AppVolumes.MIN_DB else UNMUTED[r.nextInt(UNMUTED.size)])
             }
             val quietest = plays.mapNotNull { it.level }.minOrNull() ?: 0f
-            val wayUp = ((PatchedBalance.USUAL_LOUD_DB - quietest).coerceAtLeast(0f) / PatchedBalance.FALL_DB_PER_S * 1000).toLong()
+            val wayUp = ((MusicBalance.USUAL_LOUD_DB - quietest).coerceAtLeast(0f) / MusicBalance.FALL_DB_PER_S * 1000).toLong()
             val total = if (used) LONG_MS else max(120_000L, SETTLE_MS + wayUp)
             val low = HashMap<String, Float>()
             val high = HashMap<String, Float>()
@@ -226,7 +229,7 @@ class PatchedBalanceInvariantsTest {
                 }
             }
             val what = "seed $seed, ${if (used) "after ${before.size} calls" else "new"}, $start, primary $primary, $plays, ${total / 1000} s: "
-            val primarySounds = primary != null && primary > PatchedBalance.PRIMARY_GATE_DB
+            val primarySounds = primary != null && primary > MusicBalance.PRIMARY_GATE_DB
             for (p in plays) {
                 val moved = high.getValue(p.pkg) - low.getValue(p.pkg)
                 if (moved > STILL_DB) {
@@ -237,14 +240,14 @@ class PatchedBalanceInvariantsTest {
                     if (held != null) fail(what + "${p.pkg} is held at $held with nothing to hold it under")
                     continue
                 }
-                if (p.own <= AppVolumes.MIN_DB || p.level == null || p.level <= PatchedBalance.GATE_DB) continue
+                if (p.own <= AppVolumes.MIN_DB || p.level == null || p.level <= MusicBalance.GATE_DB) continue
                 val offset = run.engine.offsets()[p.pkg]
                 if (offset == null) {
                     fail(what + "${p.pkg} has no offset")
                     continue
                 }
-                val heard = primary!!.coerceIn(PatchedBalance.PRIMARY_MIN_DB, 0f)
-                val floor = min(PatchedBalance.MIN_GAIN_DB, p.own)
+                val heard = primary!!.coerceIn(MusicBalance.PRIMARY_MIN_DB, 0f)
+                val floor = min(MusicBalance.MIN_GAIN_DB, p.own)
                 val highest = (heard - offset - p.level).coerceIn(floor, p.own)
                 val lowest = (heard - offset - p.level - HALF_STEP_DB).coerceIn(floor, p.own)
                 val at = held ?: p.own
@@ -263,7 +266,7 @@ class PatchedBalanceInvariantsTest {
      *
      * KNOWN DEFECT, left out here: an app that was primed and came back up by itself still
      * counts as primed, and the next sound of any length holds it for HOLD_MS (see
-     * PatchedBalanceInvariantsFoundTest.aSoundOfASecondDoesNotHoldTheMusicForLongAfterItWasPrimedForNothing).
+     * MusicBalanceInvariantsFoundTest.aSoundOfASecondDoesNotHoldTheMusicForLongAfterItWasPrimedForNothing).
      * release() takes the mark off, so every app is released once before the sound. Without
      * those calls this test finds the defect within its first seeds; they can go when it is
      * fixed.
@@ -281,13 +284,14 @@ class PatchedBalanceInvariantsTest {
                 ops += Op.Step(200, null, plays)
                 passed += 200
             }
+            for (pkg in gen.pkgs + BalanceGen.STRANGER) ops += Op.Release(pkg)
             if (r.nextBoolean()) ops += Op.Wait(60_000L * (1 + r.nextInt(60)))
             repeat(10) { ops += Op.Step(200, null, plays) }
             val sound = gen.sound()
             val sounds = 1 + r.nextInt(30)
             repeat(sounds) { ops += Op.Step(200, sound, plays) }
             // Held for as long as it sounded, within limits: let go at the first step that long after its last sound.
-            val heldFor = (sounds * 200L).coerceIn(PatchedBalance.MIN_HOLD_MS, PatchedBalance.HOLD_MS)
+            val heldFor = (sounds * 200L).coerceIn(MusicBalance.MIN_HOLD_MS, MusicBalance.HOLD_MS)
             val steps = ((heldFor + 199) / 200).toInt()
             repeat(steps - 1) { ops += Op.Step(200, null, plays) }
             explainBroken(seed, start, ops)?.let { fail(it) }
@@ -307,7 +311,7 @@ class PatchedBalanceInvariantsTest {
      * With everything steady and arrived, a level set by hand is where the app stays: at once,
      * and for as long as nothing changes.
      *
-     * KNOWN DEFECTS, left out here (see PatchedBalanceInvariantsFoundTest): a level that asks for
+     * KNOWN DEFECTS, left out here (see MusicBalanceInvariantsFoundTest): a level that asks for
      * an offset beyond MIN_OFFSET_DB..MAX_OFFSET_DB goes back to what those allow, and a level
      * set while the loudness of either side is still being found doesn't stay either.
      */
@@ -321,16 +325,16 @@ class PatchedBalanceInvariantsTest {
             val own = UNMUTED[r.nextInt(UNMUTED.size)]
             val step = Op.Step(200, primary, listOf(Op.Play("music", music, own)))
             val run = BalanceRun(Start())
-            val wayUp = ((PatchedBalance.USUAL_LOUD_DB - music).coerceAtLeast(0f) / PatchedBalance.FALL_DB_PER_S * 1000).toLong()
+            val wayUp = ((MusicBalance.USUAL_LOUD_DB - music).coerceAtLeast(0f) / MusicBalance.FALL_DB_PER_S * 1000).toLong()
             repeat(((SETTLE_MS + wayUp) / 200).toInt()) { run.apply(step) }
-            val to = PatchedBalance.MIN_GAIN_DB + r.nextFloat() * (own - PatchedBalance.MIN_GAIN_DB)
+            val to = MusicBalance.MIN_GAIN_DB + r.nextFloat() * (own - MusicBalance.MIN_GAIN_DB)
             run.apply(Op.SetByHand("music", to))
             val what = "seed $seed: primary $primary, music $music, own $own, set to $to: "
             var within = true
             repeat(300) {
                 run.apply(step)
                 val offset = run.engine.offsets().getValue("music")
-                if (offset <= PatchedBalance.MIN_OFFSET_DB || offset >= PatchedBalance.MAX_OFFSET_DB) {
+                if (offset <= MusicBalance.MIN_OFFSET_DB || offset >= MusicBalance.MAX_OFFSET_DB) {
                     within = false
                     return@repeat
                 }
@@ -353,8 +357,8 @@ class PatchedBalanceInvariantsTest {
      * time, so what it reads would otherwise count for 150 ms in one and not at all in the
      * other), and the offsets are there from the start: one that is found on the way is a
      * matter of the moment it is found in (a level set by hand 1.6 s into a new, quieter video
-     * gave offsets 0.9 dB apart; see PatchedBalanceInvariantsFoundTest for levels set by hand).
-     * (That no gap is taken for one long step is rule 6b of [Rule], checked after every step.)
+     * gave offsets 0.9 dB apart; see MusicBalanceInvariantsFoundTest for levels set by hand).
+     * (That no gap is taken for one long step is rule 6b of [BalanceRule], checked after every step.)
      */
     @Test
     fun whatIsHeldDoesNotDependOnHowOftenItSteps() {
@@ -380,7 +384,7 @@ class PatchedBalanceInvariantsTest {
                     0 -> gen.event().let { if (it !is Op.SetByHand && it !is Op.Restart && it !is Op.Wait) both(it) }
                     // Time passes with no step, longer than two steps of one run are ever apart.
                     1 -> {
-                        both(Op.Wait(PatchedBalance.MAX_STEP_MS + r.nextInt(60_000)))
+                        both(Op.Wait(MusicBalance.MAX_STEP_MS + r.nextInt(60_000)))
                         both(gen.step(200))
                     }
                 }
@@ -442,13 +446,13 @@ class PatchedBalanceInvariantsTest {
         )
 
         /** How far apart the steps of a quiet tail are, in ms; 0 for at random, each time. */
-        val TAIL_STEPS = longArrayOf(200L, 200L, 50L, 500L, 1_000L, 1_999L, PatchedBalance.MAX_STEP_MS, 0L)
+        val TAIL_STEPS = longArrayOf(200L, 200L, 50L, 500L, 1_000L, 1_999L, MusicBalance.MAX_STEP_MS, 0L)
 
         /** Own levels of an app that can be heard. */
-        val UNMUTED = floatArrayOf(0f, 0f, 0f, AppVolumes.MAX_DB, -6f, -10.5f, -20f, PatchedBalance.MIN_GAIN_DB, 3.5f)
+        val UNMUTED = floatArrayOf(0f, 0f, 0f, AppVolumes.MAX_DB, -6f, -10.5f, -20f, MusicBalance.MIN_GAIN_DB, 3.5f)
 
         /** Primary readings that are no sound. */
-        val NO_SOUND = arrayOf(null, null, null, -200f, PatchedBalance.PRIMARY_GATE_DB, -70f, Float.NaN, Float.NEGATIVE_INFINITY)
+        val NO_SOUND = arrayOf(null, null, null, -200f, MusicBalance.PRIMARY_GATE_DB, -70f, Float.NaN, Float.NEGATIVE_INFINITY)
 
         /** By how much the second of two runs reads louder. */
         val LOUDER = floatArrayOf(0.1f, 0.5f, 1f, 3f, 6f, 10f, 20f)
