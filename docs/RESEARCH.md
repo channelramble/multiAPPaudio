@@ -587,6 +587,13 @@ the app keeps playing silently.
       listener and Dolby's effect, which only ask to be told the volume (0x80) and hold
       nothing. Another app's DynamicsProcessing (an equalizer app's) does hold it, so a
       primary session with one is read as "before all volume" as well.
+    * **[source]** The playback callback an app gets hides each player's muted state:
+      `AudioPlaybackConfiguration.anonymizedCopy` sets it to 0 for an app without
+      MODIFY_AUDIO_ROUTING (android-14.0.0_r1 and 16.0.0_r1), as it hides the uid and the
+      session. So a feed video that plays muted and is then unmuted shows no change there, and
+      only a scan of the dump (`mutedState:clientVolume`, or a track volume of -inf in
+      AudioFlinger's table) tells. While the music plays beside such a player, every playback
+      change is followed by a scan.
     * Android ducks and fades a player with a volume shaper (`VS dB`), not with the track's
       own volume. The background app's reading leaves it out, or the balance would turn the
       music back up under a navigation prompt; the primary's keeps it, since a faded-out

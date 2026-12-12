@@ -62,7 +62,7 @@ app/src/main/java/io/github/channelramble/multiappaudio/
   core/                    everything that can run without a phone (see below)
   ui/                      Expressive.kt (look), ExpressiveSlider.kt, Haptics.kt, Palette.kt
 app/src/debug/             debug builds only: SilentPlayerActivity (a test sound source)
-app/src/test/              unit tests (JUnit 4, no Robolectric); 699 at the last count, with
+app/src/test/              unit tests (JUnit 4, no Robolectric); 717 at the last count, with
                            Music balance's simulation (Sim*.kt, MusicBalanceSimTest; reports in
                            app/build/sim/) and randomized invariants (BalanceFuzz, *Invariants*)
 adb/multiappaudio.sh       the one-time setup the user runs over ADB (and its test)
@@ -243,6 +243,9 @@ starts its own (useless) helper, so read the log by pid when in doubt. To change
 saved settings by hand (`run-as ... shared_prefs/config.xml`), take its notification access
 away first (`cmd notification disallow_listener`), then `am force-stop`: with the access,
 Android starts the process again at once and the running app writes its own copy back.
+Keep the emulator's screen on while testing (`adb shell svc power stayon true`): a test
+player started while it sleeps can't start its foreground service, and Android freezes it
+ten seconds after it leaves the screen, which looks like the helper not seeing it.
 `uiautomator dump` waits for the screen to stand still, so it can't see a slider that Music
 balance is moving: read the helper's log (`MAABalance`) or take screenshots for that. `MixerActivity` isn't
 exported: open the panel with the main screen's "Open App volume". `adb shell wm density 480`
@@ -306,16 +309,24 @@ volume amounts"). **rc7 has both.**
   that ran out while the phone slept is let go at the first sign of life; ten failed steps
   let everything go; the primary's first seconds, a silent room, a quieter video after an ad
   and blips are handled as the simulation scored best; the screens say when an app is held;
-  the permission prompt has no dead ends. Unit tests: 699.
+  the permission prompt has no dead ends.
 * rc7 ran on the Android 14, 16 and 17 emulators (numbers in `docs/RESEARCH.md`): held within
   half a second on all three, a closed video app lets the music up after 10 s, a muted video
   changes nothing, the phone's volume at 0 stops the steps, the hand rules and the level
   choice do what they say; the permission prompt: "Not now" switches the balance off, the
   explanation comes back after the screen is turned, and after two "Don't allow"s (Android
-  then answers without asking) the way to the app's settings is offered. **rc7 has not run
-  on a phone.**
-* The second-pass reads of rc7's code by the two reviewers were cut off by a usage limit and
-  resumed; their findings, if any, come after rc7.
+  then answers without asking) the way to the app's settings is offered; after the second
+  reads, on Android 16: a - while the music climbs back up makes it quieter, turned up and
+  then down a little while paused stays "for now", an unmuted feed video is under the music
+  within a second, the level buttons and the slider's names fit at the largest text, and
+  the slider switched off goes back to the lit level. **rc7 has not run on a phone.**
+* Second reads of the reworked code by the same two reviewers (2026-12-12) found, among
+  others: a level turned up while the video was paused and then down a little was taken for
+  "how far under" (6 dB louder for good); a provisional offset measured from where the music
+  happened to be; a pause in a video's first seconds left the music 13 dB too quiet for ten;
+  and, worst, while the music climbed back up after a video its controls showed 100%, so a
+  tap on - made it jump to 99%. All fixed in rc7, with tests, the first-seconds rule after
+  scoring it in the simulation (the dip after an early pause 8.7 -> 3 dB). Unit tests: 717.
 
 **Not run anywhere yet:** rc7 on a phone; the Motorola with any of them; whether YouTube keeps
 one audio session from video to video; whether a gain moved in steps can be heard as steps;
@@ -329,12 +340,14 @@ the music comes back up 30 s after the other app's last sound, 10 s once that ap
 is gone; a background app is never played louder than its own level; an app the user had
 turned down by hand keeps that relation instead of the usual distance; moving a held app's
 slider while the other plays changes how far under it is held, for good; while the other is
-paused, turning it down does the same and turning it up only lasts until it plays on (all
-the way up lets it go); the level button puts both an app's level and that distance back to
-normal. The level choice: Low is 4 dB and Lowest 10 dB further under than Normal, the slider
+paused, turning it down below its hold does the same and anything above it only lasts until
+it plays on (all the way up lets it go); while it climbs back up after the other app, a
+move down is its own level from then and a move up goes on up from there; the level button
+puts both an app's level and that distance back to normal. The level choice: Low is 4 dB and Lowest 10 dB further under than Normal, the slider
 runs from 3 dB closer than Normal to 16 dB further, the buttons run from Lowest on the left
 to Normal on the right like the slider, the slider is switched on with "Fine-tune with a
-slider", and an app's own offset is counted from the chosen level.
+slider" (off goes back to the lit level, on again to where the slider was left), and an
+app's own offset is counted from the chosen level.
 
 ## Backlog and open questions
 

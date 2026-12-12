@@ -201,13 +201,15 @@ helper** channel. It still says when the phone's media volume is 0.
   further under the rest, **Lowest** a good way further, and the slider goes anywhere from a
   little closer than Normal to well under Lowest. None of them is a fixed volume: the music is
   still measured and held song by song, only with a lower aim. A change is in effect at once.
+  Turning the slider off goes back to the level that is lit; on again, it is where you left it.
   **By hand:** while it is held, a background app's slider shows where it is right now. Move
   it (or - / +) while the other app plays, and that becomes how far under it stays, for that
   app, from then on. While the other app is paused, turning it down does the same, and turning
   it up plays the music that loud until the other app plays on; pulled all the way up, you
   have the music back at its own level at once. Its own level, the one it plays at alone, is
-  never lowered that way. Tap its percentage to put the app back to normal (100%, and the
-  usual distance). An app you had turned down by hand to sit under the other already keeps
+  never lowered that way. While the music comes back up after the other app has stopped, its
+  slider shows where it is: turned down, that becomes its own level; turned up, it goes on up
+  from there. Tap its percentage to put the app back to normal (100%, and the usual distance). An app you had turned down by hand to sit under the other already keeps
   that relation when you turn the balance on.
   **Limits:** an app is never played louder than its own level, so leave that at 100% to give
   the balance room; it can't measure games or apps with low-latency or direct audio (the music
