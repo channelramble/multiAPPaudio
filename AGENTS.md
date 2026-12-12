@@ -342,7 +342,14 @@ slider", and an app's own offset is counted from the chosen level.
   the meter window's dilution at a session's start; a track change acted on at once, not at
   the next step; applause (no fix found); `TRACK_GAP_MS` sits inside the meter window, so a
   gap under about 1.2 s doesn't register; stepping every 300 ms would save a third of the
-  steps with no measurable difference.
+  steps with no measurable difference. From the service review, not done: a meter on an
+  audio-only primary that plays offloaded (Android 16 QPR2 and later) may knock it off the
+  offload path (not examined; skip such sessions?); a background app at 100% gets an adjusted
+  app's full upkeep (scans, effect checks) while it plays alone; a hold saved a moment before
+  a reboot is restored after it (freshness is wall-clock only); a permission taken away kills
+  the helper and the next one doesn't take its old meters off; a second media session of the
+  background app can be taken for a track change; the slider could mark the own level while
+  the app is held.
 * Music balance: use the DynamicsProcessing limiter as a ceiling for the first second of a
   louder song never heard before; a setting for how long the music waits before it
   comes back up, if 30 s turns out wrong in use; a way to see and set "how far under" as a
