@@ -34,7 +34,7 @@ internal fun dbOf(power: Double): Float = if (power <= 0.0) Float.NEGATIVE_INFIN
 
 /** SplitMix64: the same numbers from the same seed on any machine and with any library. */
 internal class Rng(seed: Long) {
-    private var s = seed
+    private var s = seed + shift * 7_919L
 
     fun next(): Long {
         s += -0x61c8864680b583ebL
@@ -55,6 +55,11 @@ internal class Rng(seed: Long) {
     fun gauss(): Float {
         val u = unit().coerceAtLeast(1e-7f)
         return (sqrt(-2.0 * ln(u.toDouble())) * cos(2 * PI * unit())).toFloat()
+    }
+
+    companion object {
+        /** Other talks and other songs of the same kinds: every seed moved on by this much. 0 for the ones the report describes. */
+        var shift = 0L
     }
 }
 

@@ -245,14 +245,17 @@ internal object SimScenarios {
     }
 
     /** (o) Other kinds of speaker: one who thinks aloud, with silences of up to 8 s, and a studio voice with digital silence between its phrases. */
-    fun otherSpeakers(): Scenario = Scenario("o", "a speaker who pauses for up to 8 s, then a studio voice with digital silence between phrases").apply {
-        music().start(0).play(SimSignals.even("steady", 21, -14f, 500f))
+    fun otherSpeakers(): Scenario = Scenario("o", "a speaker who pauses for up to 8 s, then studio voices: digital silence between phrases").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 660f))
         val player = video().start(10 * S, SOUND_AFTER_MS).play(SimSignals.speech(18, 220 * S, pauses = Pauses.SLOW)).stop()
         val next = player.at + 2 * S
         player.start(next, SOUND_AFTER_MS)
             .play(SimSignals.speech(19, 220 * S, voice = SimSpeech.NARRATOR, pauses = Pauses.DENSE, roomUnderDb = null, phraseDb = 0.6f)).stop()
         span("long pauses", 10 * S, next)
         span("studio voice", next, player.at)
+        val third = player.at + 2 * S
+        player.start(third, SOUND_AFTER_MS).play(SimSignals.speech(30, 150 * S, roomUnderDb = null)).stop()
+        span("studio, a speaker's pauses", third, player.at)
         end()
     }
 
@@ -290,8 +293,20 @@ internal object SimScenarios {
     fun advertisementThenSilence(): Scenario =
         Scenario("q2", "the same with 1.5 s of digital silence between them").apply(advertisement(1_500))
 
-    /** Every scenario, in the order of the report. */
-    fun all(): List<Scenario> = listOf(
+    /**
+     * Every scenario, in the order of the report. [shift]: 0 for the talks and songs the
+     * report describes, anything else for others of the same kinds (see [Rng.shift]).
+     */
+    fun all(shift: Long = 0): List<Scenario> {
+        Rng.shift = shift
+        try {
+            return scenarios().onEach { scenario -> scenario.videos.forEach { video -> video.segments.forEach { it.clip.loudDb } } }
+        } finally {
+            Rng.shift = 0
+        }
+    }
+
+    private fun scenarios(): List<Scenario> = listOf(
         steadySong(), drumAndBass(), playlistTwice(), applause(), pauses(), nextVideoNewPlayer(), nextVideoSamePlayer(), roomTone(),
         shortSound(), shortSoundOverTalk(), musicStartsUnderVideo(), quietFilm(), unnamedGapless(), unnamedGaps(), twoApps(), skipped(),
         longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(), advertisement(), advertisementThenSilence(),

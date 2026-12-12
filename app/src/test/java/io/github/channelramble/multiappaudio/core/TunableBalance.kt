@@ -72,6 +72,16 @@ internal class Tuning(
     var faintDb: Float? = null,
     var faintMs: Long = 15_000L,
 
+    /** And while that lasts, the estimate there was before isn't moved by it either. */
+    var faintFreeze: Boolean = false,
+
+    /** After a long silence the primary isn't taken to be more than this much quieter than the last one was, to begin with. */
+    var coldFloorDb: Float? = null,
+
+    /** In the primary's first seconds, a reading less than this far above the estimate takes it up with [acquireNearMs] instead of [acquireRiseMs]: found quickly from afar, without ending up on its loudest word. */
+    var acquireNearDb: Float? = null,
+    var acquireNearMs: Long = 1_500L,
+
     /** A reading counts as at most this far above the estimate: applause doesn't pull it up as fast as it is loud. */
     var riseCapDb: Float? = null,
 
@@ -515,17 +525,19 @@ internal class TunableBalance(
         when {
             level == null || !known -> {
                 // Something new plays: how loud the last one was says nothing about it.
-                primary = sound
+                primary = t.coldFloorDb?.takeIf { level != null }?.let { maxOf(sound, level!! - it) } ?: sound
                 primaryStarted()
                 cold = true
             }
+            t.faintFreeze && faint(sound) -> Unit
             // Its first seconds: found quickly, the music waits on it.
             acquiredMs < t.acquireMs -> {
                 val quietDb = t.acquireQuietDb
                 when {
                     sound >= level -> {
                         val jump = (t.firstJump || (t.coldJump && cold)) && acquiredMs < t.firstMs
-                        primary = if (jump) sound else level + (sound - level) * share(dt, t.acquireRiseMs)
+                        val rise = if (t.acquireNearDb?.let { sound - level <= it } == true) t.acquireNearMs else t.acquireRiseMs
+                        primary = if (jump) sound else level + (sound - level) * share(dt, rise)
                         acquireQuietFor = 0
                     }
                     quietDb != null && sound < level - quietDb -> {
@@ -561,8 +573,7 @@ internal class TunableBalance(
                 if (primaryQuietMs >= t.primaryQuietMs) primary = level + (sound - level) * share(dt, t.primaryFallMs)
             }
         }
-        val faintDb = t.faintDb
-        if (faintDb != null && sound <= faintDb && faintFor < t.faintMs && acquiredMs < t.firstMs) {
+        if (faint(sound)) {
             // The quiet before a video's first word, as often as not: its first seconds haven't begun.
             faintFor += dt
         } else {
@@ -577,6 +588,8 @@ internal class TunableBalance(
         soundedMs = (soundedMs + dt).coerceAtMost(t.holdMs)
         heardAt = now
     }
+
+    private fun faint(sound: Float): Boolean = t.faintDb?.let { sound <= it && faintFor < t.faintMs && acquiredMs < t.firstMs } == true
 
     /** The level that [percent] percent of the time in [window] was under. */
     private fun percentileOf(percent: Int): Float? {

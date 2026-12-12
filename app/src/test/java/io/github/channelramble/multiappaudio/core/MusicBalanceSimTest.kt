@@ -24,6 +24,11 @@ class MusicBalanceSimTest {
 
     private val scenarios by lazy { SimScenarios.all() }
 
+    /** The scenarios made of other talks and songs of the same kinds (see SimScenarios.all). */
+    private val shifted = HashMap<Long, List<Scenario>>()
+
+    private fun scenarios(shift: Long): List<Scenario> = if (shift == 0L) scenarios else shifted.getOrPut(shift) { SimScenarios.all(shift) }
+
     private fun run(scenario: Scenario, options: SimOptions = SimOptions(), engine: (Scenario) -> BalanceEngine = ::real): Recording =
         SimDriver(scenario, engine(scenario), options).run()
 
@@ -74,15 +79,20 @@ class MusicBalanceSimTest {
     // ------------------------------------------------------------------ other numbers, tried
 
     /** An engine to try: the helper's timings and the engine's numbers, each as changed from what they are. */
-    private class Trial(val name: String, val options: SimOptions = SimOptions(), val tuning: Tuning = Tuning(), val dump: Boolean = false) {
+    private class Trial(
+        val name: String, val options: SimOptions = SimOptions(), val tuning: Tuning = Tuning(), val dump: Boolean = false, val shift: Long = 0,
+    ) {
         /** Each scenario's score by its id, each stretch's by "id/name"; with two apps "id:app". */
         val scores = LinkedHashMap<String, Score>()
         var steps = 0
+
+        /** The trial this one is to be no worse than: the first of them all, unless the file names another (`opt.base=1`) before it. */
+        var reference: Trial? = null
     }
 
     /** Every scenario under [trial]. */
     private fun scored(trial: Trial): Trial {
-        for (scenario in scenarios) {
+        for (scenario in scenarios(trial.shift)) {
             val options = trial.options.let { o ->
                 if (!trial.dump) o else SimOptions(o.stepMs, o.hurryMs, o.scanMs, o.primaryFirstMs, o.backgroundFirstMs, o.trackLagMs, trace = true)
             }
@@ -128,6 +138,8 @@ class MusicBalanceSimTest {
         Watch("j:pp30", "j") { it.pp30 },
         Watch("o:lost%", "o/long pauses") { it.lostShare * 100 },
         Watch("o:bias", "o/long pauses") { it.bias },
+        Watch("o3:pp30", "o/studio, a speaker's pauses") { it.pp30 },
+        Watch("o3:up", "o/studio, a speaker's pauses") { it.worstAboveDb },
         Watch("c1:lost%", "c/first time round (unknown)") { it.lostShare * 100 },
         Watch("c2:err", "c/second time round (known)") { it.meanErr },
         Watch("k2:lost%", "k2") { it.lostShare * 100 },
@@ -140,14 +152,14 @@ class MusicBalanceSimTest {
         val whole = base.keys.filter { '/' !in it }
         fun f(v: Float?, digits: Int = 1) = if (v == null) "-" else "%.${digits}f".format(v)
         val width = maxOf(28, trials.maxOf { it.name.length } + 1)
-        append("Added up over all scenarios (seconds; the error weighted by time), and where the music is more above the ideal than with the first:\n")
-        append("%-${width}s |  >+3dB s    dB s  heard s    dB s  <-6dB s | mean err |   steps | worse than the first in\n".format(""))
+        append("Added up over all scenarios (seconds; the error weighted by time), and where the music is more above the ideal than with the one it is held against:\n")
+        append("%-${width}s |  >+3dB s    dB s  heard s    dB s  <-6dB s | mean err |   steps | worse in\n".format(""))
         for (trial in trials) {
             val scores = trial.scores
             val both = whole.sumOf { scores.getValue(it).bothS.toDouble() }
             val worse = whole.mapNotNull { key ->
                 val now = scores.getValue(key)
-                val was = base.getValue(key)
+                val was = (trial.reference?.scores ?: base).getValue(key)
                 val parts = ArrayList<String>()
                 if (now.aboveShare > was.aboveShare + 0.001f) parts += ">+3dB %.1f%% from %.1f%%".format(now.aboveShare * 100, was.aboveShare * 100)
                 if (now.heardShare > was.heardShare + 0.001f) parts += "heard %.1f%% from %.1f%%".format(now.heardShare * 100, was.heardShare * 100)
@@ -201,7 +213,9 @@ class MusicBalanceSimTest {
     /**
      * Other numbers for the engine, tried: each line of `build/sim/trials.spec` is a trial,
      * `name: field=value field=value ...`, the fields being [Tuning]'s and, with `opt.` before
-     * them, [SimOptions]'s (`opt.stepMs=400`). Lines that start with # are left out; a name
+     * them, [SimOptions]'s (`opt.stepMs=400`; `opt.seeds=3` is for other talks and songs of
+     * the same kinds, see SimScenarios.all; `opt.base=1` makes the trial the one that those
+     * after it are held against). Lines that start with # are left out; a name
      * that starts with ! has every step of that trial written to `build/sim/steps-<name>/`.
      * The engine as it was comes first, and `build/sim/trials.txt` has them side by side.
      * Without the file there is nothing to try.
@@ -225,7 +239,9 @@ class MusicBalanceSimTest {
                 backgroundFirstMs = options["backgroundFirstMs"] ?: base.backgroundFirstMs, trackLagMs = options["trackLagMs"] ?: base.trackLagMs,
             )
             val name = line.substringBefore(':').trim()
-            trials += scored(Trial(name.removePrefix("!"), changed, tuning, dump = name.startsWith("!")))
+            val trial = scored(Trial(name.removePrefix("!"), changed, tuning, dump = name.startsWith("!"), shift = options["seeds"] ?: 0))
+            trial.reference = if (options["base"] == 1L) trial else trials.last().reference
+            trials += trial
         }
         File(out, "trials.txt").writeText(compare(trials))
     }
