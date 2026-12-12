@@ -57,6 +57,13 @@ internal class Tuning(
     /** While the primary's first sound still fills the meter ([firstMs]), a louder reading is taken at once: the meter only reads too low then. */
     var firstJump: Boolean = false,
 
+    /** The same, but only where nothing was known of the primary before (its first reading, of a meter still filling, was all there was to go by). */
+    var coldJump: Boolean = false,
+
+    /** A reading this far above the estimate isn't believed until that has lasted [loudMs]: applause isn't a louder video. */
+    var loudDb: Float? = null,
+    var loudMs: Long = 8_000L,
+
     /** In the primary's first seconds too, a reading this far under the estimate isn't believed until it has lasted [acquireQuietMs]. */
     var acquireQuietDb: Float? = null,
     var acquireQuietMs: Long = 1_000L,
@@ -173,6 +180,8 @@ internal class TunableBalance(
     // For the trials (see [Tuning]).
     private var acquireQuietFor = 0L
     private var faintFor = 0L
+    private var cold = false
+    private var loudFor = 0L
     private val window = ArrayDeque<LongArray>() // each: when, for how long, and the level in thousandths of a dB
 
     /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
@@ -508,13 +517,15 @@ internal class TunableBalance(
                 // Something new plays: how loud the last one was says nothing about it.
                 primary = sound
                 primaryStarted()
+                cold = true
             }
             // Its first seconds: found quickly, the music waits on it.
             acquiredMs < t.acquireMs -> {
                 val quietDb = t.acquireQuietDb
                 when {
                     sound >= level -> {
-                        primary = if (t.firstJump && acquiredMs < t.firstMs) sound else level + (sound - level) * share(dt, t.acquireRiseMs)
+                        val jump = (t.firstJump || (t.coldJump && cold)) && acquiredMs < t.firstMs
+                        primary = if (jump) sound else level + (sound - level) * share(dt, t.acquireRiseMs)
                         acquireQuietFor = 0
                     }
                     quietDb != null && sound < level - quietDb -> {
@@ -529,7 +540,15 @@ internal class TunableBalance(
             }
             sound >= level -> {
                 val over = (sound - level).let { d -> t.riseCapDb?.let { d.coerceAtMost(it) } ?: d }
-                primary = level + over * share(dt, t.primaryRiseMs)
+                val loudDb = t.loudDb
+                if (loudDb != null && sound > level + loudDb) {
+                    // Applause, or a louder video: believed only if it lasts.
+                    loudFor += dt
+                    if (loudFor >= t.loudMs) primary = level + over * share(dt, t.primaryRiseMs)
+                } else {
+                    primary = level + over * share(dt, t.primaryRiseMs)
+                    loudFor = 0
+                }
                 primaryQuietMs = 0
             }
             sound >= level - t.primaryQuietDb -> {
@@ -583,6 +602,8 @@ internal class TunableBalance(
         primaryQuietMs = 0
         acquireQuietFor = 0
         faintFor = 0
+        cold = false
+        loudFor = 0
         window.clear()
         for (app in apps.values) {
             app.wait = app.gain != null

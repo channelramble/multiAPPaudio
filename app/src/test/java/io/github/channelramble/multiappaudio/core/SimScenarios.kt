@@ -41,12 +41,12 @@ internal object SimScenarios {
         music().start(0).play(song).play(other).play(song).play(other, ms = 20 * S)
         video().start(8 * S, SOUND_AFTER_MS).play(talk(2, 600)).stop()
         span("first hearing", 8 * S, song.ms)
-        span("  its intro and build-up", 8 * S, 60 * S)
-        span("  its first drop", 60 * S, 130 * S)
-        span("  its break", 130 * S, 170 * S)
+        span("  intro and build-up", 8 * S, 60 * S)
+        span("  first drop", 60 * S, 130 * S)
+        span("  break", 130 * S, 170 * S)
         span("the other song", song.ms, song.ms + other.ms)
         span("second hearing (known)", song.ms + other.ms, 2 * song.ms + other.ms)
-        span("  its intro and build-up", song.ms + other.ms, song.ms + other.ms + 60 * S)
+        span("  intro and build-up (known)", song.ms + other.ms, song.ms + other.ms + 60 * S)
         end()
     }
 
@@ -81,7 +81,7 @@ internal object SimScenarios {
         span("before any of it", 10 * S, 70 * S)
         span("applause of 5 s and after", 70 * S, 130 * S)
         span("applause of 10 s and after", 130 * S, 180 * S)
-        span("  the 15 s after it", 140 * S + SOUND_AFTER_MS, 155 * S + SOUND_AFTER_MS)
+        span("  15 s after the 10 s", 140 * S + SOUND_AFTER_MS, 155 * S + SOUND_AFTER_MS)
         span("laughter and after", 180 * S, 230 * S)
         span("the jingle and after", 230 * S, 340 * S)
         end()
@@ -100,11 +100,11 @@ internal object SimScenarios {
         player.start(third + 45 * S, 800).play(said.slice(140 * S, 200 * S)).stop()
         span("until the first pause", 10 * S, first)
         span("after 5 s", first, second)
-        span("  the 10 s after it", first + 5 * S, first + 15 * S)
+        span("  first 10 s after 5 s", first + 5 * S, first + 15 * S)
         span("after 20 s", second, third)
-        span("  the 10 s after it", second + 20 * S, second + 30 * S)
+        span("  first 10 s after 20 s", second + 20 * S, second + 30 * S)
         span("after 45 s", third, player.at)
-        span("  the 10 s after it", third + 45 * S, third + 55 * S)
+        span("  first 10 s after 45 s", third + 45 * S, third + 55 * S)
         end(tailMs = 60 * S)
     }
 
@@ -142,9 +142,9 @@ internal object SimScenarios {
         val next = player.at + 70 * S
         player.start(next, SOUND_AFTER_MS).play(SimSignals.room(72, 1_500, -50f) + talk(8, 45)).stop()
         span("the first ever", 10 * S, 60 * S)
-        span("  its first 8 s", 10 * S, 18 * S + SOUND_AFTER_MS)
+        span("  first ever: first 8 s", 10 * S, 18 * S + SOUND_AFTER_MS)
         span("the next", next, next + 50 * S)
-        span("  its first 8 s", next, next + 8 * S + SOUND_AFTER_MS)
+        span("  the next: first 8 s", next, next + 8 * S + SOUND_AFTER_MS)
         end(tailMs = 5 * S)
     }
 
@@ -178,9 +178,9 @@ internal object SimScenarios {
         app.start(230 * S).play(song, fromMs = 105 * S, ms = 60 * S).stop()
         span("the first minute", 5 * S, 65 * S)
         span("played on after 20 s", 85 * S, 125 * S)
-        span("  its first 5 s", 85 * S, 90 * S)
+        span("  played on: first 5 s", 85 * S, 90 * S)
         span("started under the video", 230 * S, 290 * S)
-        span("  its first 5 s", 230 * S, 235 * S)
+        span("  started under: first 5 s", 230 * S, 235 * S)
         end(tailMs = 5 * S)
     }
 
@@ -227,7 +227,7 @@ internal object SimScenarios {
         span("40 s of its intro", 3 * S, 40 * S)
         span("another song", 40 * S, 160 * S)
         span("played again", 160 * S, 410 * S)
-        span("  its intro and build-up", 160 * S, 220 * S)
+        span("  intro and build-up", 160 * S, 220 * S)
         end()
     }
 
@@ -267,10 +267,33 @@ internal object SimScenarios {
         end()
     }
 
+    private fun advertisement(silenceMs: Long): Scenario.() -> Unit = {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 225f))
+        val player = video().start(10 * S, SOUND_AFTER_MS)
+        val loud = SimSignals.speech(27, 30 * S, SimSignals.TALK_DB + 8f, voice = SimSpeech.NARRATOR, pauses = Pauses.DENSE, roomUnderDb = 25f, phraseDb = 0.6f)
+        player.play(loud).silence(silenceMs)
+        val quiet = player.at
+        player.play(talk(28, 80, SimSignals.TALK_DB - 10f)).silence(silenceMs)
+        val usual = player.at
+        player.play(talk(29, 80)).stop()
+        span("the advertisement", 10 * S, quiet)
+        span("the quiet video after it", quiet, usual)
+        span("the talk after that", usual, player.at)
+        end()
+    }
+
+    /** (q1) One player that never stops: an advertisement 8 dB louder than a talk, then a video 18 dB quieter than the advertisement, then the talk. */
+    fun advertisement(): Scenario =
+        Scenario("q1", "one player: an advertisement (8 dB over a talk), a video 18 dB quieter than it, then a talk").apply(advertisement(0))
+
+    /** (q2) The same with a second and a half of digital silence between them, as a player leaves between two videos. */
+    fun advertisementThenSilence(): Scenario =
+        Scenario("q2", "the same with 1.5 s of digital silence between them").apply(advertisement(1_500))
+
     /** Every scenario, in the order of the report. */
     fun all(): List<Scenario> = listOf(
         steadySong(), drumAndBass(), playlistTwice(), applause(), pauses(), nextVideoNewPlayer(), nextVideoSamePlayer(), roomTone(),
         shortSound(), shortSoundOverTalk(), musicStartsUnderVideo(), quietFilm(), unnamedGapless(), unnamedGaps(), twoApps(), skipped(),
-        longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(),
+        longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(), advertisement(), advertisementThenSilence(),
     )
 }

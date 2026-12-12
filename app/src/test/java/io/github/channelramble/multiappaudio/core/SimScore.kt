@@ -110,7 +110,9 @@ internal class SimTruth(
 }
 
 /** What [SimTruth] and a [Recording] say of one app over a stretch of a scenario. Levels in dB, times in seconds. */
-internal class Score(recording: Recording, truth: SimTruth, var name: String, fromMs: Long, toMs: Long) {
+internal class Score(recording: Recording, truth: SimTruth, var name: String, fromMs: Long, toMs: Long, val span: String? = null) {
+
+    val pkg: String = truth.app.pkg
 
     /** One moment the balance had to answer: how long until the music was out of the way, and until it was in its place for good. */
     class Onset(val kind: Transition.Kind, val atMs: Long, val duckS: Float?, val settleS: Float?)
@@ -131,6 +133,10 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
 
     /** The same share with the moments left out in which something passing was louder than the talk anyway. */
     val aboveQuietShare: Float
+
+    /** How much too loud for how long: every dB beyond [ABOVE_DB] above the ideal times the seconds it lasted (dB s); and the same as it was heard. */
+    val aboveDbS: Float
+    val heardDbS: Float
 
     /**
      * The same as it was heard: the share of the time the music's sound of the moment was more
@@ -175,6 +181,8 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
         var longestLost = 0
         var heard = 0
         var worstHeard = Float.NEGATIVE_INFINITY
+        var aboveArea = 0.0
+        var heardArea = 0.0
         for (f in from until to) {
             val ideal = truth.ideal[f]
             if (ideal.isNaN()) {
@@ -188,6 +196,7 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
             if (!truth.event[f]) quiet++
             if (err > ABOVE_DB) {
                 above++
+                aboveArea += err - ABOVE_DB
                 if (!truth.event[f]) aboveQuiet++
             }
             if (err > worstAbove) {
@@ -196,7 +205,10 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
             }
             if (err < worstUnder) worstUnder = err
             val over = truth.heardAtOwn[f] + gain[f]
-            if (over > ABOVE_DB) heard++
+            if (over > ABOVE_DB) {
+                heard++
+                heardArea += over - ABOVE_DB
+            }
             if (over > worstHeard) worstHeard = over
             if (err < -LOST_DB) {
                 lost++
@@ -215,6 +227,8 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
         aboveQuietShare = if (quiet == 0) 0f else aboveQuiet.toFloat() / quiet
         lostShare = if (both == 0) 0f else lost.toFloat() / both
         heardShare = if (both == 0) 0f else heard.toFloat() / both
+        aboveDbS = (aboveArea * FRAME_MS / 1000).toFloat()
+        heardDbS = (heardArea * FRAME_MS / 1000).toFloat()
         worstHeardDb = if (both == 0) 0f else worstHeard
         worstAboveDb = if (both == 0) 0f else worstAbove
         worstUnderDb = if (both == 0) 0f else worstUnder
@@ -358,7 +372,7 @@ internal object SimReport {
             val truth = scenario.truths.getOrPut(app.pkg) { SimTruth(scenario, app) }
             val who = if (scenario.apps.size > 1) "${app.pkg}: " else ""
             out += Score(recording, truth, who + "all of it", 0, scenario.ms)
-            for (span in scenario.spans) out += Score(recording, truth, who + span.name, span.fromMs, span.toMs)
+            for (span in scenario.spans) out += Score(recording, truth, who + span.name, span.fromMs, span.toMs, span.name.trim())
         }
         return out
     }
