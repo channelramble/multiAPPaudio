@@ -14,19 +14,22 @@ test signals; it has not run on a phone yet.
 - **Choose how far under the music stays:** on the main screen, under **Music balance**,
   **How loud the music stays**: **Lowest**, **Low** or **Normal** (how rc6 did it), or
   **Fine-tune with a slider**, which has the three marked on it. While the slider is on, the
-  three can't be chosen. Change it while a video plays: the music should move there at once,
-  and still follow each song as before.
+  three can't be chosen; turned off, the one lit is in effect again. Change it while a video
+  plays: the music should move there at once, and still follow each song as before.
 - **Android 12, 13 and 14:** Music balance never held anything there before this build (the
   audio server lists its tracks a little differently). It should work there now.
 - **Pause the video and turn the music up:** it should stay where you put it while the video is
-  paused, and go back under the video when it plays on. Turning it down while paused, or
-  either way while the video plays, sets how far under it stays, as before. A drag that ends
-  on mute, or back where it began, should change nothing about how far under.
+  paused, and go back under the video when it plays on, also if you turn it down a little
+  again before that. Turning it down below where it was held, or either way while the video
+  plays, sets how far under it stays, as before. A drag that ends on mute, or back where it
+  began, should change nothing about how far under.
+- **While the music comes back up after a video,** its slider should show where it is, and
+  - should make it quieter (in rc6 a tap on - there could make it jump to nearly 100%).
 - **Close the video app** (not just pause it): the music should be back about ten seconds
   after the video's last sound, not thirty.
 - **Scroll a feed of videos that play muted** while the music plays: the music shouldn't move.
-- **A video that opens on a few quiet seconds, a long silence in a talk, a quieter video after
-  an ad:** the music should neither dive nor stay too loud.
+- **A video that opens on a few quiet seconds, a pause in its first seconds, a long silence in
+  a talk, a quieter video after an ad:** the music should neither dive nor stay too loud.
 - **Move the music's slider while an unknown, quiet song plays:** it should stay where you put
   it (rc6 let it creep back up over a minute), and the next song should sit where that implies.
 - The main screen's App volume card and the tile should show a held app's level, "(held)".
