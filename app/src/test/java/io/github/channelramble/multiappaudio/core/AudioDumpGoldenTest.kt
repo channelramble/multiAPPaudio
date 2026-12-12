@@ -202,7 +202,7 @@ class AudioDumpGoldenTest {
         assertEquals(listOf(-6f, 0f, 0f), dump.players.map { it.trackDb })
         assertEquals(listOf(0f, 0f, 0f), dump.players.map { it.shaperDb })
         // Only the session with the gain effect has its volume held by an effect.
-        assertEquals(setOf(65), dump.volumeHeld)
+        assertEquals(setOf(65), dump.volumeHeld())
         assertEquals(setOf(370, 521, 2481, 2569, 2611), dump.clients!!.pids)
         assertEquals(370, dump.clients!!.server)
     }
@@ -216,7 +216,7 @@ class AudioDumpGoldenTest {
         assertTrue(Regex("""(?m)^\t\t00065   003   y          n        y       n$""").containsMatchIn(raw))
         val dump = AudioDump.parse(raw, AudioDump.AUDIO_FLINGER)
         assertEquals(listOf(81, 73, 65), dump.players.map { it.sessionId })
-        assertEquals(setOf(65), dump.volumeHeld)
+        assertEquals(setOf(65), dump.volumeHeld())
     }
 
     @Test

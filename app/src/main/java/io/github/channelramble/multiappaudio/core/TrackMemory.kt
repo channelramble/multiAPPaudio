@@ -26,6 +26,7 @@ class TrackMemory(saved: String = "") {
             val key = entry.substringBefore('=')
             if (key.isNotEmpty()) tracks[key] = loud.coerceIn(MIN_DB, 0f)
         }
+        while (tracks.size > MAX) tracks.remove(tracks.keys.first())
     }
 
     /** How loud the loud parts of the track [key] get, if it is known. */

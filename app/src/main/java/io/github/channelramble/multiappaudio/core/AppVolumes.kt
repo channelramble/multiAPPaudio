@@ -157,7 +157,7 @@ class AppVolumes(
         val level = targets[pkg] ?: 0f
         // A muted app stays muted whatever the balance holds it at.
         if (level <= MIN_DB) return level
-        val hold = holds[pkg] ?: return level
+        val hold = holds[pkg]?.takeUnless { it.isNaN() } ?: return level
         return minOf(hold.coerceAtLeast(QUIETEST_HELD_DB), level)
     }
 
@@ -722,7 +722,7 @@ class AppVolumes(
 
         // Rounded, not truncated: percentToDb(70) comes back as 69.99...
         fun dbToPercent(db: Float): Int =
-            if (db <= MIN_DB) 0 else (100 * 10.0.pow(db / 20.0)).roundToInt().coerceIn(0, MAX_PERCENT)
+            if (db <= MIN_DB || db.isNaN()) 0 else (100 * 10.0.pow(db / 20.0)).roundToInt().coerceIn(0, MAX_PERCENT)
 
         /**
          * The next - / + level from [current]: the neighbouring multiple of [step] (so 67% goes to

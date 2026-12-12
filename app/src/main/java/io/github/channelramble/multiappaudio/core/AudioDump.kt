@@ -50,7 +50,16 @@ class AudioDump private constructor(private val raw: String, val source: String)
         val mixerDb: Float? = null,
         val trackDb: Float? = null,
         val shaperDb: Float? = null,
-    )
+    ) {
+        /**
+         * Whether the player itself is silenced, whatever the phone's volume is: its app has
+         * set its volume to nothing (a video in a feed that plays muted), or Android mutes the
+         * app (the Mute apps command). Told by AudioService from Android 14 on, and by
+         * AudioFlinger's track volume. A fade by a volume shaper isn't one: that passes.
+         */
+        val silenced: Boolean
+            get() = muted.split(' ').any { it in PLAYER_MUTES } || (trackDb != null && trackDb <= MUTED_DB)
+    }
 
     /**
      * One reading of who is playing what: [dump], or [failure] saying why there is none, and how
@@ -131,9 +140,11 @@ class AudioDump private constructor(private val raw: String, val source: String)
 
     /**
      * The sessions whose volume an effect holds, when this is AudioFlinger's dump (see
-     * [volumeHeldOf]); empty for AudioService's.
+     * [volumeHeldOf]); empty for AudioService's. Not the ones where only the process
+     * [exceptPid] holds it: the caller knows its own effects better than a dump that is a
+     * moment old.
      */
-    val volumeHeld: Set<Int> = if (source == AUDIO_FLINGER) volumeHeldOf(raw) else emptySet()
+    fun volumeHeld(exceptPid: Int? = null): Set<Int> = if (source == AUDIO_FLINGER) volumeHeldOf(raw, exceptPid) else emptySet()
 
     val clientPids: Set<Int>? get() = clients?.pids
 
@@ -201,6 +212,22 @@ class AudioDump private constructor(private val raw: String, val source: String)
         // Android 14 there is no "Internal".
         private val EFFECT_STATE = Regex("""^\s*\d+\s+\d+\s+[yn]\s+(?:[yn]\s+)?([yn])\s+[yn]\s*$""")
         private val EFFECT_FLAGS = Regex("""^\s*- flags: (\p{XDigit}+)""")
+        private val EFFECT_START = Regex("""^\s*Effect ID \d+:\s*$""")
+        private val EFFECT_CLIENTS = Regex("""^\s*(\d+) Clients:\s*$""")
+        private val EFFECT_CLIENT = Regex("""^\s*(\d+)\s""")
+
+        /** The reasons in AudioService's muted state that silence one player, not the phone (AudioPlaybackConfiguration#toString). */
+        private val PLAYER_MUTES = setOf("clientVolume", "appOps", "opControlAudio")
+
+        /** A volume this low is none: AudioFlinger prints -inf, read as -120. */
+        const val MUTED_DB = -100f
+
+        /**
+         * Whether a player's description (AudioPlaybackConfiguration#toString, as the playback
+         * callback hands it out) says the player itself is silenced: see [Player.silenced].
+         */
+        fun silencedIn(playerDescription: String): Boolean =
+            MUTED.find(playerDescription)?.groupValues?.get(1)?.split(' ')?.any { it in PLAYER_MUTES } == true
 
         /** EFFECT_FLAG_VOLUME_MASK and EFFECT_FLAG_VOLUME_CTRL (audio_effect.h). */
         private const val VOLUME_MASK = 0x1C0
@@ -215,27 +242,62 @@ class AudioDump private constructor(private val raw: String, val source: String)
          * Registered Internal Enabled Suspended" and a line of values; up to Android 14 without
          * "Internal") and its flags in hex.
          */
-        fun volumeHeldOf(audioFlingerDump: String): Set<Int> {
+        fun volumeHeldOf(audioFlingerDump: String, exceptPid: Int? = null): Set<Int> {
             val held = HashSet<Int>()
             var session = 0
             var enabled = false
+            // The effect being read: whether it is an enabled volume controller, and how many
+            // of its clients (the processes that hold it, listed after its flags) are
+            // [exceptPid]. One with no client at all is a stopped app's, and still at work.
+            var controls = false
+            var clients = 0
+            var own = 0
+            var toCome = 0
+            fun done() {
+                if (controls && session > 0 && !(clients > 0 && own == clients)) held += session
+                controls = false
+                clients = 0
+                own = 0
+                toCome = 0
+            }
             for (line in audioFlingerDump.lineSequence()) {
                 val chain = EFFECT_CHAIN.find(line)
                 if (chain != null) {
+                    done()
                     session = chain.groupValues[1].toIntOrNull() ?: 0
                     enabled = false
                     continue
                 }
                 if (session <= 0) continue
+                if (EFFECT_START.containsMatchIn(line)) {
+                    done()
+                    enabled = false
+                    continue
+                }
                 val state = EFFECT_STATE.find(line)
                 if (state != null) {
                     enabled = state.groupValues[1] == "y"
                     continue
                 }
-                val flags = EFFECT_FLAGS.find(line)?.groupValues?.get(1)?.toIntOrNull(16) ?: continue
-                if (enabled && flags and VOLUME_MASK == VOLUME_CTRL) held += session
-                enabled = false
+                val flags = EFFECT_FLAGS.find(line)?.groupValues?.get(1)?.toIntOrNull(16)
+                if (flags != null) {
+                    controls = enabled && flags and VOLUME_MASK == VOLUME_CTRL
+                    enabled = false
+                    continue
+                }
+                if (!controls) continue
+                val count = EFFECT_CLIENTS.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                if (count != null) {
+                    clients = count
+                    toCome = count
+                } else if (toCome > 0) {
+                    // Its column heading comes first, then one line a client, pid first.
+                    val pid = EFFECT_CLIENT.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                    if (pid == exceptPid) own++
+                    toCome--
+                }
             }
+            done()
             return held
         }
 
