@@ -256,6 +256,7 @@ internal class BalanceRun(
                     need(same(last[op.pkg], gain), Rule.FRAME) { "set by hand to ${op.gain}, ${op.pkg} was last held at ${last[op.pkg]}" }
                     // How far under that is, is an offset at once, as well as it can be told.
                     unchanged("setByHand", holdsBut = listOf(op.pkg), offsetsBut = listOf(op.pkg), lastBut = listOf(op.pkg))
+                    if (!same(offsets[op.pkg], wasOffsets[op.pkg])) saw("an offset taken from a level set by hand")
                 }
             }
             is Op.SetForNow -> {

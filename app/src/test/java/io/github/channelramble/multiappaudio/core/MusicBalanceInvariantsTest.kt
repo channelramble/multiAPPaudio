@@ -246,6 +246,9 @@ class MusicBalanceInvariantsTest {
                     fail(what + "${p.pkg} has no offset")
                     continue
                 }
+                // As faint as sound gets and standing still, after louder sound: a room with
+                // nobody speaking, which is as good as silence. The app is let go.
+                if (used && primary!! <= MusicBalance.PRIMARY_MIN_DB && held == null) continue
                 val heard = primary!!.coerceIn(MusicBalance.PRIMARY_MIN_DB, 0f)
                 val floor = min(MusicBalance.MIN_GAIN_DB, p.own)
                 val highest = (heard - offset - p.level).coerceIn(floor, p.own)

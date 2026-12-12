@@ -132,10 +132,13 @@ class MusicBalance(
         /** What [undoHand] puts back: how it was when the gesture under way began. */
         var before: Before? = null
 
+        /** For how long both it and the primary audio have sounded since its level was set by hand: [ADOPT_MS] of that say how far under it is. */
+        var pinnedMs = 0L
+
         /** Whether its next move is the user's own, and so made at once. */
         var jump = false
 
-        /** Whether it was held already when the primary audio now playing began (see [FIRST_MS]). */
+        /** Whether it was held already when the primary audio now playing began (see [FIRST_MS]); only gone by where there is no [prior]. */
         var wait = false
 
         /** Whether the user let it go ([release]): it isn't held again until the primary audio is next heard. */
@@ -144,7 +147,7 @@ class MusicBalance(
         /** Whether it was put where it is before it played ([prime]), and hasn't played under the primary since. */
         var primed = false
 
-        /** Where it was last held before the primary audio now playing began (see [EARLY_MS]). */
+        /** Where it was last held before the primary audio now playing began (see [EARLY_MS]); only gone by where there is no [prior]. */
         var anchor: Float? = null
 
         /** How long it has played under the primary while its offset is being found. */
@@ -167,6 +170,31 @@ class MusicBalance(
 
     /** The same, counted further: for [EARLY_MS] it isn't taken to be much quieter than the last. */
     private var startedMs = 0L
+
+    /** For how long the primary audio now playing has only been as faint as sound gets, before its first real sound (see [FAINT_MS]). */
+    private var faintMs = 0L
+
+    /**
+     * How loud the primary audio was found to be before the one now playing began: what this
+     * one is taken to be like until it has been heard for a moment (see [tuck]). Null when
+     * there was none before it.
+     */
+    private var prior: Float? = null
+
+    /** Whether a player has started of which nothing was heard yet (see [primaryStarted]). */
+    private var pending = false
+
+    /**
+     * For how long nothing within [LOWER_DB] of the estimate was heard, and the highest and
+     * the lowest that was heard lately in that time (see [moves]): a lower level that lasts and
+     * goes up and down like speech is a quieter video, one that stands still is a room.
+     */
+    private var lowerMs = 0L
+    private var lowerMost = Float.NEGATIVE_INFINITY
+    private var lowerLeast = Float.POSITIVE_INFINITY
+
+    /** For how much longer louder primary audio is caught up with quickly (see [setByHand]). */
+    private var catchUpMs = 0L
 
     /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
     private var soundedMs = 0L
@@ -294,16 +322,21 @@ class MusicBalance(
             val pin = app.pin
             when {
                 // Where the user put it is how far under it stays from now on: told for good
-                // once both are heard for what they are (in the primary's first seconds its
-                // loudness is still being found, and an offset taken from that would have the
-                // music drift off as it is). Until then it stays where the hand put it.
-                pin != null -> if (sounding && app.heardMs >= SETTLE_MS && acquiredMs >= ACQUIRE_MS) {
-                    setOffset(app, p - m - pin)
-                    app.pin = null
-                    // A track that hasn't shown yet that it gets as loud as it is taken to
-                    // be: see [hear] for what happens when it turns out not to.
-                    val parts = loudParts(app)
-                    app.handLoud = m.takeIf { parts == null || m > parts + PROVEN_DB }
+                // once both have sounded for long enough since to say how far that is. In a
+                // video's first seconds its loudness is still being found, and a moment
+                // after it got louder the estimate is still on its way: an offset taken
+                // from either would have the music drift off afterwards, and stay wrong
+                // for every song after. Until then it stays where the hand put it.
+                pin != null -> {
+                    if (sounding && primarySounds) app.pinnedMs += dt
+                    if (settled && app.pinnedMs >= ADOPT_MS) {
+                        setOffset(app, p - m - pin)
+                        app.pin = null
+                        // A track that hasn't shown yet that it gets as loud as it is taken
+                        // to be: see [keepHandLevel] for what happens when it turns out not to.
+                        val parts = loudParts(app)
+                        app.handLoud = m.takeIf { parts == null || m > parts + PROVEN_DB }
+                    }
                 }
                 app.offset != null -> Unit
                 own >= 0f -> {
@@ -325,18 +358,34 @@ class MusicBalance(
         val offset = app.under
         val computed = if (p == null || m == null || offset == null) null else {
             // The primary's first seconds are often its quietest (a fade in, the silence before
-            // the first word), and the way back up is slow: for that long the music isn't
-            // taken much further down than where it was held under the last one.
-            // In its very first moment (its first sound is still filling the meter) no
-            // further than there at all: on a phone, a video that resumed read 20 dB too
-            // quiet for a few steps, and the music went 3 dB too far down for two seconds.
-            val anchor = app.anchor ?: (own - FIRST_ANCHOR_DB)
-            val floor = when {
-                acquiredMs < FIRST_MS -> anchor
-                startedMs < EARLY_MS -> anchor - EARLY_DROP_DB
-                else -> null
+            // the first word), and the way back up is slow: for that long it isn't taken to
+            // be much quieter than the last one was. In its very first moment (its first
+            // sound is still filling the meter) it is taken to be just as loud: on a phone,
+            // a video that resumed read 20 dB too quiet for a few steps, and the music went
+            // 3 dB too far down for two seconds.
+            // It is the primary's loudness that is held to the last one's, not the music's
+            // gain to where it last was: the song may be another by now. (Held to its last
+            // gain, a loud song that followed a quiet one while the video was paused played
+            // 14 dB too loud into the video's first seconds.)
+            val before = prior
+            if (before != null) {
+                val taken = when {
+                    acquiredMs < FIRST_MS -> before
+                    startedMs < EARLY_MS -> maxOf(p, before - EARLY_DROP_DB)
+                    else -> p
+                }
+                taken - offset - m
+            } else {
+                // Nothing was heard before it (the helper has just started): where the music
+                // was last held, or is taken to belong, is all there is to go by.
+                val anchor = app.anchor ?: (own - FIRST_ANCHOR_DB)
+                val floor = when {
+                    acquiredMs < FIRST_MS -> anchor
+                    startedMs < EARLY_MS -> anchor - EARLY_DROP_DB
+                    else -> null
+                }
+                (p - offset - m).let { if (floor != null) maxOf(it, floor) else it }
             }
-            (p - offset - m).let { if (floor != null) maxOf(it, floor) else it }
         }
         val forNow = app.forNow
         val target = when {
@@ -344,8 +393,8 @@ class MusicBalance(
             forNow != null -> forNow
             computed == null -> app.gain // nothing to go by: it stays where it is, held or not
             // The primary's first moment says even less: an app that is held somewhere already
-            // waits there for it.
-            app.wait && acquiredMs < FIRST_MS -> app.gain
+            // waits there for it, where nothing better is known.
+            app.wait && prior == null && acquiredMs < FIRST_MS -> app.gain
             else -> computed
         } ?: return app.gain
         val to = target.coerceIn(minOf(MIN_GAIN_DB, own), own) // never louder than its own level
@@ -405,8 +454,11 @@ class MusicBalance(
      */
     private fun hear(app: Background, sound: Float, dt: Long) {
         app.heardMs += dt
-        // A silence, then sound: most likely the next track, for an app that doesn't say.
-        if (app.silentMs >= TRACK_GAP_MS && !app.named) forgetTrack(app)
+        // A silence, then sound: most likely the next track, for an app that doesn't say. Not
+        // after less than a track's worth of sound, though: what plays in short pieces with
+        // silences between would begin anew with each, and never get past its first half
+        // minute, in which nothing comes down.
+        if (app.silentMs >= TRACK_GAP_MS && !app.named && app.heardWhole >= GAP_TRACK_S) forgetTrack(app)
         app.silentMs = 0
         app.second = maxOf(app.second ?: sound, sound)
         app.secondMs += dt
@@ -426,10 +478,14 @@ class MusicBalance(
             app.heardWhole < INTRO_S -> Unit
             else -> {
                 // Down, slowly, as far as this track's loud parts as they are known so far.
-                // What was known of it from before holds for its first minute (its intro);
-                // after that the track speaks for itself, or one wrong memory would hold a
-                // radio station or an hour's mix down for good.
-                val before = app.known?.takeIf { app.heardWhole < KNOWN_HOLDS_S }
+                // What was known of it from before holds for its first minute (its intro),
+                // or for most of it where its app says how long it is (an intro of three
+                // minutes was turned up by 8 dB before its loud part otherwise); after that
+                // the track speaks for itself, or one wrong memory would hold a radio
+                // station or an hour's mix down for good.
+                val holds = app.lengthS?.let { (it * KNOWN_HOLDS_SHARE).coerceIn(KNOWN_HOLDS_S.toFloat(), KNOWN_HOLDS_MOST_S) }
+                    ?: KNOWN_HOLDS_S.toFloat()
+                val before = app.known?.takeIf { app.heardWhole < holds }
                 val to = maxOf(parts ?: sound, before ?: Float.NEGATIVE_INFINITY)
                 if (to < level) app.loud = maxOf(to, level - FALL_DB_PER_S * dt / 1000f)
             }
@@ -502,6 +558,10 @@ class MusicBalance(
 
     private fun forgetTrack(app: Background) {
         endHandLevel(app)
+        // A level set by hand a moment ago was set against the track that has ended: how far
+        // under that was, as well as it could be told, is the offset (see [setByHand]), and
+        // the next track is held by it.
+        app.pin = null
         app.heard.fill(0f)
         app.heardS = 0f
         app.heardWhole = 0
@@ -538,9 +598,9 @@ class MusicBalance(
             return null
         }
         val ended = learned(app)
-        // A track that was skipped part way through may only have shown its intro: it can
-        // say that this app's tracks get louder than was thought, not that they are quieter.
-        if (ended != null && (ended.whole || ended.loudDb > app.usual)) app.usual += USUAL_SHARE * (ended.loudDb - app.usual)
+        // Only a track heard through says how loud this app's tracks get: three skipped in
+        // their intros made the next one out to be 8 dB quieter than it was.
+        if (ended != null && ended.whole) app.usual += USUAL_SHARE * (ended.loudDb - app.usual)
         forgetTrack(app)
         app.named = key != null
         app.track = key
@@ -554,6 +614,22 @@ class MusicBalance(
     fun trackSoFar(pkg: String): Learned? = apps[pkg]?.let(::learned)
 
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
+        val estimate = primary
+        var followed = false
+        if (estimate != null && !pending && acquiredMs >= ACQUIRE_MS && primaryQuietMs >= PRIMARY_QUIET_MS &&
+            heardDb < estimate - PRIMARY_QUIET_DB && heardDb <= PRIMARY_MIN_DB
+        ) {
+            // As faint as sound gets, long after the last word, and standing still: the room
+            // the video was recorded in, with nobody speaking. That is as good as silence:
+            // the music stays where it is for as long as it would without any sound, and
+            // comes back up then. (Followed down, the music went from 21% to 2% while a
+            // speaker said nothing for 20 s, and was half a minute coming back.) Something
+            // that faint which goes up and down is a faint video, and is heard.
+            lowerMs += dt
+            if (lowerMs >= LOWER_SKIP_MS) moves(heardDb, dt)
+            followed = true
+            if (lowerMost - lowerLeast < LOWER_MOVES_DB) return
+        }
         for (app in apps.values) {
             app.free = false
             app.forNow = null
@@ -565,45 +641,125 @@ class MusicBalance(
         lastSound = sound
         val level = primary
         val known = heardAt != NEVER && now - heardAt in 0 until holdMs()
+        if (pending) {
+            pending = false
+            started()
+        }
         // Sound again after a silence longer than a pause in speech: likely something else.
-        if (known && now - heardAt >= REACQUIRE_GAP_MS) primaryStarted()
+        if (known && now - heardAt >= REACQUIRE_GAP_MS) {
+            // What it holds the music for is counted anew, from what was left: a sound of a
+            // second, 20 s after a long video ended, held it for another 30 otherwise.
+            soundedMs = (heardAt + holdMs() - now).coerceAtLeast(0)
+            started()
+        }
         when {
             level == null || !known -> {
-                // Something new plays: how loud the last one was says nothing about it.
-                primary = sound
-                primaryStarted()
+                // Something new plays. Its first reading is of a meter that is still filling
+                // and says little; it is taken to be no quieter than the last one was until
+                // more is heard.
+                primary = if (level == null) sound else maxOf(sound, level)
+                started()
+                prior = level
             }
-            // Its first seconds: found quickly, the music waits on it.
+            // The quiet before its first word (see below): nothing is made of it.
+            faint(heardDb) -> Unit
+            // Its first seconds: found quickly, the music waits on it. Quickly from afar, that
+            // is. Close under what is heard, the estimate goes up no faster than it comes
+            // down: it would end on the loudest word of the first sentence otherwise, and
+            // the music with it, too loud until the slow way down has put that right.
             acquiredMs < ACQUIRE_MS ->
-                primary = level + (sound - level) * share(dt, if (sound >= level) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
+                primary = level + (sound - level) * share(dt, if (sound - level > ACQUIRE_NEAR_DB) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
+            // Louder than it was taken to be when a level was set by hand a moment ago.
+            catchUpMs > 0 && sound > level -> {
+                primary = level + (sound - level) * share(dt, ACQUIRE_RISE_MS)
+                primaryQuietMs = 0
+                notLower()
+            }
             sound >= level -> {
                 primary = level + (sound - level) * share(dt, PRIMARY_RISE_MS)
                 primaryQuietMs = 0
+                notLower()
             }
             sound >= level - PRIMARY_QUIET_DB -> {
-                primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
+                if (sound >= level - LOWER_DB) {
+                    notLower()
+                } else {
+                    lowerMs += dt
+                    if (lowerMs >= LOWER_SKIP_MS) moves(heardDb, dt)
+                }
+                // Nothing as loud as the estimate for a while, and what there is goes up and
+                // down as speech does: a quieter video in the same player (after an
+                // advertisement, a jingle), which nobody announced. It is believed quickly;
+                // a room with nobody speaking stands still, and is followed as slowly as
+                // ever. (Without this the music was 18 dB over the quieter video at first,
+                // and more than 3 dB over it for 40 s.)
+                val quieter = lowerMs >= LOWER_MS && lowerMost - lowerLeast >= LOWER_MOVES_DB
+                primary = level + (sound - level) * share(dt, if (quieter) LOWER_FALL_MS else PRIMARY_FALL_MS)
                 primaryQuietMs = 0
             }
             else -> {
                 // A pause between sentences, or a quiet scene: believed only if it lasts.
+                if (!followed) {
+                    lowerMs += dt
+                    if (lowerMs >= LOWER_SKIP_MS) moves(heardDb, dt)
+                }
                 primaryQuietMs += dt
                 if (primaryQuietMs >= PRIMARY_QUIET_MS) primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
             }
         }
-        acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
-        startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
+        if (faint(heardDb)) {
+            // As faint as sound gets, and nothing else was heard of it yet: the room before a
+            // video's first word, far more often than the video. Its first seconds haven't
+            // begun: the music waits where it was last held, and how loud the video is, is
+            // looked for from its first real sound. (Counted as its first seconds, they were
+            // over by the first word after three seconds of this, and the music was gone
+            // for half a minute.)
+            faintMs += dt
+        } else {
+            acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
+            startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
+        }
+        catchUpMs = (catchUpMs - dt).coerceAtLeast(0)
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
+    }
+
+    /** Whether [heardDb] is still the quiet before the primary audio's first real sound (see [FAINT_MS]). */
+    private fun faint(heardDb: Float): Boolean = heardDb <= PRIMARY_MIN_DB && acquiredMs < FIRST_MS && faintMs < FAINT_MS
+
+    /** What was heard lately in a stretch under the estimate went from [lowerLeast] to [lowerMost]: each gives way slowly, so that it is the last seconds' and not a whole minute's. */
+    private fun moves(heardDb: Float, dt: Long) {
+        val gives = LOWER_FORGET_DB_PER_S * dt / 1000f
+        lowerMost = maxOf(heardDb, lowerMost - gives)
+        lowerLeast = minOf(heardDb, lowerLeast + gives)
+    }
+
+    private fun notLower() {
+        lowerMs = 0
+        lowerMost = Float.NEGATIVE_INFINITY
+        lowerLeast = Float.POSITIVE_INFINITY
     }
 
     /**
      * Another app has just started to play, or to play again: how loud the primary audio is
      * now is found as quickly as the first time, from what it was. Without this the music
      * would follow a new, quieter video only over many seconds, and step on it meanwhile.
+     *
+     * It begins with the player's first sound, not here: a player that gives no sound (a
+     * video on mute) would otherwise leave everything waiting for a first moment that never
+     * comes, and a louder song that started meanwhile wasn't taken down.
      */
     fun primaryStarted() {
+        pending = true
+    }
+
+    private fun started() {
+        prior = primary
+        notLower()
+        catchUpMs = 0
         acquiredMs = 0
         startedMs = 0
+        faintMs = 0
         primaryQuietMs = 0
         for (app in apps.values) {
             app.wait = app.gain != null
@@ -618,9 +774,14 @@ class MusicBalance(
      */
     fun forgetPrimary(now: Long) {
         primary = null
+        prior = null
+        pending = false
+        catchUpMs = 0
+        notLower()
         primaryQuietMs = 0
         acquiredMs = 0
         startedMs = 0
+        faintMs = 0
         soundedMs = 0
         heardAt = NEVER
         if (busy) graceUntil = now + GRACE_MS
@@ -723,12 +884,13 @@ class MusicBalance(
             p != null && m != null -> setOffset(app, p - m - gain)
         }
         // The primary audio has just got louder than it is taken to be (the estimate follows
-        // slowly): the user set this against what they hear now, so how loud that is, is
-        // found quickly again before the level becomes an offset. Otherwise the music would
+        // slowly): the user set this against what they hear now, so the estimate catches up
+        // with that quickly before the level becomes an offset. Otherwise the music would
         // climb by the difference over the next half minute.
         val sound = lastSound
-        if (p != null && sound != null && heardAt != NEVER && heardAt == lastAt && sound > p + REACQUIRE_DB) acquiredMs = 0
+        if (p != null && sound != null && heardAt != NEVER && heardAt == lastAt && sound > p + CATCH_UP_DB) catchUpMs = CATCH_UP_MS
         app.handLoud = null
+        app.pinnedMs = 0
         app.pin = gain
         app.forNow = null
         app.gain = gain
@@ -883,8 +1045,13 @@ class MusicBalance(
         const val MIN_OFFSET_DB = -60f
         const val MAX_OFFSET_DB = 100f
 
-        /** Sound at the last step this far above what the primary audio is taken to be, and a level set by hand has its loudness found anew (see [setByHand]). */
-        private const val REACQUIRE_DB = 4f
+        /**
+         * Sound at the last step this far above what the primary audio is taken to be, and a
+         * level set by hand has the estimate follow louder sound for this long as quickly as
+         * in a video's first seconds (see [setByHand]).
+         */
+        private const val CATCH_UP_DB = 4f
+        private const val CATCH_UP_MS = 1_500L
 
         /** The loudest a background app's reading is taken to be. */
         private const val LOUDEST_DB = 6f
@@ -897,7 +1064,8 @@ class MusicBalance(
 
         /**
          * An app that was turned down by hand keeps that relation as its offset when it is at
-         * least this far under the primary audio, found over this long of both playing.
+         * least this far under the primary audio, found over this long of both playing. A
+         * level set by hand while it is held takes as long to become its offset.
          */
         const val MIN_ADOPT_DB = 3f
         const val ADOPT_MS = 10_000L
@@ -949,14 +1117,21 @@ class MusicBalance(
         /** For this many seconds from its start a track doesn't bring the estimate down at all. */
         const val INTRO_S = 30
 
-        /** For how much of a track what was known of it from before stands, before what is heard of it does. */
+        /**
+         * For how much of a track what was known of it from before stands, before what is
+         * heard of it does: this many seconds, or this share of its length where its app
+         * says that, but no longer than the last.
+         */
         const val KNOWN_HOLDS_S = 60
+        const val KNOWN_HOLDS_SHARE = 0.6f
+        const val KNOWN_HOLDS_MOST_S = 300f
 
         /** How much of the way an app's usual loudness goes to each track that ends. */
         private const val USUAL_SHARE = 0.3f
 
-        /** A silence this long between sounds is the next track, for an app that doesn't name its tracks. */
+        /** A silence this long between sounds is the next track, for an app that doesn't name its tracks, after this many seconds of the one before. */
         const val TRACK_GAP_MS = 700L
+        const val GAP_TRACK_S = 45
 
         /** How fast a held app's gain moves: down at once, up slowly; and back up when let go. */
         const val DOWN_DB_PER_S = 30f
@@ -968,16 +1143,40 @@ class MusicBalance(
 
         /**
          * The primary audio's loudness: not gone by in its first moment where there is something
-         * better (see [tuck]), found within its first seconds, then slow both ways.
+         * better (see [tuck]), found within its first seconds, then slow both ways. Within
+         * those seconds the estimate goes up quickly only while what is heard is more than
+         * [ACQUIRE_NEAR_DB] above it; closer than that, as slowly as it comes down.
          */
         const val FIRST_MS = 500L
         const val ACQUIRE_MS = 3_000L
         const val ACQUIRE_RISE_MS = 300L
         const val ACQUIRE_FALL_MS = 1_500L
+        const val ACQUIRE_NEAR_DB = 6f
+
+        /**
+         * For this long, sound no louder than [PRIMARY_MIN_DB] at the very start of the primary
+         * audio is taken for the quiet before its first word: its first seconds begin with
+         * its first real sound. Longer than that, and it is what plays.
+         */
+        const val FAINT_MS = 15_000L
         const val PRIMARY_RISE_MS = 10_000L
         const val PRIMARY_FALL_MS = 15_000L
         const val PRIMARY_QUIET_DB = 15f
         const val PRIMARY_QUIET_MS = 4_000L
+
+        /**
+         * Nothing within [LOWER_DB] of the estimate for [LOWER_MS], while what is heard goes
+         * up and down by [LOWER_MOVES_DB] or more: a quieter video, followed down with
+         * [LOWER_FALL_MS] in place of [PRIMARY_FALL_MS] (see [hearPrimary]). How much it
+         * moves is taken from [LOWER_SKIP_MS] into such a stretch (the meter is still
+         * emptying before), over about the last few seconds ([LOWER_FORGET_DB_PER_S]).
+         */
+        const val LOWER_DB = 4f
+        const val LOWER_MS = 4_000L
+        const val LOWER_FALL_MS = 4_000L
+        const val LOWER_MOVES_DB = 8f
+        const val LOWER_SKIP_MS = 600L
+        const val LOWER_FORGET_DB_PER_S = 1.5f
 
         /** Silence this long before the primary audio sounds again, and it is found anew (see [primaryStarted]). */
         const val REACQUIRE_GAP_MS = 4_000L
@@ -985,9 +1184,11 @@ class MusicBalance(
         /**
          * For this long after the primary audio began, a background app isn't taken more than
          * [EARLY_DROP_DB] under where it was held under the last one; one that was never held
-         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this.
+         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this. (Twice as long
+         * was no better for a video that opens quietly, see [FAINT_MS], and left the music
+         * 4 dB over a quieter video for its first six seconds.)
          */
-        const val EARLY_MS = 6_000L
+        const val EARLY_MS = 3_000L
         const val EARLY_DROP_DB = 6f
         const val FIRST_ANCHOR_DB = 12f
 
