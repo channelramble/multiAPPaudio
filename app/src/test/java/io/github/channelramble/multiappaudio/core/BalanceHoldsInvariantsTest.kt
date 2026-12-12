@@ -35,16 +35,17 @@ class BalanceHoldsInvariantsTest {
                         if (r.nextInt(6) == 0) HELD[r.nextInt(HELD.size)] else -50f + r.nextFloat() * 60f
                     }
                 }
-                probe.check(own, background, holds)?.let { fail("seed $seed, change $n: $it (own levels $own, background apps $background, held $holds)") }
+                probe.check(own, background, holds)?.let {
+                    fail("seed $seed, change $n: $it (own levels $own, background apps $background, held $holds)")
+                }
             }
         }
     }
 
     /**
      * REPRODUCES: a hold of NaN goes through AppVolumes.gainFor as NaN (minOf(NaN, level) is
-     * NaN), is sent to the effect as its gain at every step (no difference from NaN is "too
-     * small to hear"), and AppVolumes.dbToPercent(NaN), which the service uses on every hold
-     * for the screens, throws. The engine only gives NaN for hostile input (see
+     * NaN), and is sent to the effect as its gain at every step (no difference from NaN is "too
+     * small to hear"). The engine only gives NaN for hostile input (see
      * MusicBalanceInvariantsFoundTest), so this is the second fence, not a way to it.
      */
     @Ignore("defect: AppVolumes.gainFor passes a hold of NaN on as the gain to play at")
@@ -55,6 +56,17 @@ class BalanceHoldsInvariantsTest {
         volumes.balanced = setOf("music")
         volumes.applyHolds(mapOf("music" to Float.NaN))
         assertEquals(-3f, volumes.gainFor("music"))
+    }
+
+    /**
+     * REPRODUCES: AppVolumes.dbToPercent(NaN) throws (Double.roundToInt does). The service
+     * calls it on every hold, for the screens, right after it has put the holds on: with a
+     * hold of NaN every step would end there.
+     */
+    @Ignore("defect: AppVolumes.dbToPercent(NaN) throws")
+    @Test
+    fun aGainThatIsNoNumberHasAPercentAllTheSame() {
+        assertEquals(100, AppVolumes.dbToPercent(Float.NaN))
     }
 
     /** Two sounds at once are never quieter than the louder one, and no more than 3 dB louder. */

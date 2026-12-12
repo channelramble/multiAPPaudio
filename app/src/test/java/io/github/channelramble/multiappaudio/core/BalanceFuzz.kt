@@ -8,7 +8,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /*
- * What the invariant tests of Music balance are built from (MusicBalanceInvariantsTest and its
+ * What the invariant tests of Music balance are built from (PatchedBalanceInvariantsTest and its
  * neighbours): calls into the engine as data ([Op]), so that a sequence can be made from a seed,
  * replayed, cut down and printed; a runner that makes each call and checks what must hold after
  * every one ([BalanceRun]); a generator of sequences ([BalanceGen]); and AppVolumes with effects
@@ -18,10 +18,10 @@ import kotlin.math.min
  * sequence, and the same sequence the same result.
  */
 
-/** One call into MusicBalance, or something that happens around it. Times are relative, so a sequence stays valid when calls are cut out of it. */
+/** One call into PatchedBalance, or something that happens around it. Times are relative, so a sequence stays valid when calls are cut out of it. */
 internal sealed interface Op {
 
-    /** One background app in a step: see MusicBalance.Sound. */
+    /** One background app in a step: see PatchedBalance.Sound. */
     data class Play(val pkg: String, val level: Float?, val own: Float = 0f, val measured: Boolean = true)
 
     /** [after] ms after the last call, a step with [apps] playing and [primary] read from everything else. */
@@ -91,8 +91,8 @@ internal object Rule {
     const val HOLDING = "5c holding implies held, under something heard within HOLD_MS"
     const val HOLDS = "5d holds() is exactly the apps that are held, and busy says whether there are any"
     const val SLEW = "6b a step moves a hold no further than its rates allow for the time it stands for"
-    const val TRACK = "7 what trackChanged returns"
-    const val RESTART = "9 a restart holds the same apps at the same gains"
+    const val TRACK = "7 what trackChanged and trackSoFar return"
+    const val RESTART = "9 a restart holds the same apps, each where it was last held under something and no higher than it was"
     const val RETURNED = "10 a step returns exactly where each app in it is held"
     const val BEGINS = "11 a hold only begins under primary audio heard within HOLD_MS, for an app whose loudness is known and that has an offset"
     const val KEPT = "12 a held app isn't let go within MIN_HOLD_MS of the primary's last sound"
@@ -105,22 +105,24 @@ internal object Rule {
 }
 
 /**
- * Makes calls on a MusicBalance and throws [Broken] at the first rule one of them breaks.
+ * Makes calls on a PatchedBalance and throws [Broken] at the first rule one of them breaks.
  *
  * [strict]: the input is sane (finite levels within a few hundred dB, own levels a control can
  * set, a clock that never goes back), so every rule applies. Without it only the rules that hold
- * whatever comes in are checked: nothing throws, and the views of what is held agree.
+ * whatever comes in are checked: nothing throws, and the views of what is held agree. It can
+ * be set later: a run of hostile calls then goes on as a sane one, of which every rule holds
+ * if the hostile ones left nothing behind.
  * [volumes]: what is held is also put on through an AppVolumes after every step.
  */
 internal class BalanceRun(
-    start: Start, private val strict: Boolean = true, volumes: Boolean = false,
+    start: Start, var strict: Boolean = true, volumes: Boolean = false,
     /** How often each thing worth reaching was reached, by name: says how deep the sequences get. */
     private val seen: MutableMap<String, Int>? = null,
     /** Whether this is the second of two runs of one sequence, the one [Op.Louder] makes louder. */
     private val twin: Boolean = false,
 ) {
 
-    var engine = MusicBalance(start.offsets, start.last, start.held)
+    var engine = PatchedBalance(start.offsets, start.last, start.held)
         private set
     var now = start.at
         private set
@@ -162,10 +164,6 @@ internal class BalanceRun(
     private val probe = if (volumes) VolumesProbe() else null
     private var louder: Op.Louder? = null
 
-    /** How many restarts found an app on its way back up, which a restart puts back down (see the tests). */
-    var restartsOnTheWayUp = 0
-        private set
-
     init {
         settle(first = true)
         if (strict) for ((pkg, gain) in holds) {
@@ -203,9 +201,11 @@ internal class BalanceRun(
                 freed -= op.pkgs.toSet()
                 settle()
                 if (strict) {
-                    val moved = op.pkgs.filter { it in known && wasHolds[it] == null && wasOffsets[it] != null && wasLast[it] != null }
+                    val moved = op.pkgs.filter { pkg -> pkg in known && wasOffsets[pkg] != null && wasLast[pkg] != null && wasHolds[pkg].let { it == null || it > wasLast.getValue(pkg) } }
                     if (moved.isNotEmpty()) saw("an app primed where it was last held")
-                    for (pkg in moved) need(same(holds[pkg], wasLast[pkg]), Rule.FRAME) { "primed, $pkg is at ${holds[pkg]}, last held at ${wasLast[pkg]}" }
+                    for (pkg in moved) {
+                        need(same(holds[pkg], wasLast[pkg]), Rule.FRAME) { "primed, $pkg is at ${holds[pkg]}, last held at ${wasLast[pkg]}" }
+                    }
                     unchanged("prime", holdsBut = moved)
                 }
             }
@@ -220,17 +220,20 @@ internal class BalanceRun(
                 if (strict) {
                     unchanged("forgetPrimary")
                     need(!engine.heardWithin(now, Long.MAX_VALUE), Rule.FRAME) { "the primary was forgotten and still counts as heard" }
-                    for (pkg in known) need(!engine.holding(pkg, now), Rule.FRAME) { "the primary was forgotten and $pkg still counts as held under it" }
+                    for (pkg in known) {
+                        need(!engine.holding(pkg, now), Rule.FRAME) { "the primary was forgotten and $pkg still counts as held under it" }
+                    }
                 }
             }
             is Op.SetByHand -> {
                 engine.setByHand(op.pkg, op.gain)
-                known += op.pkg
+                // A gain that is no number may be turned away before the app is so much as noted.
+                if (!op.gain.isNaN() || engine.held(op.pkg) != null) known += op.pkg
                 freed -= op.pkg
                 settle()
                 saw(if (wasHolds[op.pkg] != null) "a held app set by hand" else "an app at its own level set by hand")
                 if (strict) {
-                    val gain = op.gain.coerceIn(MusicBalance.MIN_GAIN_DB, MusicBalance.MAX_GAIN_DB)
+                    val gain = op.gain.coerceIn(PatchedBalance.MIN_GAIN_DB, PatchedBalance.MAX_GAIN_DB)
                     need(same(holds[op.pkg], gain), Rule.FRAME) { "set by hand to ${op.gain}, ${op.pkg} is at ${holds[op.pkg]}" }
                     need(same(last[op.pkg], gain), Rule.FRAME) { "set by hand to ${op.gain}, ${op.pkg} was last held at ${last[op.pkg]}" }
                     unchanged("setByHand", holdsBut = listOf(op.pkg), lastBut = listOf(op.pkg))
@@ -243,7 +246,7 @@ internal class BalanceRun(
                 if (holds[op.pkg] != null) jumps += op.pkg
                 if (holds[op.pkg] != null) saw("a held app's offset reset")
                 if (strict) {
-                    need(offsets[op.pkg] == MusicBalance.DEFAULT_OFFSET_DB, Rule.FRAME) { "reset, the offset of ${op.pkg} is ${offsets[op.pkg]}" }
+                    need(offsets[op.pkg] == PatchedBalance.DEFAULT_OFFSET_DB, Rule.FRAME) { "reset, the offset of ${op.pkg} is ${offsets[op.pkg]}" }
                     unchanged("resetOffset", offsetsBut = listOf(op.pkg))
                 }
             }
@@ -300,23 +303,23 @@ internal class BalanceRun(
         val more = louder
         val op = if (more == null) asGiven else asGiven.copy(
             apps = asGiven.apps.map {
-                if (it.pkg in more.pkgs && it.level != null && it.level > MusicBalance.GATE_DB) it.copy(level = it.level + more.db) else it
+                if (it.pkg in more.pkgs && it.level != null && it.level > PatchedBalance.GATE_DB) it.copy(level = it.level + more.db) else it
             },
         )
         now += op.after
-        val running = lastStepAt != NEVER && now - lastStepAt in 0..MusicBalance.MAX_STEP_MS
+        val running = lastStepAt != NEVER && now - lastStepAt in 0..PatchedBalance.MAX_STEP_MS
         val dt = if (running) now - lastStepAt else 0L
         lastStepAt = now
-        val background = LinkedHashMap<String, MusicBalance.Sound>()
+        val background = LinkedHashMap<String, PatchedBalance.Sound>()
         for (p in op.apps) {
-            background[p.pkg] = MusicBalance.Sound(p.level, p.own, p.measured)
+            background[p.pkg] = PatchedBalance.Sound(p.level, p.own, p.measured)
             known += p.pkg
             own[p.pkg] = p.own
         }
         val gains = engine.step(now, background, op.primary)
-        if (op.primary != null && op.primary > MusicBalance.PRIMARY_GATE_DB) freed.clear()
+        if (op.primary != null && op.primary > PatchedBalance.PRIMARY_GATE_DB) freed.clear()
         for (p in op.apps) {
-            if (p.level != null && p.level > MusicBalance.GATE_DB) {
+            if (p.level != null && p.level > PatchedBalance.GATE_DB) {
                 sounded += p.pkg
                 trackHeardMs[p.pkg] = (trackHeardMs[p.pkg] ?: 0L) + dt
             }
@@ -338,7 +341,7 @@ internal class BalanceRun(
         for (p in op.apps) {
             val gain = gains[p.pkg]
             val was = wasHolds[p.pkg]
-            val sounding = p.level != null && p.level > MusicBalance.GATE_DB
+            val sounding = p.level != null && p.level > PatchedBalance.GATE_DB
             val what = "${p.pkg} (own ${p.own}, level ${p.level}, was at $was, $dt ms on)"
             if (seen != null) {
                 if (was == null && gain != null) saw("a hold begun in a step")
@@ -352,7 +355,7 @@ internal class BalanceRun(
                 if (offset != null && offset != wasOffsets[p.pkg]) {
                     saw(
                         when {
-                            offset == MusicBalance.DEFAULT_OFFSET_DB -> "an offset set to the default"
+                            offset == PatchedBalance.DEFAULT_OFFSET_DB -> "an offset set to the default"
                             p.own < 0f && wasOffsets[p.pkg] == null -> "an offset taken from how the app was turned down by hand"
                             else -> "an offset taken from a level set by hand"
                         },
@@ -365,7 +368,7 @@ internal class BalanceRun(
                 if (was == null || was <= p.own) {
                     need(gain <= p.own, Rule.ABOVE_OWN) { "$what is held at $gain" }
                 } else {
-                    need(gain <= max(p.own, was - MusicBalance.DOWN_DB_PER_S * seconds) + EPS, Rule.ABOVE_OWN) { "$what is held at $gain" }
+                    need(gain <= max(p.own, was - PatchedBalance.DOWN_DB_PER_S * seconds) + EPS, Rule.ABOVE_OWN) { "$what is held at $gain" }
                 }
             }
             if (p.own > AppVolumes.MIN_DB) {
@@ -373,9 +376,9 @@ internal class BalanceRun(
                 val from = min(was ?: p.own, p.own)
                 val to = min(gain ?: p.own, p.own)
                 if (!(p.pkg in jumped || (!sounding && p.measured))) {
-                    val up = max(MusicBalance.UP_DB_PER_S, MusicBalance.RELEASE_DB_PER_S) * seconds + EPS
+                    val up = max(PatchedBalance.UP_DB_PER_S, PatchedBalance.RELEASE_DB_PER_S) * seconds + EPS
                     need(to - from <= up, Rule.SLEW) { "$what went up to $gain: ${to - from} dB, more than $up" }
-                    val down = MusicBalance.DOWN_DB_PER_S * seconds + EPS
+                    val down = PatchedBalance.DOWN_DB_PER_S * seconds + EPS
                     need(from - to <= down, Rule.SLEW) { "$what went down to $gain: ${from - to} dB, more than $down" }
                 }
             } else if (gain != null) {
@@ -383,22 +386,22 @@ internal class BalanceRun(
                 need(gain <= max(0f, was ?: 0f), Rule.ABOVE_OWN) { "$what, muted, is held at $gain" }
             }
             if (was == null && gain != null) {
-                need(engine.heardWithin(now, MusicBalance.HOLD_MS), Rule.BEGINS) { "$what is held at $gain with nothing heard" }
+                need(engine.heardWithin(now, PatchedBalance.HOLD_MS), Rule.BEGINS) { "$what is held at $gain with nothing heard" }
                 need(p.pkg in sounded, Rule.BEGINS) { "$what is held at $gain, and nothing is known of how loud it is" }
                 need(offsets[p.pkg] != null, Rule.BEGINS) { "$what is held at $gain and has no offset" }
             }
             if (was != null && gain == null) {
-                need(!engine.heardWithin(now, MusicBalance.MIN_HOLD_MS), Rule.KEPT) { "$what was let go" }
+                need(!engine.heardWithin(now, PatchedBalance.MIN_HOLD_MS), Rule.KEPT) { "$what was let go" }
             }
         }
         for (pkg in known) {
             if (pkg in background) continue
-            need(same(holds[pkg], wasHolds[pkg]) || (holds[pkg] == null && !engine.heardWithin(now, MusicBalance.MIN_HOLD_MS)), Rule.FRAME) {
+            need(same(holds[pkg], wasHolds[pkg]) || (holds[pkg] == null && !engine.heardWithin(now, PatchedBalance.MIN_HOLD_MS)), Rule.FRAME) {
                 "a step without $pkg moved it from ${wasHolds[pkg]} to ${holds[pkg]}"
             }
         }
         unchanged("a step", holdsBut = known, offsetsBut = background.keys, lastBut = background.keys)
-        need(!engine.hurry || op.apps.any { it.level != null && it.level > MusicBalance.GATE_DB && gains[it.pkg] != null }, Rule.HURRY) {
+        need(!engine.hurry || op.apps.any { it.level != null && it.level > PatchedBalance.GATE_DB && gains[it.pkg] != null }, Rule.HURRY) {
             "hurry with $gains for ${op.apps}"
         }
         probe?.check(own, known, holds)?.let { throw Broken(Rule.VOLUMES, it) }
@@ -436,22 +439,26 @@ internal class BalanceRun(
             need(ended == null, Rule.TRACK) { "the same track named again returned ${ended?.show()}" }
             need(engine.summary(now) == text, Rule.TRACK) { "the same track named again changed\n$text\nto\n${engine.summary(now)}" }
             val after = engine.trackSoFar(op.pkg)
-            need(after?.key == soFar?.key && after?.loudDb == soFar?.loudDb, Rule.TRACK) { "the same track named again: ${soFar?.show()} became ${after?.show()}" }
+            need(after?.key == soFar?.key && after?.loudDb == soFar?.loudDb, Rule.TRACK) {
+                "the same track named again: ${soFar?.show()} became ${after?.show()}"
+            }
         } else {
-            need(engine.trackSoFar(op.pkg) == null, Rule.TRACK) { "a track that has only just begun is already known: ${engine.trackSoFar(op.pkg)?.show()}" }
+            need(engine.trackSoFar(op.pkg) == null, Rule.TRACK) {
+                "a track that has only just begun is already known: ${engine.trackSoFar(op.pkg)?.show()}"
+            }
         }
     }
 
     /** What is said to have been heard of [pkg]'s track. */
-    private fun learned(pkg: String, heard: MusicBalance.Learned, from: String) {
+    private fun learned(pkg: String, heard: PatchedBalance.Learned, from: String) {
         val what = "$from for $pkg gave ${heard.show()}"
         need(heard.loudDb.isFinite(), Rule.TRACK) { what }
-        need(heard.loudDb in MusicBalance.HEARD_MIN_DB..LOUDEST_LEARNED_DB, Rule.TRACK) { what }
+        need(heard.loudDb in PatchedBalance.HEARD_MIN_DB..LOUDEST_LEARNED_DB, Rule.TRACK) { what }
         need(heard.key == trackKey[pkg], Rule.TRACK) { "$what, its track is ${trackKey[pkg]}" }
         val seconds = (trackHeardMs[pkg] ?: 0L) / 1000
-        need(seconds >= MusicBalance.MIN_TRACK_S, Rule.TRACK) { "$what after $seconds s of it at the most" }
+        need(seconds >= PatchedBalance.MIN_TRACK_S, Rule.TRACK) { "$what after $seconds s of it at the most" }
         if (heard.whole) {
-            val enough = trackLength[pkg]?.times(MusicBalance.WHOLE_SHARE) ?: MusicBalance.WHOLE_S
+            val enough = trackLength[pkg]?.times(PatchedBalance.WHOLE_SHARE) ?: PatchedBalance.WHOLE_S
             need(seconds >= enough, Rule.TRACK) { "$what, whole, after $seconds s at the most of ${trackLength[pkg]} s" }
         }
     }
@@ -460,20 +467,21 @@ internal class BalanceRun(
         val savedOffsets = engine.offsets()
         val savedLast = engine.last()
         val savedHolds = engine.holds()
-        val fresh = MusicBalance(savedOffsets, savedLast, savedHolds.keys)
+        val fresh = PatchedBalance(savedOffsets, savedLast, savedHolds.keys)
         if (strict) {
             need(fresh.holds().keys == savedHolds.keys, Rule.RESTART) { "held ${savedHolds.keys} before, ${fresh.holds().keys} after" }
             for ((pkg, gain) in savedHolds) {
                 // An app on its way back up is put back where it was last held under something:
                 // only that is saved. Never above where it was (see the tests for what is heard).
                 val to = fresh.held(pkg)
-                need(same(to, savedLast[pkg]) && to != null && to <= gain, Rule.RESTART) { "$pkg was at $gain (last ${savedLast[pkg]}) before, at $to after" }
-                if (to != null && to < gain) restartsOnTheWayUp++
+                need(same(to, savedLast[pkg]) && to != null && to <= gain, Rule.RESTART) {
+                    "$pkg was at $gain (last ${savedLast[pkg]}) before, at $to after"
+                }
                 saw(if (to != null && to < gain) "a restart that finds an app on its way back up" else "a restart that finds an app held")
             }
             need(fresh.last() == savedLast, Rule.RESTART) { "last was $savedLast before, ${fresh.last()} after" }
             // An offset of exactly the first test builds' default is taken for theirs (see the tests).
-            val expected = savedOffsets.mapValues { if (it.value == OLD_DEFAULT_OFFSET_DB) MusicBalance.DEFAULT_OFFSET_DB else it.value }
+            val expected = savedOffsets.mapValues { if (it.value == OLD_DEFAULT_OFFSET_DB) PatchedBalance.DEFAULT_OFFSET_DB else it.value }
             need(fresh.offsets() == expected, Rule.RESTART) { "offsets were $savedOffsets before, ${fresh.offsets()} after" }
             need(fresh.changed == (expected != savedOffsets), Rule.RESTART) { "a new engine with $savedOffsets says changed = ${fresh.changed}" }
         }
@@ -507,23 +515,23 @@ internal class BalanceRun(
             val holding = engine.holding(pkg, now)
             need(!holding || held != null, Rule.HOLDING) { "holding($pkg) with nothing held" }
             if (!strict) continue
-            need(!holding || engine.heardWithin(now, MusicBalance.HOLD_MS), Rule.HOLDING) { "holding($pkg) with nothing heard within HOLD_MS" }
+            need(!holding || engine.heardWithin(now, PatchedBalance.HOLD_MS), Rule.HOLDING) { "holding($pkg) with nothing heard within HOLD_MS" }
             need(pkg !in freed || (held == null && !holding), Rule.FREED) { "$pkg was let go by hand and is held at $held (holding: $holding)" }
         }
         if (!strict) return
         for ((pkg, gain) in holds) {
             need(gain.isFinite(), Rule.FINITE) { "$pkg is held at $gain" }
-            need(gain in MusicBalance.MIN_GAIN_DB..MusicBalance.MAX_GAIN_DB, Rule.RANGE) { "$pkg is held at $gain" }
+            need(gain in PatchedBalance.MIN_GAIN_DB..PatchedBalance.MAX_GAIN_DB, Rule.RANGE) { "$pkg is held at $gain" }
             val under = last[pkg]
             need(under != null && gain >= under, Rule.UNDER_LAST) { "$pkg is held at $gain, last held under something at $under" }
         }
         for ((pkg, offset) in offsets) {
             need(offset.isFinite(), Rule.FINITE) { "the offset of $pkg is $offset" }
-            need(offset in MusicBalance.MIN_OFFSET_DB..MusicBalance.MAX_OFFSET_DB, Rule.OFFSETS) { "the offset of $pkg is $offset" }
+            need(offset in PatchedBalance.MIN_OFFSET_DB..PatchedBalance.MAX_OFFSET_DB, Rule.OFFSETS) { "the offset of $pkg is $offset" }
         }
         for ((pkg, gain) in last) {
             need(gain.isFinite(), Rule.FINITE) { "$pkg was last held at $gain" }
-            need(gain in MusicBalance.MIN_GAIN_DB..MusicBalance.MAX_GAIN_DB, Rule.LAST) { "$pkg was last held at $gain" }
+            need(gain in PatchedBalance.MIN_GAIN_DB..PatchedBalance.MAX_GAIN_DB, Rule.LAST) { "$pkg was last held at $gain" }
         }
         need(first || offsets == wasOffsets || engine.changed, Rule.CHANGED) { "offsets went from $wasOffsets to $offsets and changed is false" }
         if (calls++ % TEXT_EVERY == 0) texts()
@@ -545,9 +553,15 @@ internal class BalanceRun(
         lastBut: Collection<String> = emptyList(),
     ) {
         for (pkg in known) {
-            if (pkg !in holdsBut) need(same(holds[pkg], wasHolds[pkg]), Rule.FRAME) { "$what moved $pkg from ${wasHolds[pkg]} to ${holds[pkg]}" }
-            if (pkg !in offsetsBut) need(same(offsets[pkg], wasOffsets[pkg]), Rule.FRAME) { "$what changed the offset of $pkg from ${wasOffsets[pkg]} to ${offsets[pkg]}" }
-            if (pkg !in lastBut) need(same(last[pkg], wasLast[pkg]), Rule.FRAME) { "$what changed where $pkg was last held from ${wasLast[pkg]} to ${last[pkg]}" }
+            if (pkg !in holdsBut) {
+                need(same(holds[pkg], wasHolds[pkg]), Rule.FRAME) { "$what moved $pkg from ${wasHolds[pkg]} to ${holds[pkg]}" }
+            }
+            if (pkg !in offsetsBut) {
+                need(same(offsets[pkg], wasOffsets[pkg]), Rule.FRAME) { "$what changed the offset of $pkg from ${wasOffsets[pkg]} to ${offsets[pkg]}" }
+            }
+            if (pkg !in lastBut) {
+                need(same(last[pkg], wasLast[pkg]), Rule.FRAME) { "$what changed where $pkg was last held from ${wasLast[pkg]} to ${last[pkg]}" }
+            }
         }
     }
 
@@ -560,7 +574,7 @@ internal class BalanceRun(
         /** How many calls apart the texts are looked at. */
         private const val TEXT_EVERY = 16
 
-        /** What the first test builds saved as every app's offset (MusicBalance keeps it private). */
+        /** What the first test builds saved as every app's offset (PatchedBalance keeps it private). */
         const val OLD_DEFAULT_OFFSET_DB = 6f
 
         /**
@@ -703,7 +717,7 @@ internal fun Float?.show(): String = when {
     else -> "${this}f"
 }
 
-internal fun MusicBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
+internal fun PatchedBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
 
 internal fun Op.show(): String = when (this) {
     is Op.Step -> "step +$after ms, primary ${primary.show()}" + apps.joinToString("") {
@@ -719,7 +733,10 @@ internal fun Op.show(): String = when (this) {
     is Op.ResetOffset -> "resetOffset($pkg)"
     is Op.Release -> "release($pkg)"
     Op.ReleaseAll -> "releaseAll()"
-    is Op.TrackChanged -> "trackChanged($pkg, ${key?.let { if (it.length > 12) "a key of ${it.length} characters" else "\"$it\"" }}, known ${known.show()}, length $lengthMs)"
+    is Op.TrackChanged -> {
+        val name = key?.let { if (it.length > 12) "a key of ${it.length} characters" else "\"$it\"" }
+        "trackChanged($pkg, $name, known ${known.show()}, length $lengthMs)"
+    }
     is Op.TrackSoFar -> "trackSoFar($pkg)"
     Op.Restart -> "restart from offsets(), last(), holds().keys"
     Op.Saved -> "changed = false"
@@ -729,10 +746,11 @@ internal fun Op.show(): String = when (this) {
 /**
  * Sequences of calls from a seed. Each sequence has its own temper: how often what plays
  * changes, how often something other than a step happens, how often time jumps; from long
- * steady sessions to noise. [wild]: hostile values among them (NaN, infinities, a clock that
- * runs backwards, absurd levels, odd names).
+ * steady sessions to noise. [wild]: hostile values among them (NaN, infinities, absurd levels
+ * and gains, odd names), for as long as it is set; [clocks]: and a clock that runs backwards
+ * or jumps to either end of time.
  */
-internal class BalanceGen(private val r: Random, private val wild: Boolean = false) {
+internal class BalanceGen(private val r: Random, var wild: Boolean = false, private val clocks: Boolean = wild) {
 
     private class Voice(var playing: Boolean, var level: Float?, var own: Float, var measured: Boolean)
 
@@ -796,14 +814,16 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
         else -> 20_000L + r.nextInt(400_000)
     }
 
+    /** What names a track. An odd name is still a name: sane sequences have one now and then, hostile ones often. */
     private fun key(): String? = when {
-        wild && r.nextInt(6) == 0 -> ODD_NAMES[r.nextInt(ODD_NAMES.size)]
+        r.nextInt(if (wild) 6 else 40) == 0 -> ODD_NAMES[r.nextInt(ODD_NAMES.size)]
         r.nextInt(5) == 0 -> null
         else -> KEYS[r.nextInt(KEYS.size)]
     }
 
+    /** The app a call is for: one that plays as a rule, sometimes one no step ever has. */
     private fun app(): String = when {
-        wild && r.nextInt(8) == 0 -> ODD_NAMES[r.nextInt(ODD_NAMES.size)]
+        r.nextInt(if (wild) 8 else 60) == 0 -> ODD_NAMES[r.nextInt(ODD_NAMES.size)]
         r.nextInt(12) == 0 -> STRANGER
         else -> pkgs[r.nextInt(pkgs.size)]
     }
@@ -811,7 +831,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
     private fun some(): List<String> = (pkgs + STRANGER).filter { r.nextBoolean() }
 
     /** How long until the next call: a step's 200 ms or 50 ms as a rule, anything now and then. */
-    fun after(): Long = if (r.nextFloat() >= gaps) (if (r.nextInt(5) == 0) 50L else 200L) else when (r.nextInt(if (wild) 15 else 12)) {
+    fun after(): Long = if (r.nextFloat() >= gaps) (if (r.nextInt(5) == 0) 50L else 200L) else when (r.nextInt(if (wild && clocks) 15 else 12)) {
         0 -> 0L
         1 -> 1L + r.nextInt(199)
         2, 3 -> 201L + r.nextInt(1_800) // still one run of steps
@@ -836,7 +856,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
             if (r.nextInt(3) != 0) offsets[pkg] = if (wild && r.nextInt(5) == 0) hostile() else when (r.nextInt(8)) {
                 0 -> BalanceRun.OLD_DEFAULT_OFFSET_DB
                 1 -> pick(OFFSET_EDGES)
-                else -> between(MusicBalance.MIN_OFFSET_DB, 25f)
+                else -> between(PatchedBalance.MIN_OFFSET_DB, 25f)
             }
             if (r.nextInt(3) != 0) last[pkg] = if (wild && r.nextInt(5) == 0) hostile() else when (r.nextInt(8)) {
                 0 -> pick(HAND_EDGES)
@@ -866,7 +886,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
     /** Something other than a step. */
     fun event(): Op {
         val pkg = app()
-        if (wild && r.nextInt(12) == 0) return Op.ClockSet(CLOCKS[r.nextInt(CLOCKS.size)])
+        if (wild && clocks && r.nextInt(12) == 0) return Op.ClockSet(CLOCKS[r.nextInt(CLOCKS.size)])
         return when (r.nextInt(18)) {
             0, 1 -> Op.Prime(some())
             2 -> Op.PrimaryStarted
@@ -880,7 +900,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
             14 -> Op.Restart
             15 -> Op.Saved
             16 -> Op.Wait(after())
-            else -> Op.Ask(r.nextInt(8), pkg, ASK_AT[r.nextInt(if (wild) ASK_AT.size else SANE_ASKS)], ASK_AT[r.nextInt(ASK_AT.size)])
+            else -> Op.Ask(r.nextInt(8), pkg, ASK_AT[r.nextInt(if (wild && clocks) ASK_AT.size else SANE_ASKS)], ASK_AT[r.nextInt(ASK_AT.size)])
         }
     }
 
@@ -913,7 +933,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
     /**
      * One run of steps, none further apart than a step ever is, with the primary sounding for
      * a while and silent for a while by turns: silent either too briefly for anything to be
-     * let go (under [MusicBalance.MIN_HOLD_MS]) or for so long that everything has come all the
+     * let go (under [PatchedBalance.MIN_HOLD_MS]) or for so long that everything has come all the
      * way back up ([ALL_THE_WAY_UP_MS]). So the primary never comes back to find an app half
      * way up (see [pairBroken] for why that matters there).
      */
@@ -944,7 +964,17 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
         return ops
     }
 
-    fun ops(count: Int): List<Op> = ArrayList<Op>(count).also { while (it.size < count) it += next() }
+    /**
+     * [count] calls. Now and then they begin with the track each app plays, as the service
+     * tells the engine when an app becomes a background app: without a name, no track is
+     * ever learned.
+     */
+    fun ops(count: Int): List<Op> {
+        val ops = ArrayList<Op>(count)
+        if (r.nextInt(3) == 0) for (pkg in pkgs) ops += Op.TrackChanged(pkg, KEYS[r.nextInt(KEYS.size)], knownLoud(), length())
+        while (ops.size < count) ops += next()
+        return ops
+    }
 
     companion object {
         val APPS = listOf("music", "radio", "talk")
@@ -960,34 +990,34 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
 
         /** Around the gate below which a background app doesn't sound. */
         private val MUSIC_EDGES = floatArrayOf(
-            MusicBalance.GATE_DB, Math.nextUp(MusicBalance.GATE_DB), Math.nextDown(MusicBalance.GATE_DB), -59.9f, -60.1f, -59f, -61f, -65f,
+            PatchedBalance.GATE_DB, Math.nextUp(PatchedBalance.GATE_DB), Math.nextDown(PatchedBalance.GATE_DB), -59.9f, -60.1f, -59f, -61f, -65f,
         )
 
         /** Around the gate below which the primary doesn't sound, and the faintest it is taken to be. */
         private val PRIMARY_EDGES = floatArrayOf(
-            MusicBalance.PRIMARY_GATE_DB, Math.nextUp(MusicBalance.PRIMARY_GATE_DB), Math.nextDown(MusicBalance.PRIMARY_GATE_DB),
-            -64.9f, -65.1f, -60f, MusicBalance.PRIMARY_MIN_DB, -44.9f, -45.1f,
+            PatchedBalance.PRIMARY_GATE_DB, Math.nextUp(PatchedBalance.PRIMARY_GATE_DB), Math.nextDown(PatchedBalance.PRIMARY_GATE_DB),
+            -64.9f, -65.1f, -60f, PatchedBalance.PRIMARY_MIN_DB, -44.9f, -45.1f,
         )
         private val EXTREMES = floatArrayOf(-200f, 0f, 20f, -95f, 3f, -0f)
-        private val SOUND_EDGES = floatArrayOf(Math.nextUp(MusicBalance.PRIMARY_GATE_DB), -64.9f, -60f, MusicBalance.PRIMARY_MIN_DB, 0f, 20f)
+        private val SOUND_EDGES = floatArrayOf(Math.nextUp(PatchedBalance.PRIMARY_GATE_DB), -64.9f, -60f, PatchedBalance.PRIMARY_MIN_DB, 0f, 20f)
 
         /**
          * After this long without the primary, with steps going on, nothing is held any more:
          * the longest it is held for, and the longest way back up at the speed of that.
          */
-        const val ALL_THE_WAY_UP_MS = MusicBalance.HOLD_MS + MusicBalance.GRACE_MS +
-            ((MusicBalance.MAX_GAIN_DB - MusicBalance.MIN_GAIN_DB) / MusicBalance.RELEASE_DB_PER_S * 1000).toLong() + 2_000L
+        const val ALL_THE_WAY_UP_MS = PatchedBalance.HOLD_MS + PatchedBalance.GRACE_MS +
+            ((PatchedBalance.MAX_GAIN_DB - PatchedBalance.MIN_GAIN_DB) / PatchedBalance.RELEASE_DB_PER_S * 1000).toLong() + 2_000L
 
         /** Readings that are no sound, said oddly. */
         private val NO_SOUND = floatArrayOf(Float.NaN, Float.NEGATIVE_INFINITY, -Float.MAX_VALUE)
         private val OWN_EDGES = floatArrayOf(
-            MusicBalance.MIN_GAIN_DB, AppVolumes.MAX_DB, AppVolumes.percentToDb(99), AppVolumes.percentToDb(101), -80f, -0f,
+            PatchedBalance.MIN_GAIN_DB, AppVolumes.MAX_DB, AppVolumes.percentToDb(99), AppVolumes.percentToDb(101), -80f, -0f,
         )
 
         /** Gains a hand can't set but the engine says it keeps within limits. */
-        private val HAND_EDGES = floatArrayOf(MusicBalance.MIN_GAIN_DB, MusicBalance.MAX_GAIN_DB, 0f, -0f, AppVolumes.MIN_DB, -80f, 20f, 1e-30f)
+        private val HAND_EDGES = floatArrayOf(PatchedBalance.MIN_GAIN_DB, PatchedBalance.MAX_GAIN_DB, 0f, -0f, AppVolumes.MIN_DB, -80f, 20f, 1e-30f)
         private val OFFSET_EDGES = floatArrayOf(
-            MusicBalance.MIN_OFFSET_DB, MusicBalance.MAX_OFFSET_DB, MusicBalance.DEFAULT_OFFSET_DB, 0f, -30f, 90f,
+            PatchedBalance.MIN_OFFSET_DB, PatchedBalance.MAX_OFFSET_DB, PatchedBalance.DEFAULT_OFFSET_DB, 0f, -30f, 90f,
         )
         private val HOSTILE = floatArrayOf(
             Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.MAX_VALUE, -Float.MAX_VALUE, Float.MIN_VALUE, 1e30f, -1e30f,
@@ -995,7 +1025,7 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
         )
         private val LENGTHS = longArrayOf(0L, -1L, 1L, 999L, 59_999L, Long.MAX_VALUE, Long.MIN_VALUE)
         private val KEYS = listOf("a", "b", "c", "d")
-        private val ODD_NAMES = listOf("", " ", "\u0000", "a=b;c", "null", "x".repeat(5_000), "🎵", "music\n")
+        private val ODD_NAMES = listOf("", " ", "\u0000", "a=b;c", "null", "x".repeat(5_000), "\uD83C\uDFB5", "music\n")
         private val CLOCKS = longArrayOf(Long.MIN_VALUE, Long.MAX_VALUE, Long.MAX_VALUE - 1_000, -1L, 0L)
 
         /** Times a question may be asked about, from now; the first [SANE_ASKS] are never before now. */
@@ -1053,10 +1083,10 @@ internal class VolumesProbe {
             balanced = HashSet(background)
             volumes.targets = targets
             volumes.balanced = balanced
-            volumes.sync(
-                uids.values.map { AudioDump.Player(piid = it, uid = it, pid = 1, state = "started", usage = "USAGE_MEDIA", sessionId = session(it), muted = "") },
-                clock,
-            )
+            val players = uids.values.map {
+                AudioDump.Player(piid = it, uid = it, pid = 1, state = "started", usage = "USAGE_MEDIA", sessionId = session(it), muted = "")
+            }
+            volumes.sync(players, clock)
         }
         volumes.applyHolds(holds.filterKeys { it in balanced })
         for ((pkg, level) in own) {
@@ -1070,7 +1100,10 @@ internal class VolumesProbe {
             val effect = effects[session(uids.getValue(pkg))] ?: return "$what has no effect on its session"
             if (level <= AppVolumes.MIN_DB && effect.gain != DynamicsGain.SILENT_DB) return "$what, muted, has its effect at ${effect.gain}"
             if (effect.gain > DynamicsGain.engineDb(level)) return "$what has its effect at ${effect.gain}"
-            if (abs(effect.gain - DynamicsGain.engineDb(gain)) >= AppVolumes.HOLD_STEP_DB) return "$what has its effect at ${effect.gain}, not at $gain"
+            // A change too small to hear isn't sent: the effect is within that of where the app plays.
+            if (abs(effect.gain - DynamicsGain.engineDb(gain)) >= AppVolumes.HOLD_STEP_DB) {
+                return "$what has its effect at ${effect.gain}, not at $gain"
+            }
         }
         return null
     }

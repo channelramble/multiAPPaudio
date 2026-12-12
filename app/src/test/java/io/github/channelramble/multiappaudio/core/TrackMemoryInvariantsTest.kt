@@ -85,9 +85,16 @@ class TrackMemoryInvariantsTest {
 
     @Test
     fun noSavedTextMakesItThrowOrKeepsSomethingOdd() {
+        var kept = 0
         for (seed in 0L until 1_000) {
             val r = Random(seed)
-            val text = buildString { repeat(r.nextInt(80)) { append(TOKENS[r.nextInt(TOKENS.size)]) } }
+            // Nonsense, with entries among it that are right, or nearly.
+            val text = buildString {
+                repeat(r.nextInt(80)) {
+                    if (r.nextInt(3) == 0) append(TOKENS[r.nextInt(TOKENS.size)]).append('=').append(TOKENS[r.nextInt(TOKENS.size)]).append(';')
+                    else append(TOKENS[r.nextInt(TOKENS.size)])
+                }
+            }
             val memory = try {
                 TrackMemory(text)
             } catch (t: Throwable) {
@@ -101,10 +108,12 @@ class TrackMemoryInvariantsTest {
             // What it saves, it reads back as the same.
             assertEquals("seed $seed", memory.saved(), TrackMemory(memory.saved()).saved())
             assertFalse(memory.changed)
+            kept += memory.size
             memory.remember("", Float.NaN, whole = true)
             memory.remember("a=b;c", -200f, whole = false)
             assertFalse(memory.changed)
         }
+        assertTrue("only $kept entries were ever kept: the texts are all nonsense", kept > 1_000)
     }
 
     @Test
@@ -150,10 +159,10 @@ class TrackMemoryInvariantsTest {
         val ODD = floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.MAX_VALUE, -Float.MAX_VALUE, 0f, -0f, -60f, 40f)
         val TOKENS = listOf(
             ";", ";", ";", "=", "=", "==", "k1", "k2", "a", "", " ", "\t", "\n", "-12.5", "-11", "3", "0", "-0.0", "NaN", "Infinity", "-Infinity",
-            "1e40", "-1e40", "1e-50", "0x1p-3", "-0x1.8p3", "abc", "1e", "--5", "+3", ".5", "5.", "-7f", "-7d", "\u0000", "é", "🎵",
+            "1e40", "-1e40", "1e-50", "0x1p-3", "-0x1.8p3", "abc", "1e", "--5", "+3", ".5", "5.", "-7f", "-7d", "\u0000", "\u00e9", "\uD83C\uDFB5",
             "9".repeat(5_000), "-".repeat(100), "e".repeat(1_000), "1e99999999999", "0".repeat(10_000) + ".5", "null", "|",
         )
         val PACKAGES = listOf("music.app", "radio.app", "a", "")
-        val PARTS = listOf("", "null", "id", "Some Song", "a", "215000", "0", "-5", " ", "été", "x=y;z")
+        val PARTS = listOf("", "null", "id", "Some Song", "a", "215000", "0", "-5", " ", "\u00e9t\u00e9", "x=y;z")
     }
 }
