@@ -36,8 +36,8 @@ import kotlin.math.pow
  * the app's level while it is held ([setByHand]): where they put it is how far under it stays.
  *
  * What it can't do: know a song it has never heard before it plays. The first moment of a
- * much louder one is heard too loud, and a much quieter one takes a minute or two to come all
- * the way up, that once.
+ * much louder one is heard too loud, and a much quieter one takes a few minutes to come all
+ * the way up (30 s, then 4 dB a minute), that once.
  *
  * All levels and gains are in dB; times are elapsedRealtime milliseconds. Pure arithmetic, so
  * it can be tested without a phone. Not thread-safe: the service's thread only.
@@ -63,7 +63,7 @@ class MusicBalance(
     /**
      * What was heard of a track: [loudDb] is the level its loud parts reached. [whole]: most
      * of the track was heard, so that is how loud it gets; otherwise it only gets at least
-     * that loud (its first forty seconds may have been its intro).
+     * that loud (what was heard may have been its intro).
      */
     class Learned(val key: String, val loudDb: Float, val whole: Boolean)
 
@@ -493,7 +493,7 @@ class MusicBalance(
      * back. So the estimate goes up at once with anything louder, and comes down only slowly,
      * and only towards the loud parts of the track as far as it was heard (the level that its
      * loudest tenth reaches), never towards the moment's sound. A quieter song after a loud
-     * one therefore takes a minute or two to come up the first time it is heard; the next
+     * one therefore takes a few minutes to come up the first time it is heard; the next
      * time, how loud it gets is known from its first second ([trackChanged]).
      */
     private fun hear(app: Background, sound: Float, dt: Long) {

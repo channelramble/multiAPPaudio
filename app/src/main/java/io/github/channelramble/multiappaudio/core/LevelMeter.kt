@@ -24,7 +24,11 @@ fun interface LevelMeterFactory {
 
 /**
  * Android's [Visualizer] used as a level meter: it reports the RMS of what passed through it
- * over its last 25 buffers (0.1 to 0.5 s, by the phone's buffer size).
+ * over its last 25 buffers of the output thread it is on (EffectVisualizer.cpp): about half a
+ * second on a mixer thread (on the emulator, 25 x 1088 frames at 48 kHz), up to a second on a
+ * deep-buffer one. A session that has just begun to sound therefore reads low for that long,
+ * by how much of the window is still silence; a paused one is fed silence, and "-9600" means
+ * silence, or that nothing has passed for two seconds.
  *
  * Where it sits decides what it measures (EffectVisualizer.cpp, Effects.cpp, Threads.cpp;
  * android16-release). It is the first effect on its session whatever was put there before it.

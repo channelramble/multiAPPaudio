@@ -551,8 +551,12 @@ the app keeps playing silently.
   * **[source + observed on emulators]** Music balance (`core/MusicBalance`, `core/LevelMeter`)
     measures how loud apps play with the `Visualizer` effect in `MEASUREMENT_MODE_PEAK_RMS`: the
     RMS over its last 25 buffers, in millibels below full scale, -9600 for silence or for
-    nothing in two seconds (`EffectVisualizer.cpp`, android16-release). What it measures
-    depends on the session:
+    nothing in two seconds (`EffectVisualizer.cpp`, android16-release). The buffers are its
+    output thread's: 25 x 1088 frames at 48 kHz, 0.57 s, on the emulator's mixer ("Normal frame
+    count" in the thread's dump), and **[inferred]** up to about a second on a deep-buffer
+    thread. So a session that has just begun to sound reads low for that long, by how much of
+    the window is still silence (10 log10(k/25) with k of the 25 buffers sounding), and a paused
+    session is fed silence. What it measures depends on the session:
     * Effects run in the order of their insert preference, whatever order they were created
       in (`EffectChain::getInsertIndex_l`): the visualizer is `INSERT_FIRST`, DynamicsProcessing
       `INSERT_LAST`. So on a session with this app's effect the visualizer reads the sound
@@ -564,6 +568,14 @@ the app keeps playing silently.
       So with this app's effect on a session, the visualizer there reads the app's sound as
       the app made it, the same at any media volume; without, it reads the sound after all
       volume.
+    * **[source + observed: Android 14 (API 34) emulator, 2026-12-12]** Up to Android 14, and in
+      the first Android 15 release, the track table's client column is `Client` with the pid
+      alone, not `Client(pid/uid)` (`Tracks.cpp` of android-12.0.0_r1, 13.0.0_r1, 14.0.0_r1 and
+      15.0.0_r1), and up to Android 14 an effect's state line has no `Internal` column
+      (`Effects.cpp`; 15.0.0_r1 has it). Builds before 0.7.0-rc7 read no track at all there, so
+      no other app's loudness was ever known and Music balance held nothing on Android 12 to
+      14. A track's uid now comes from the "Notification Clients" list (`pid uid name` on all
+      of them); a dump of the API 34 emulator is a test fixture.
     * To compare the two, AudioFlinger's track table has each track's volumes: `G db` is all of
       it (set before the volume is handed to an effect, so it reads the same either way),
       `L dB` / `R dB` the app's own, `VS dB` the volume shaper's, each printed `%5.2g`. A
@@ -624,7 +636,8 @@ the app keeps playing silently.
       came up 2 dB a second, and the visualizers were gone. The next "video" 10 dB quieter,
       after a pause of 2 s: the music was 6 dB further down 2 s after it started, stayed
       there until the video had played for 6 s (it may only have been a quiet beginning),
-      and was within 1 dB of its place a second later. A "video" that began with a second at
+      and was within 1 dB of its place a second later (from rc7 those first seconds last 3 s,
+      and a video is measured against how loud the last one was: see below). A "video" that began with a second at
       -50 dB and went on at -20 dB: the music went 6 dB under its usual place, not 25, and
       was back 4 s after. One 16 dB louder in the same player, with no pause: the music came
       up over some 15 s. A sound of about a second from the other player: the
@@ -675,9 +688,35 @@ the app keeps playing silently.
       again, on its intro: 24% within six seconds and through the intro, from what was
       remembered of it (a hash and -10.5 dB, in a file of its own). A track skipped after
       45 s of its intro was not remembered, and was not turned up the next time.
-    * Not known yet: how rc6 sounds to its owner,
-      and whether a gain moved in steps of 1.6 dB every 50 ms can be heard as steps. Not run:
-      Bluetooth, the car, the Motorola.
+    * **[inferred: a simulation, 2026-12-12]** `MusicBalanceSimTest` plays 40 kinds of
+      listening through the engine as the service steps it: talks with the syllables and breaths
+      of two synthetic voices (macOS `say`, as 20 ms levels) and pauses of their own, songs with
+      intros, breaks and drops, ads, jingles, applause, room tone, feeds, a level set by hand,
+      through a model of the visualizer's window. Each step is scored against where the music
+      should be: its loud parts 4.5 dB under the talk's loudness (the 40th percentile of its
+      readings while speaking, which is where rc6's estimate settles, on the phone too). Over
+      six sets of material, rc6 against rc7: more than 3 dB too loud 5987 s against 3141 s, and
+      as heard (the music's sound of the moment) 2832 s against 925 s; more than 6 dB too quiet
+      9248 s against 8020 s; the talk over a drum and bass track its owner liked settles within
+      0.15 dB of where rc6 had it. What changed for it is in the commit "the engine after the
+      simulation". It is a model: no phone, no real app, no ear.
+    * **[observed: Android 14, 16 and 17 emulator images, 2026-12-12, rc7's code]** "Music"
+      at -14 dB alone: no meter, no steps. A "video" at -20 dB starting: the music under it
+      0.2 to 0.5 s after its first reading, held at -10.0 dB (4.5 dB under), on all three; on
+      Android 14 that is new (see above). Paused after 15 s: held 15 s, then let go. The video
+      app closed after it had played for half a minute: the music on its way up 10 s after
+      the last sound, at its own level 5 s later. A video playing with its own volume at 0
+      (as in a feed): no meter after its first moment, nothing held; unmuted, held within a
+      second. The phone's media volume at 0: no steps, the hold kept; back up, held where it
+      was. On Android 14: three taps on + while the video played moved the offset from 4.5
+      to 3.8 dB at once, and it stayed; five taps on + while it was paused played the music
+      higher until the video played on, and the offset stayed 3.8; three taps on - while it
+      was paused made it 4.6 dB. On Android 16, how loud the music stays: Low held it 8.5 dB
+      under the video, Lowest 14.5, Normal 4.5, the slider at 7 dB quieter than Normal 11.5,
+      each within a second of the change.
+    * Not known yet: how rc7 sounds, on any phone; whether a gain moved in steps of 1.6 dB
+      every 50 ms can be heard as steps; how the simulation's speech compares with real
+      talks. Not run: Bluetooth, the car, the Motorola.
   * **[source]** Touch feedback goes through `View.performHapticFeedback` (`ui/Haptics`): no
     permission, the phone's touch feedback setting applies, and the maker's tuning is used. How
     Android plays the constants (`HapticFeedbackVibrationProvider`, android16-release), lightest
