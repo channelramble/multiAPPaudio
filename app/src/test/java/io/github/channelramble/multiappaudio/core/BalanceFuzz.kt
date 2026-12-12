@@ -21,7 +21,7 @@ import kotlin.math.min
 /** One call into MusicBalance, or something that happens around it. Times are relative, so a sequence stays valid when calls are cut out of it. */
 internal sealed interface Op {
 
-    /** One background app in a step: see MutantBalance.Sound. */
+    /** One background app in a step: see MusicBalance.Sound. */
     data class Play(val pkg: String, val level: Float?, val own: Float = 0f, val measured: Boolean = true)
 
     /** [after] ms after the last call, a step with [apps] playing and [primary] read from everything else. */
@@ -120,7 +120,7 @@ internal class BalanceRun(
     private val twin: Boolean = false,
 ) {
 
-    var engine = MutantBalance(start.offsets, start.last, start.held)
+    var engine = MusicBalance(start.offsets, start.last, start.held)
         private set
     var now = start.at
         private set
@@ -307,9 +307,9 @@ internal class BalanceRun(
         val running = lastStepAt != NEVER && now - lastStepAt in 0..MusicBalance.MAX_STEP_MS
         val dt = if (running) now - lastStepAt else 0L
         lastStepAt = now
-        val background = LinkedHashMap<String, MutantBalance.Sound>()
+        val background = LinkedHashMap<String, MusicBalance.Sound>()
         for (p in op.apps) {
-            background[p.pkg] = MutantBalance.Sound(p.level, p.own, p.measured)
+            background[p.pkg] = MusicBalance.Sound(p.level, p.own, p.measured)
             known += p.pkg
             own[p.pkg] = p.own
         }
@@ -443,7 +443,7 @@ internal class BalanceRun(
     }
 
     /** What is said to have been heard of [pkg]'s track. */
-    private fun learned(pkg: String, heard: MutantBalance.Learned, from: String) {
+    private fun learned(pkg: String, heard: MusicBalance.Learned, from: String) {
         val what = "$from for $pkg gave ${heard.show()}"
         need(heard.loudDb.isFinite(), Rule.TRACK) { what }
         need(heard.loudDb in MusicBalance.HEARD_MIN_DB..LOUDEST_LEARNED_DB, Rule.TRACK) { what }
@@ -460,7 +460,7 @@ internal class BalanceRun(
         val savedOffsets = engine.offsets()
         val savedLast = engine.last()
         val savedHolds = engine.holds()
-        val fresh = MutantBalance(savedOffsets, savedLast, savedHolds.keys)
+        val fresh = MusicBalance(savedOffsets, savedLast, savedHolds.keys)
         if (strict) {
             need(fresh.holds().keys == savedHolds.keys, Rule.RESTART) { "held ${savedHolds.keys} before, ${fresh.holds().keys} after" }
             for ((pkg, gain) in savedHolds) {
@@ -703,7 +703,7 @@ internal fun Float?.show(): String = when {
     else -> "${this}f"
 }
 
-internal fun MutantBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
+internal fun MusicBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
 
 internal fun Op.show(): String = when (this) {
     is Op.Step -> "step +$after ms, primary ${primary.show()}" + apps.joinToString("") {
