@@ -41,6 +41,7 @@ import io.github.channelramble.multiappaudio.core.FocusProxy
 import io.github.channelramble.multiappaudio.core.FocusRequests
 import io.github.channelramble.multiappaudio.core.LeftoverEffects
 import io.github.channelramble.multiappaudio.core.LevelMeters
+import io.github.channelramble.multiappaudio.core.HandGestures
 import io.github.channelramble.multiappaudio.core.HandLevel
 import io.github.channelramble.multiappaudio.core.Levels
 import io.github.channelramble.multiappaudio.core.MusicBalance
@@ -258,20 +259,8 @@ class AudioControlService : Service() {
     /** How loud the tracks heard so far get (see TrackMemory); kept in a settings file of its own, left out of backups. */
     private lateinit var tracks: TrackMemory
 
-    /** A gesture on one app's level: a slider's drag, or taps that follow each other closely (see [levelSetByHand]). */
-    private class HandGesture(val pkg: String, val ownBefore: Int, val holding: Boolean) {
-        var at = 0L
-    }
-
-    private var gesture: HandGesture? = null
-
-    /**
-     * package -> the own level an app had before a level set while it was held raised it: what
-     * later gestures on the still-held app go back to when they ask for less again. Otherwise
-     * trying the music louder under a video, and turning it back down a moment later, would
-     * leave it louder than it ever was when the video is over.
-     */
-    private val raisedFrom = HashMap<String, Int>()
+    /** The gestures on background apps' levels: a slider's drag, or taps that follow each other closely (see [levelSetByHand]). */
+    private val hands = HandGestures(GESTURE_MS)
 
     /**
      * When everything is to be let go, nothing having played since (see [balanceRelease]); 0
@@ -306,20 +295,13 @@ class AudioControlService : Service() {
     private var balanceLoggedAt = 0L
 
     /**
-     * The level Music balance holds each app at right now, in percent: what its slider and the
-     * notification show in place of its own level (see Levels.shown). Empty while nothing is
-     * held.
+     * The level Music balance holds each app at under something right now, in percent: what
+     * its slider and the notification show in place of its own level (see Levels.shown), and
+     * what a level set by hand is about (see [heldUnder] for which holds count). Empty while
+     * nothing is held so.
      */
     @Volatile
     var balanceLevels: Map<String, Int> = emptyMap()
-        private set
-
-    /**
-     * The apps among those that Music balance holds under something it has heard: only for
-     * these does a level set by hand say how far under (see [heldUnder]).
-     */
-    @Volatile
-    var balanceUnder: Set<String> = emptySet()
         private set
 
     /** [balanceLevels] as the notification last showed them: it isn't posted again for every percent. */
@@ -1437,12 +1419,23 @@ class AudioControlService : Service() {
     private fun audiblePrimary(): Boolean = primarySessions.any { it !in silentSessions && it !in unmeasurable }
 
     /**
-     * Whether [pkg] is held under something: under sound the balance has heard and still goes
-     * by, or, while nothing is measured because the app itself doesn't play, under another app
-     * that does. Held on a guess, or on its way back up, it isn't.
+     * Whether [pkg] is held under something right now: under sound the balance has heard and
+     * still goes by; or, while nothing is measured because the app itself doesn't play, under
+     * another app that does. Held on a guess, on its way back up, or kept where it was while
+     * nothing plays at all, it isn't: its controls show its own level then, and set it.
      */
     private fun heldUnder(pkg: String, now: Long): Boolean =
-        pkg in balancing && (balance.holding(pkg, now) || (!balanceStepping && balance.held(pkg) != null && audiblePrimary()))
+        pkg in balancing && balance.held(pkg) != null && if (balanceStepping) balance.holding(pkg, now) else audiblePrimary()
+
+    /**
+     * Whether what the background apps are held under can be heard right now, as far as that
+     * can be told: another app plays and gave sound a moment ago (a pause between sentences
+     * isn't silence), or, while nothing is measured, plays and isn't known to be silent.
+     */
+    private fun primarySounds(now: Long): Boolean =
+        if (balanceStepping) primaryApps.isNotEmpty() && balance.heardWithin(now, PRIMARY_JUST_MS) else audiblePrimary()
+
+    private fun heldPercent(gainDb: Float): Int = AppVolumes.dbToPercent(gainDb.coerceAtLeast(AppVolumes.QUIETEST_HELD_DB))
 
     /** Stops measuring and stepping. What is held stays held: see [balanceRelease] and [stepBalance]. */
     private fun stopBalance() {
@@ -1479,16 +1472,16 @@ class AudioControlService : Service() {
     }
 
     /**
-     * Puts on what the balance holds, and publishes it for the screens: the level each held
-     * app is held at, which is what its slider shows in place of its own (see Levels.shown).
+     * Puts on what the balance holds, and publishes for the screens the level of each app that
+     * is held under something ([heldUnder]), which is what its slider shows in place of its
+     * own (see Levels.shown).
      */
     private fun applyHolds() {
         val holds = balance.holds().filterKeys { it in balancing }
         volumes.applyHolds(holds)
+        hands.keep(holds.keys)
         val now = SystemClock.elapsedRealtime()
-        val under = holds.keys.filterTo(HashSet()) { heldUnder(it, now) }
-        if (under != balanceUnder) balanceUnder = under
-        val levels = holds.mapValues { AppVolumes.dbToPercent(it.value.coerceAtLeast(AppVolumes.QUIETEST_HELD_DB)) }
+        val levels = holds.filterKeys { heldUnder(it, now) }.mapValues { heldPercent(it.value) }
         if (levels == balanceLevels) return
         balanceLevels = levels
         // The notification follows at a distance: a level that drifts with every song isn't
@@ -1665,40 +1658,45 @@ class AudioControlService : Service() {
 
     /**
      * An App volume control (the panel's slider, - / + there or in the notification) set [pkg]
-     * to [percent]. What that means for a background app is HandLevel's to say: its own level,
-     * or, held under something, where it is to be held from now on. Events that follow each
-     * other closely are one gesture and mean the same thing throughout, whatever happens to
-     * the app meanwhile; the app's own level is only raised to where the gesture ends up.
+     * to [percent], from the level it showed ([shown], where the control says). What that
+     * means for a background app is HandLevel's to say: its own level, or, held under
+     * something, where it is to be held. Events that follow each other closely are one gesture
+     * (HandGestures) and mean the same thing throughout, whatever happens to the app
+     * meanwhile; only where the gesture ends up counts, for the app's own level and for how
+     * far under the rest it is held.
      */
-    private fun levelSetByHand(pkg: String, percent: Int) {
+    private fun levelSetByHand(pkg: String, percent: Int, shown: Int? = null) {
         val cfg = Config.of(this)
         val now = SystemClock.elapsedRealtime()
-        var g = gesture?.takeIf { it.pkg == pkg && now - it.at in 0..GESTURE_MS }
-        if (g == null) {
-            val holding = heldUnder(pkg, now)
-            // Muted, its own level is the one it comes back to.
-            if (holding && percent > 0) cfg.unmute(pkg, percent)
-            if (!holding || balance.held(pkg) == null) raisedFrom.remove(pkg)
-            g = HandGesture(pkg, raisedFrom[pkg] ?: cfg.level(pkg), holding)
-            gesture = g
-        } else if (g.holding && percent > 0) {
-            cfg.unmute(pkg, percent)
+        val g = hands.touch(pkg, now) {
+            val gain = balance.held(pkg)?.takeIf { heldUnder(pkg, now) } ?: return@touch null
+            balance.beginHand(pkg)
+            // What its control showed, where that is known: the level may have moved a point since.
+            shown ?: Levels.shown(cfg.level(pkg), heldPercent(gain))
         }
-        g.at = now
-        val sounding = primaryApps.isNotEmpty() || balance.heardWithin(now, PRIMARY_JUST_MS)
-        val result = HandLevel.decide(percent, cfg.level(pkg), g.ownBefore, g.holding, sounding)
+        // Muted, its own level is the one it comes back to.
+        if (g.heldBefore != null && percent > 0) cfg.unmute(pkg, percent)
+        val result = hands.decide(g, percent, cfg.level(pkg), primarySounds(now))
+        val gain = AppVolumes.percentToDb(percent)
         when (result.does) {
-            HandLevel.Does.OWN, HandLevel.Does.LET_GO -> {
+            HandLevel.Does.OWN -> balance.release(pkg)
+            HandLevel.Does.HOLD -> balance.setByHand(pkg, gain)
+            HandLevel.Does.FOR_NOW -> {
+                balance.undoHand(pkg)
+                balance.setForNow(pkg, gain)
+            }
+            HandLevel.Does.BACK -> balance.undoHand(pkg, all = true)
+            HandLevel.Does.LET_GO -> {
+                balance.undoHand(pkg)
                 balance.release(pkg)
-                raisedFrom.remove(pkg)
             }
-            HandLevel.Does.HOLD -> {
-                balance.setByHand(pkg, AppVolumes.percentToDb(percent))
-                if (percent > g.ownBefore) raisedFrom[pkg] = g.ownBefore else raisedFrom.remove(pkg)
+            HandLevel.Does.MUTE -> {
+                balance.undoHand(pkg)
+                cfg.mute(pkg)
             }
-            HandLevel.Does.MUTE -> cfg.mute(pkg)
         }
         result.own?.let { cfg.setLevel(pkg, it) }
+        if (balance.changed) saveBalance()
         applyVolumesFromConfig()
         saveHolds(now, force = false)
         showHeldLevels()
@@ -1712,8 +1710,7 @@ class AudioControlService : Service() {
     private fun levelResetByHand(pkg: String) {
         val cfg = Config.of(this)
         val now = SystemClock.elapsedRealtime()
-        gesture = null
-        raisedFrom.remove(pkg)
+        hands.forget(pkg)
         if (!heldUnder(pkg, now)) balance.release(pkg)
         balance.resetOffset(pkg)
         cfg.setLevel(pkg, 100)
@@ -1724,8 +1721,8 @@ class AudioControlService : Service() {
     }
 
     /** See [levelSetByHand]. Safe from any thread. */
-    fun setLevelByHand(pkg: String, percent: Int) {
-        handler.post { live("level") { levelSetByHand(pkg, percent) } }
+    fun setLevelByHand(pkg: String, percent: Int, shown: Int? = null) {
+        handler.post { live("level") { levelSetByHand(pkg, percent, shown) } }
     }
 
     /** See [levelResetByHand]. Safe from any thread. */
@@ -1734,19 +1731,20 @@ class AudioControlService : Service() {
     }
 
     /**
-     * One - / + tap of the notification for [pkg], from the level it plays at as this thread
-     * knows it: taps in quick succession each count, where a level read on the way in could
-     * be the one from before the last tap. Safe from any thread.
+     * One - / + tap of the notification for [pkg], from the level the notification shows for
+     * it as this thread knows it: taps in quick succession each count, where a level read on
+     * the way in could be the one from before the last tap; and a held level that has moved
+     * a point or two since the notification last showed it doesn't turn a - into a +. Safe
+     * from any thread.
      */
     fun stepLevelByHand(pkg: String, up: Boolean) {
         handler.post {
             live("level") {
                 val cfg = Config.of(this)
-                val held = balance.held(pkg)?.takeIf { pkg in balancing }
-                    ?.let { AppVolumes.dbToPercent(it.coerceAtLeast(AppVolumes.QUIETEST_HELD_DB)) }
+                val held = (notifiedLevels[pkg] ?: balanceLevels[pkg])?.takeIf { pkg in balancing }
                 val from = Levels.shown(cfg.level(pkg), held)
                 val to = AppVolumes.stepPercent(from, up, cfg.maxPercent, cfg.volumeStep)
-                if (to != from) levelSetByHand(pkg, to)
+                if (to != from) levelSetByHand(pkg, to, from)
             }
         }
     }
@@ -2277,8 +2275,8 @@ class AudioControlService : Service() {
         /** How far a held level has to move before the notification shows it anew, in percent. */
         private const val NOTIFY_PERCENT = 3
 
-        /** With no other app playing, how long after the last sound that app still counts as playing (see HandLevel). */
-        private const val PRIMARY_JUST_MS = 2_000L
+        /** How long after its last sound another app that plays still counts as heard: a pause between sentences isn't silence (see [primarySounds]). */
+        private const val PRIMARY_JUST_MS = 3_000L
 
         /** Levels set for one app no further apart than this are one gesture (see levelSetByHand). */
         private const val GESTURE_MS = 1_500L
@@ -2463,7 +2461,7 @@ class AudioControlService : Service() {
                 return true
             }
             if (percent.coerceIn(0, cfg.maxPercent) == (shown ?: shownLevel(cfg, pkg))) return false
-            service.setLevelByHand(pkg, percent.coerceIn(0, cfg.maxPercent))
+            service.setLevelByHand(pkg, percent.coerceIn(0, cfg.maxPercent), shown)
             return true
         }
 

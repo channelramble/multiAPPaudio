@@ -434,7 +434,10 @@ class MixerPanel(private val context: Context, private val window: Window, priva
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     info.className = Button::class.java.name
                     if (host.isEnabled) {
-                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "reset $name to 100%"))
+                        // A background app's own level goes back to 100% too, but what shows
+                        // after may be where it is held.
+                        val what = if (pkg in config.balancing) "reset $name" else "reset $name to 100%"
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, what))
                     }
                 }
             }
@@ -523,7 +526,7 @@ class MixerPanel(private val context: Context, private val window: Window, priva
             balance = listed.filter { it.pkg in config.balancing && Config.canMeasure(context) }.let { background ->
                 // The ones whose slider now says how far under. Not a muted one: nothing of
                 // it is heard, wherever it is held.
-                val under = service?.balanceUnder.orEmpty()
+                val under = service?.balanceLevels?.keys.orEmpty()
                 MixerStatus.balance(
                     background.map { labels.label(it.pkg) }.sorted(),
                     background.filter { it.pkg in under && config.level(it.pkg) > 0 }.map { labels.label(it.pkg) }.sorted(),
@@ -657,8 +660,8 @@ class MixerPanel(private val context: Context, private val window: Window, priva
      */
     private fun showBalance(row: Row, pkg: String) {
         val on = pkg in config.balancing && Config.canMeasure(context)
-        val held = if (on) AudioControlService.instance?.balanceLevels?.get(pkg) else null
-        val under = held != null && AudioControlService.instance?.balanceUnder?.contains(pkg) == true
+        // Muted, nothing of it is heard, wherever it is held.
+        val under = on && AudioControlService.instance?.balanceLevels?.get(pkg) != null && config.level(pkg) > 0
         val said = when {
             !on -> "Music balance for ${row.name}, off"
             under -> "Music balance for ${row.name}, on, holding it under what else plays"

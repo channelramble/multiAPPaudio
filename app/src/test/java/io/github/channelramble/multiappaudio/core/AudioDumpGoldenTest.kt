@@ -176,11 +176,12 @@ class AudioDumpGoldenTest {
     }
 
     /**
-     * Android 14 (API 34, the emulator's image; 12 and 13 print the same): the track table's
-     * client column is "Client" with the pid alone, and an effect's state has no "Internal".
-     * Taken while this app's debug build held a test player (session 65, with this app's
-     * gain effect and meter) under another one (session 73, with a meter only), media volume
-     * at -33 dB.
+     * Android 14 (API 34, the emulator's image): the track table's client column is "Client"
+     * with the pid alone, and an effect's state has no "Internal". Android 12 and 13 print
+     * both the same way, and the first Android 15 the same track table (Tracks.cpp and
+     * Effects.cpp of android-12.0.0_r1, 13.0.0_r1 and 15.0.0_r1). Taken while this app's
+     * debug build held a test player (session 65, with this app's gain effect and meter)
+     * under another one (session 73, with a meter only), media volume at -33 dB.
      */
     @Test
     fun android14NamesATracksClientByItsProcessAlone() {
@@ -204,6 +205,18 @@ class AudioDumpGoldenTest {
         assertEquals(setOf(65), dump.volumeHeld)
         assertEquals(setOf(370, 521, 2481, 2569, 2611), dump.clients!!.pids)
         assertEquals(370, dump.clients!!.server)
+    }
+
+    @Test
+    fun theFirstAndroid15HasBothTheOldTrackTableAndTheNewEffectState() {
+        val raw = fixture("emulator14-audio_flinger-balance.txt")
+            .replace("Session State Registered Enabled Suspended:", "Session State Registered Internal Enabled Suspended:")
+            .replace(Regex("""(?m)^(\t\t\d{5}   \d{3}   [yn]   )(       [yn]       [yn])$"""), "$1       n $2")
+        assertTrue(raw.contains("Registered Internal Enabled"))
+        assertTrue(Regex("""(?m)^\t\t00065   003   y          n        y       n$""").containsMatchIn(raw))
+        val dump = AudioDump.parse(raw, AudioDump.AUDIO_FLINGER)
+        assertEquals(listOf(81, 73, 65), dump.players.map { it.sessionId })
+        assertEquals(setOf(65), dump.volumeHeld)
     }
 
     @Test
