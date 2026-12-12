@@ -78,6 +78,16 @@ class HandLevelTest {
     }
 
     @Test
+    fun aboveWhereItBelongsIsForNowWhereverTheGestureBegan() {
+        // It shows 63% (turned up for now earlier), and belongs at 25%.
+        assertEquals(Result(Does.FOR_NOW, null), HandLevel.decide(50, 100, 100, heldBefore = 63, sounding = false, belongs = 25))
+        assertEquals(Result(Does.HOLD, null), HandLevel.decide(20, 100, 100, heldBefore = 63, sounding = false, belongs = 25))
+        assertEquals(Result(Does.BACK, null), HandLevel.decide(63, 100, 100, heldBefore = 63, sounding = false, belongs = 25))
+        // While the video plays every level is how far under, as ever.
+        assertEquals(Result(Does.HOLD, null), HandLevel.decide(50, 100, 100, heldBefore = 63, sounding = true, belongs = 25))
+    }
+
+    @Test
     fun backWhereItBeganNothingHasChanged() {
         assertEquals(Result(Does.BACK, null), decide(30))
         assertEquals(Result(Does.BACK, null), decide(30, sounding = false))
@@ -92,16 +102,17 @@ class HandGesturesTest {
 
     private val hands = HandGestures(1_500)
 
-    /** The app as the service would have it: its own level, where it is held, and what a mute keeps. */
+    /** The app as the service would have it: its own level, where it is held (and where it belongs, if that is only for now), and what a mute keeps. */
     private var own = 100
     private var held: Int? = 30
+    private var belongs: Int? = null
     private var sounding = true
     private var at = 0L
 
     /** One event [after] ms after the last; what it does. The own level follows, as the service saves it. */
     private fun set(percent: Int, after: Long = 100): Does {
         at += after
-        val g = hands.touch("music", at) { held }
+        val g = hands.touch("music", at) { held?.let { HandGestures.Held(it, belongs ?: it) } }
         val result = hands.decide(g, percent, own, sounding)
         result.own?.let { own = it }
         return result.does
@@ -202,6 +213,22 @@ class HandGesturesTest {
         assertEquals("all the way: let go", Does.LET_GO, set(95))
         assertEquals("and back down under where it began", Does.HOLD, set(20))
         assertEquals(Does.BACK, set(30))
+        assertEquals(100, own)
+    }
+
+    @Test
+    fun comingDownFromALevelThatWasForNowIsStillForNowAboveWhereItBelongs() {
+        // The video is paused; the music was turned up to 63% for now. It belongs at 25%.
+        sounding = false
+        held = 63
+        belongs = 25
+        // Down a little, in a gesture of its own: still above where it belongs, so still for
+        // now. (Taken for "how far under", the music played 6 dB louder under every video after.)
+        assertEquals(Does.FOR_NOW, set(50, after = 5_000))
+        // Down under where it belongs: that is how far under.
+        assertEquals(Does.HOLD, set(20, after = 5_000))
+        // Back to where the gesture began: nothing changes.
+        assertEquals(Does.BACK, set(63, after = 5_000))
         assertEquals(100, own)
     }
 

@@ -50,11 +50,13 @@ object HandLevel {
 
     /**
      * A control asks for [percent] for an app whose own level is [own] now and was [ownBefore]
-     * when the gesture began. [heldBefore]: where Music balance held the app when the gesture
-     * began, in percent, if it held it under something (see AudioControlService.heldUnder);
-     * null when it didn't. [sounding]: that something can be heard right now.
+     * when the gesture began. [heldBefore]: what its controls showed when the gesture began,
+     * if Music balance held it under something then (see AudioControlService.heldUnder); null
+     * when it didn't. [belongs]: where it was held under that something, in percent, if it
+     * was turned up only for the moment (MusicBalance.setForNow); what it showed otherwise.
+     * [sounding]: that something can be heard right now.
      */
-    fun decide(percent: Int, own: Int, ownBefore: Int, heldBefore: Int?, sounding: Boolean): Result {
+    fun decide(percent: Int, own: Int, ownBefore: Int, heldBefore: Int?, sounding: Boolean, belongs: Int? = heldBefore): Result {
         if (heldBefore == null) return Result(Does.OWN, percent.takeIf { it != own })
         if (percent <= 0) return Result(Does.MUTE, null)
         val wanted = maxOf(ownBefore, percent)
@@ -65,7 +67,9 @@ object HandLevel {
             // Nothing plays over it any more and the user pulls it all the way back up: that
             // isn't "this far under the video", it is "give me my music back".
             percent >= nearly(ownBefore) -> Result(Does.LET_GO, save)
-            percent > heldBefore -> Result(Does.FOR_NOW, save)
+            // Anywhere above where it belongs under the video is for now, also coming down
+            // from a level that was for now already.
+            percent > (belongs ?: heldBefore) -> Result(Does.FOR_NOW, save)
             else -> Result(Does.HOLD, save)
         }
     }
@@ -96,11 +100,16 @@ class HandGestures(private val gestureMs: Long) {
     /**
      * One gesture on [pkg]. [heldBefore]: the level its controls showed when it began, if that
      * was where Music balance held it under something; null when it wasn't held so.
+     * [belongsBefore]: where it was held under that something then, a level that was only for
+     * the moment aside (see HandLevel.decide).
      */
-    class Gesture(val pkg: String, val heldBefore: Int?) {
+    class Gesture(val pkg: String, val heldBefore: Int?, val belongsBefore: Int? = heldBefore) {
         internal var at = 0L
         internal var ownBefore: Int? = null
     }
+
+    /** What an app's controls showed when a gesture on it began, and where it belonged (see [Gesture]). */
+    class Held(val shown: Int, val belongs: Int)
 
     private var gesture: Gesture? = null
     private val raisedFrom = HashMap<String, Int>()
@@ -109,10 +118,11 @@ class HandGestures(private val gestureMs: Long) {
      * A control of [pkg] was touched at [at]: the gesture this belongs to, begun now unless
      * one on the same app is under way. [held] is asked when it begins (see [Gesture]).
      */
-    fun touch(pkg: String, at: Long, held: () -> Int?): Gesture {
+    fun touch(pkg: String, at: Long, held: () -> Held?): Gesture {
         var g = gesture?.takeIf { it.pkg == pkg && at - it.at in 0..gestureMs }
         if (g == null) {
-            g = Gesture(pkg, held())
+            val start = held()
+            g = Gesture(pkg, start?.shown, start?.belongs)
             gesture = g
             // An own level raised under a hold only stands to be put back while that hold lasts.
             if (g.heldBefore == null) raisedFrom.remove(pkg)
@@ -128,7 +138,7 @@ class HandGestures(private val gestureMs: Long) {
      */
     fun decide(g: Gesture, percent: Int, own: Int, sounding: Boolean): HandLevel.Result {
         val ownBefore = g.ownBefore ?: (raisedFrom[g.pkg] ?: own).also { g.ownBefore = it }
-        val result = HandLevel.decide(percent, own, ownBefore, g.heldBefore, sounding)
+        val result = HandLevel.decide(percent, own, ownBefore, g.heldBefore, sounding, g.belongsBefore)
         when (result.does) {
             HandLevel.Does.OWN, HandLevel.Does.LET_GO -> raisedFrom.remove(g.pkg)
             HandLevel.Does.HOLD, HandLevel.Does.FOR_NOW, HandLevel.Does.BACK ->

@@ -12,7 +12,7 @@ internal interface BalanceEngine {
     fun step(now: Long, background: Map<String, MusicBalance.Sound>, primaryDb: Float?): Map<String, Float?>
     fun trackChanged(pkg: String, key: String?, known: Float?, lengthMs: Long?): MusicBalance.Learned?
     fun trackSoFar(pkg: String): MusicBalance.Learned?
-    fun primaryStarted()
+    fun primaryStarted(resumed: Boolean)
     fun prime(pkgs: Collection<String>)
     fun releaseAll()
     fun setByHand(pkg: String, gainDb: Float)
@@ -29,7 +29,7 @@ internal class RealEngine(private val balance: MusicBalance = MusicBalance()) : 
     override fun step(now: Long, background: Map<String, MusicBalance.Sound>, primaryDb: Float?) = balance.step(now, background, primaryDb)
     override fun trackChanged(pkg: String, key: String?, known: Float?, lengthMs: Long?) = balance.trackChanged(pkg, key, known, lengthMs)
     override fun trackSoFar(pkg: String) = balance.trackSoFar(pkg)
-    override fun primaryStarted() = balance.primaryStarted()
+    override fun primaryStarted(resumed: Boolean) = balance.primaryStarted(resumed)
     override fun prime(pkgs: Collection<String>) = balance.prime(pkgs)
     override fun releaseAll() = balance.releaseAll()
     override fun setByHand(pkg: String, gainDb: Float) = balance.setByHand(pkg, gainDb)
@@ -265,6 +265,9 @@ internal class SimDriver(
     private val silentSessions = HashSet<Int>()
     private val primaryHeardAt = HashMap<Int, Long>()
 
+    /** AudioControlService.heardSessions: the primary sessions heard within the hold, paused ones too. */
+    private val heardSessions = HashMap<Int, Long>()
+
     /** When each metered session got its meter. */
     private val backgroundSince = HashMap<String, Long>()
     private val primarySince = HashMap<Int, Long>()
@@ -336,7 +339,11 @@ internal class SimDriver(
     private fun scan(now: Long) {
         val background = scenario.apps.filter { it.playing(now) }.map { it.pkg }.toSet()
         val sessions = scenario.videos.filter { it.playing(now) }.map { it.session }.toSet()
-        if ((sessions - primarySessions).isNotEmpty()) engine.primaryStarted()
+        val starting = sessions - primarySessions
+        if (starting.isNotEmpty()) {
+            heardSessions.entries.removeAll { now - it.value !in 0 until MusicBalance.HOLD_MS }
+            engine.primaryStarted(resumed = starting.all { it in heardSessions })
+        }
         silentSessions.retainAll(sessions)
         primaryHeardAt.keys.retainAll(sessions)
         val before = playingBackground
@@ -414,6 +421,7 @@ internal class SimDriver(
             primary = MusicBalance.sum(primary, made)
             if (made != null && made > MusicBalance.PRIMARY_GATE_DB) {
                 primaryHeardAt[video.session] = now
+                heardSessions[video.session] = now
                 silentSessions -= video.session
             }
             if (now - maxOf(since, primaryHeardAt[video.session] ?: 0L) >= SILENT_AFTER_MS) silentSessions += video.session
