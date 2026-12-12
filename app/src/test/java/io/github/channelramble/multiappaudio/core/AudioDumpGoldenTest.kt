@@ -167,11 +167,52 @@ class AudioDumpGoldenTest {
 
     @Test
     fun aTrackFormatChangeIsReportedNotTakenForSilence() {
-        // As if a new build printed the client column without the uid.
+        // A client column without the uid, as up to Android 14, in a dump without the list
+        // of clients that would say whose each process is.
         val changed = fixture("razr-audio_flinger-youtube.txt").replace(Regex("""(\d+)/\s*(\d+)"""), "$1")
         val dump = AudioDump.parse(changed, AudioDump.AUDIO_FLINGER)
         assertTrue(dump.players.isEmpty())
         assertTrue(dump.unparsed!!, dump.unparsed!!.startsWith("S 339 no 4930 1873 526 S"))
+    }
+
+    /**
+     * Android 14 (API 34, the emulator's image; 12 and 13 print the same): the track table's
+     * client column is "Client" with the pid alone, and an effect's state has no "Internal".
+     * Taken while this app's debug build held a test player (session 65, with this app's
+     * gain effect and meter) under another one (session 73, with a meter only), media volume
+     * at -33 dB.
+     */
+    @Test
+    fun android14NamesATracksClientByItsProcessAlone() {
+        val dump = AudioDump.parse(fixture("emulator14-audio_flinger-balance.txt"), AudioDump.AUDIO_FLINGER)
+        assertNull(dump.unparsed)
+        assertEquals(
+            listOf(
+                "1000 81 USAGE_ASSISTANCE_SONIFICATION stopped",
+                "10143 73 USAGE_MEDIA started",
+                "10142 65 USAGE_MEDIA started",
+            ),
+            summary(dump),
+        )
+        assertEquals(listOf(57, 56, 55), dump.players.map { it.piid })
+        assertEquals(listOf(521, 2611, 2569), dump.players.map { it.pid })
+        // The phone's part of each track's volume, the app's own, and Android's fades.
+        assertEquals(listOf(-17f, -33f, -33f), dump.players.map { it.mixerDb })
+        assertEquals(listOf(-6f, 0f, 0f), dump.players.map { it.trackDb })
+        assertEquals(listOf(0f, 0f, 0f), dump.players.map { it.shaperDb })
+        // Only the session with the gain effect has its volume held by an effect.
+        assertEquals(setOf(65), dump.volumeHeld)
+        assertEquals(setOf(370, 521, 2481, 2569, 2611), dump.clients!!.pids)
+        assertEquals(370, dump.clients!!.server)
+    }
+
+    @Test
+    fun aTrackOfAProcessTheClientListDoesNotHaveIsLeftOut() {
+        val raw = fixture("emulator14-audio_flinger-balance.txt")
+        val without = raw.lines().filterNot { it.trim().startsWith("2611  10143") }.joinToString("\n")
+        val dump = AudioDump.parse(without, AudioDump.AUDIO_FLINGER)
+        assertEquals(listOf(81, 65), dump.players.map { it.sessionId })
+        assertNull(dump.unparsed)
     }
 
     @Test
