@@ -62,19 +62,4 @@ class BalanceLevelsTest {
         assertEquals("kept 7 dB quieter than Normal", BalanceLevels.label(7))
         assertEquals("kept 1 dB louder than Normal", BalanceLevels.label(-1))
     }
-
-    @Test
-    fun theSliderSwitchedOffLeavesTheNearestLevel() {
-        assertEquals(0, BalanceLevels.nearest(0))
-        assertEquals(0, BalanceLevels.nearest(-3))
-        assertEquals(0, BalanceLevels.nearest(1))
-        assertEquals(1, BalanceLevels.nearest(3))
-        assertEquals(1, BalanceLevels.nearest(6))
-        assertEquals(2, BalanceLevels.nearest(8))
-        assertEquals(2, BalanceLevels.nearest(16))
-        // Half way between two, the quieter: a level must not come out louder than it was asked for.
-        assertEquals(1, BalanceLevels.nearest(2))
-        assertEquals(2, BalanceLevels.nearest(7))
-        for (level in 0..2) assertEquals(level, BalanceLevels.nearest(BalanceLevels.DOWN_DB[level]))
-    }
 }

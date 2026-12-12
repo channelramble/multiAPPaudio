@@ -16,6 +16,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -32,6 +33,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.Formatter
 import android.util.TypedValue
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.CollectionInfo
+import android.view.accessibility.AccessibilityNodeInfo.CollectionItemInfo
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -41,6 +45,7 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -351,15 +356,17 @@ class MainActivity : Activity() {
             return
         }
         // Android answers at once, without showing anything, once it was told "Don't allow"
-        // twice: from then on only its settings can give the permission.
-        val unasked = SystemClock.elapsedRealtime() - measureAskedAt < UNASKED_MS
+        // twice: from then on only its settings can give the permission. It says so too, by
+        // no longer wanting a reason given (which also covers a slow phone's late answer).
+        val unasked = SystemClock.elapsedRealtime() - measureAskedAt < UNASKED_MS ||
+            !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
         measureRefused()
         if (unasked) {
             show(
                 AlertDialog.Builder(this)
-                    .setTitle("Android no longer asks")
+                    .setTitle("Android won't ask again")
                     .setMessage(
-                        "The permission was turned down before, so Android doesn't ask again. To use Music " +
+                        "The permission was turned down, and Android won't ask for it again. To use Music " +
                             "balance, allow it in the app's settings: Permissions, Microphone, " +
                             "\"Allow only while using the app\". Nothing is recorded: the app only reads " +
                             "how loud apps play."
@@ -1431,16 +1438,12 @@ class MainActivity : Activity() {
     }
 
     /**
-     * The switch under the three levels of how loud the music stays. On, the slider says it,
-     * starting from the level that was chosen, so that nothing changes until it is moved. Off,
-     * it is the level nearest to where the slider stood.
+     * The switch under the three levels of how loud the music stays. On, the slider says it:
+     * where it was left the last time it was on, or, the first time, the level that is chosen,
+     * so that nothing changes until it is moved. Off, the chosen level is in effect again: the
+     * one lit, which the slider never changed.
      */
     private fun balanceSliderSwitched(on: Boolean) {
-        if (on) {
-            config.balanceCustomDb = BalanceLevels.DOWN_DB[config.balanceLevel]
-        } else {
-            config.balanceLevel = BalanceLevels.nearest(config.balanceCustomDb)
-        }
         config.balanceCustom = on
         balanceAimChanged()
     }
@@ -1834,7 +1837,6 @@ class MainActivity : Activity() {
                 b.setTextColor(if (on) palette.onPrimary else palette.onSurface)
                 b.isSelected = on
                 b.isEnabled = enabled
-                b.stateDescription = if (on) "Selected" else "Not selected"
             }
         }
         // Right to left puts the first option on the right, so the outer corners swap sides. The
@@ -1848,6 +1850,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = dp(6) }
+            // TalkBack: one choice of so many, not a row of buttons.
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    @Suppress("DEPRECATION") // the constructor is API 33; obtain() is the same
+                    info.collectionInfo = CollectionInfo.obtain(1, options.size, false, CollectionInfo.SELECTION_MODE_SINGLE)
+                }
+            }
         }
         options.forEachIndexed { i, label ->
             val shape = GradientDrawable()
@@ -1858,7 +1868,24 @@ class MainActivity : Activity() {
                 style(Expressive.Type.LABEL, palette.onSurface)
                 minHeight = dp(48)
                 minimumHeight = dp(48)
+                // A third of a narrow screen, and large text: one line, smaller if it must be.
+                minWidth = 0
+                minimumWidth = 0
+                isSingleLine = true
+                setPadding(dp(4), 0, dp(4), 0)
+                val largest = textSize.toInt().coerceAtLeast(2)
+                setAutoSizeTextTypeUniformWithConfiguration((largest * 0.6f).toInt().coerceIn(1, largest - 1), largest, 1, TypedValue.COMPLEX_UNIT_PX)
                 background = Expressive.ripple(shape, Palette.alpha(palette.onSurface, 0.12f))
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = RadioButton::class.java.name
+                        info.isCheckable = true
+                        info.isChecked = host.isSelected
+                        @Suppress("DEPRECATION")
+                        info.collectionItemInfo = CollectionItemInfo.obtain(0, 1, i, 1, false, host.isSelected)
+                    }
+                }
                 setOnClickListener {
                     if (chosen != i) Haptics.play(it, Haptics.Feel.NOTCH)
                     chosen = i
@@ -1907,10 +1934,40 @@ class MainActivity : Activity() {
         for (label in labels) {
             frame.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT or Gravity.TOP))
         }
+        val base = labels.first().textSize
+        val gap = dp(6).toFloat()
+        // Measured with a paint of its own: the labels' own are theirs to keep in step with their size.
+        val measure = Paint(labels.first().paint)
+        // Each name centred under its mark, kept inside the line; smaller, down to two thirds,
+        // where large text would have two run into each other, and a name left out where
+        // even that isn't enough (the slider still says where it stands).
         val place = Runnable {
+            if (frame.width <= 0) return@Runnable
+            fun layout(size: Float): List<Float>? {
+                measure.textSize = size
+                val widths = labels.map { measure.measureText(it.text.toString()) }
+                val xs = widths.mapIndexed { i, w -> (slider.xOf(marks[i]) - w / 2f).coerceIn(0f, (frame.width - w).coerceAtLeast(0f)) }
+                val order = xs.indices.sortedBy { xs[it] }
+                for (k in 0 until order.size - 1) {
+                    val a = order[k]
+                    val b = order[k + 1]
+                    if (xs[a] + widths[a] + gap > xs[b]) return null
+                }
+                return xs
+            }
+            var size = base
+            var xs = layout(size)
+            while (xs == null && size > base * 2 / 3) {
+                size -= base / 12
+                xs = layout(size)
+            }
+            labels.forEach { it.setTextSize(TypedValue.COMPLEX_UNIT_PX, size) }
+            val fits = xs ?: layout(size)
             labels.forEachIndexed { i, label ->
-                val most = (frame.width - label.width).coerceAtLeast(0).toFloat()
-                label.translationX = (slider.xOf(marks[i]) - label.width / 2f).coerceIn(0f, most)
+                // Not fitting even so: the middle names give way to the ends.
+                label.visibility = if (fits != null || i == 0 || i == labels.size - 1) View.VISIBLE else View.INVISIBLE
+                val w = measure.measureText(label.text.toString())
+                label.translationX = fits?.get(i) ?: (slider.xOf(marks[i]) - w / 2f).coerceIn(0f, (frame.width - w).coerceAtLeast(0f))
             }
         }
         val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> place.run() }

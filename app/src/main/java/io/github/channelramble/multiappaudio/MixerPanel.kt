@@ -664,8 +664,9 @@ class MixerPanel(private val context: Context, private val window: Window, priva
      */
     private fun showBalance(row: Row, pkg: String) {
         val on = pkg in config.balancing && Config.canMeasure(context)
-        // Muted, nothing of it is heard, wherever it is held.
-        val under = on && AudioControlService.instance?.balanceLevels?.get(pkg) != null && config.level(pkg) > 0
+        // Muted, nothing of it is heard, wherever it is held; held at its own level, it isn't
+        // turned down.
+        val under = on && AudioControlService.instance?.balanceLevels?.get(pkg).let { it != null && it < config.level(pkg) }
         val said = when {
             !on -> "Music balance for ${row.name}, off"
             under -> "Music balance for ${row.name}, on, holding it under what else plays"

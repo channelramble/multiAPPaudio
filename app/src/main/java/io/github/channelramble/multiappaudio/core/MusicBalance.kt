@@ -23,8 +23,10 @@ import kotlin.math.pow
  * * **How loud everything else is**, as it is heard before the phone's volume.
  *
  * Loudness here is the level of the loud parts. For the primary audio that is an estimate that
- * follows the measured level slowly and waits before it believes a much quieter stretch at
- * all, so that the pauses in speech don't count as a quieter video. For the background app it
+ * follows the measured level slowly, is found again quickly for each new player and each
+ * resume, and doesn't take the pauses in speech, the quiet before a video's first word or a
+ * room with nobody speaking for a quieter video; a quieter stretch that lasts and moves like
+ * speech is believed within seconds (see [hearPrimary]). For the background app it
  * is the loudness of its track's loud parts, held through the whole track (see [hear]): a
  * song's intro or the break before its drop isn't turned up, and a track that was heard before
  * is held right from its first second. The gain moves the same way: down at once when the
@@ -32,8 +34,10 @@ import kotlin.math.pow
  *
  * The offset starts at [DEFAULT_OFFSET_DB]. An app the user had turned down by hand before it
  * became a background app keeps the relation it had instead ([ADOPT_MS] of both playing decide
- * it), so turning the balance on changes nothing for it. After that the user sets it by moving
- * the app's level while it is held ([setByHand]): where they put it is how far under it stays.
+ * it, or a second where it is plainly as loud as the other sound even so: then it gets the
+ * usual one), so turning the balance on changes nothing for it. After that the user sets it by
+ * moving the app's level while it is held ([setByHand]): where they put it is how far under it
+ * stays. On top of every app's offset comes how loud the user wants the music kept ([down]).
  *
  * What it can't do: know a song it has never heard before it plays. The first moment of a
  * much louder one is heard too loud, and a much quieter one takes a few minutes to come all
@@ -95,7 +99,7 @@ class MusicBalance(
         /** The track now playing, as the service names it; null when it isn't known which. */
         var track: String? = null
 
-        /** Whether the service ever named a track for it: then a silence isn't taken for a new one. */
+        /** Whether its app names the track now playing: then a silence isn't taken for a new one. */
         var named = false
 
         /** How loud this track's loud parts were found to be the last time it played, if it did. */
@@ -190,6 +194,9 @@ class MusicBalance(
             val by = to - field
             field = to
             if (by == 0f) return
+            // Held under sound heard a moment ago (or waiting for the next): where it is held
+            // moves. On its way back up with nothing over it, it goes on up from where it is.
+            val under = heardAt != NEVER && lastAt != NEVER && lastAt - heardAt in 0 until holdMs()
             for (app in apps.values) {
                 fun moved(gain: Float) = (gain - by).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
                 // Where it was last held, to start from the next time, is that much further
@@ -197,11 +204,14 @@ class MusicBalance(
                 app.last = app.last?.let(::moved)
                 app.anchor = app.anchor?.let(::moved)
                 app.pin = app.pin?.let(::moved)
+                app.aim = app.aim?.let(::moved)
                 val gain = app.gain ?: continue
-                if (app.forNow == null) app.gain = moved(gain)
+                if (app.forNow == null && (under || app.primed)) {
+                    app.gain = moved(gain)
+                    app.jump = true
+                }
                 // Never said to have been held above where it is (see [setForNow]).
                 app.last = app.last?.coerceAtMost(app.gain ?: gain)
-                app.jump = true
             }
         }
 
@@ -1368,11 +1378,12 @@ class MusicBalance(
         const val REACQUIRE_GAP_MS = 4_000L
 
         /**
-         * For this long after the primary audio began, a background app isn't taken more than
-         * [EARLY_DROP_DB] under where it was held under the last one; one that was never held
-         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this. (Twice as long
-         * was no better for a video that opens quietly, see [FAINT_MS], and left the music
-         * 4 dB over a quieter video for its first six seconds.)
+         * For this long after the primary audio began (its first [FIRST_MS]: not at all) it isn't
+         * taken to be more than [EARLY_DROP_DB] quieter than the last one was, if that was
+         * heard within [PRIOR_MS]. Without one to go by, a background app isn't taken more than
+         * [EARLY_DROP_DB] under where it was last held, or, never held, [FIRST_ANCHOR_DB] under
+         * its own level. (Twice as long was no better for a video that opens quietly, see
+         * [FAINT_MS], and left the music 4 dB over a quieter video for its first six seconds.)
          */
         const val EARLY_MS = 3_000L
         const val EARLY_DROP_DB = 6f

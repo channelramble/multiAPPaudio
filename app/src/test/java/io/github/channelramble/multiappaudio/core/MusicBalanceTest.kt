@@ -1254,6 +1254,18 @@ class MusicBalanceTest {
     }
 
     @Test
+    fun aChangeOfAimLeavesTheMusicOnItsWayBackUpAlone() {
+        val balance = held()
+        balance.play(31_000, music = -14f) // the video is over: on its way back up
+        val rising = balance.held("music")!!
+        balance.down = 10f // Lowest, chosen now
+        assertEquals("not taken down with nothing over it", rising, balance.held("music")!!, 0.01f)
+        // It goes on up; under the next video it is held at Lowest's place.
+        assertNull(balance.play(10_000, music = -14f))
+        near(-24f, balance.play(3_000, music = -14f, video = -20f), 0.5f)
+    }
+
+    @Test
     fun aLevelSetByHandKeepsItsDistanceFromTheOthersWhenTheAimChanges() {
         val balance = MusicBalance(offsets = mapOf("music" to 8f), down = 4f)
         balance.play(2_000, music = -14f)

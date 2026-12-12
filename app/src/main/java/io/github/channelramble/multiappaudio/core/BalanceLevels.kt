@@ -34,9 +34,6 @@ object BalanceLevels {
     fun downDb(level: Int, custom: Boolean, customDb: Int): Int =
         if (custom) customDb.coerceIn(LOUDEST_DB, QUIETEST_DB) else DOWN_DB[level.coerceIn(0, DOWN_DB.size - 1)]
 
-    /** The level of [NAMES] that [downDb] is nearest to; of two as near, the quieter one. */
-    fun nearest(downDb: Int): Int = DOWN_DB.indices.minByOrNull { kotlin.math.abs(DOWN_DB[it] - downDb) * 2 - if (DOWN_DB[it] > downDb) 1 else 0 } ?: 0
-
     /** [downDb] in words: the level's name where it is one, how far from Normal otherwise. */
     fun describe(downDb: Int): String {
         val named = DOWN_DB.indexOf(downDb)
