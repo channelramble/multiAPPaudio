@@ -254,6 +254,9 @@ class AudioControlService : Service() {
      */
     private val silentSessions = HashSet<Int>()
     private val primaryHeardAt = HashMap<Int, Long>()
+
+    /** The primary sessions heard within the last [MusicBalance.HOLD_MS], paused ones too: one that plays again is playing on (see [meterPlayers]). */
+    private val heardSessions = HashMap<Int, Long>()
     private val unmeasurable = HashSet<Int>()
 
     /** How loud the tracks heard so far get (see TrackMemory); kept in a settings file of its own, left out of backups. */
@@ -1349,6 +1352,7 @@ class AudioControlService : Service() {
             primarySessions = emptySet()
             silentSessions.clear()
             primaryHeardAt.clear()
+            heardSessions.clear()
             unmeasurable.clear()
         }
         // What is held goes on with the first effect put on (after a restart, too), not after it.
@@ -1414,8 +1418,13 @@ class AudioControlService : Service() {
         val gone = primary.isEmpty() && !lingering
         if (gone) balance.primaryGone()
         // A player that has just started (or started again) may be as loud as the last one or
-        // not at all: how loud it is, is found quickly again.
-        if ((sessions - primarySessions).isNotEmpty()) balance.primaryStarted()
+        // not at all: how loud it is, is found quickly again. One that was heard a moment ago
+        // and plays on after a pause is told apart: see MusicBalance.primaryStarted.
+        val starting = sessions - primarySessions
+        if (starting.isNotEmpty()) {
+            heardSessions.entries.removeAll { now - it.value !in 0 until MusicBalance.HOLD_MS }
+            balance.primaryStarted(resumed = starting.all { it in heardSessions })
+        }
         silentSessions.retainAll(sessions)
         primaryHeardAt.keys.retainAll(sessions)
         impossibleSince.keys.retainAll(sessions)
@@ -1787,6 +1796,7 @@ class AudioControlService : Service() {
                 // Sound that can't be told for what it is yet is sound all the same.
                 if (unsure || (made != null && made > MusicBalance.PRIMARY_GATE_DB)) {
                     primaryHeardAt[session] = now
+                    heardSessions[session] = now
                     silentSessions -= session
                 }
             }
@@ -1883,8 +1893,13 @@ class AudioControlService : Service() {
         val g = hands.touch(pkg, now) {
             val gain = balance.held(pkg)?.takeIf { heldUnder(pkg, now) } ?: return@touch null
             balance.beginHand(pkg)
-            // What its control showed, where that is known: the level may have moved a point since.
-            shown ?: Levels.shown(cfg.level(pkg), heldPercent(gain))
+            val own = cfg.level(pkg)
+            // What its control showed, where that is known: the level may have moved a point
+            // since. And where it belongs under the other, if it is only up there for now.
+            HandGestures.Held(
+                shown ?: Levels.shown(own, heldPercent(gain)),
+                Levels.shown(own, heldPercent(balance.belongs(pkg) ?: gain)),
+            )
         }
         // Muted, its own level is the one it comes back to.
         if (g.heldBefore != null && percent > 0) cfg.unmute(pkg, percent)

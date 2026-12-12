@@ -170,6 +170,21 @@ internal class Tuning(
 
     /** Or once both have sounded for this long since: the level stays where the hand put it meanwhile, and the estimates it is measured by have had time. */
     var pinMs: Long? = null,
+
+    /** A room with nobody speaking (see [unheardDb]) keeps the video going for the rule that finds sound after a silence anew ([reacquireGapMs]). */
+    var faintKeepsOn: Boolean = false,
+
+    /** How loud the last primary was only goes for the next one if that was heard within this long. */
+    var priorMs: Long? = null,
+
+    /** An app on its way back up isn't waiting for anything any more: what [prime] put there is over. */
+    var releaseUnprimes: Boolean = false,
+
+    /** An offset is taken from a hand's level, or from how an app was turned down by hand, only once the primary's first seconds are over. */
+    var trustAfterAcquire: Boolean = false,
+
+    /** A player that was heard a moment ago and plays on after a pause keeps the hold it had (see [blipHold]). */
+    var resumeKeepsHold: Boolean = false,
 ) {
     companion object {
         /**
@@ -202,6 +217,16 @@ internal class Tuning(
             pinFoldsFalls = true
             pinMs = adoptMs
             minOffsetDb = -40f
+            // The second review: pauses in a video's first seconds, the room, the prior, a
+            // player playing on, primes, and offsets only from what is heard for what it is.
+            acquireQuietDb = 10f
+            acquireQuietMs = 1_500L
+            acquireQuietHolds = true
+            faintKeepsOn = true
+            priorMs = 1_800_000L
+            releaseUnprimes = true
+            trustAfterAcquire = true
+            resumeKeepsHold = true
         }
     }
 }
@@ -313,7 +338,9 @@ internal class TunableBalance(
     private var cold = false
     private var loudFor = 0L
     private var pending = false
+    private var resumed = false
     private var prior: Float? = null
+    private var faintAt = NEVER
     private val acquired = ArrayList<FloatArray>() // each: for how long, and the level
     private var lowFor = 0L
     private var lowLeast = Float.POSITIVE_INFINITY
@@ -435,7 +462,7 @@ internal class TunableBalance(
     ): Float? {
         val m = app.loud
         if (p != null && m != null) {
-            val settled = app.heardMs >= t.settleMs && acquiredMs >= t.settleMs
+            val settled = app.heardMs >= t.settleMs && acquiredMs >= (if (t.trustAfterAcquire) t.acquireMs else t.settleMs)
             val pin = app.pin
             when {
                 pin != null -> if (run {
@@ -518,6 +545,7 @@ internal class TunableBalance(
         app.pin = null
         app.jump = false
         app.adoptMs = 0
+        if (t.releaseUnprimes) app.primed = false
         val next = gain + t.releaseDbPerS * dt / 1000f
         app.gain = if (next >= own) null else next
         return app.gain
@@ -677,7 +705,10 @@ internal class TunableBalance(
             lowFor += dt
             if (lowFor >= t.lowSkipMs) spread(heardDb, dt)
             tracked = true
-            if (lowMost - lowLeast < steadyDb) return
+            if (lowMost - lowLeast < steadyDb) {
+                if (t.faintKeepsOn) faintAt = now
+                return
+            }
         }
         for (app in apps.values) app.free = false
         graceSpent = false
@@ -685,21 +716,25 @@ internal class TunableBalance(
         val sound = heardDb.coerceIn(t.primaryMinDb, 0f)
         val level = primary
         val known = heardAt != NEVER && now - heardAt < holdMs()
+        val stale = t.priorMs?.let { heardAt != NEVER && now - heardAt !in 0 until it } == true
+        val resuming = pending && resumed
         // Sound again after a silence longer than a pause in speech: likely something else.
         if (pending) {
             pending = false
-            started()
+            resumed = false
+            started(stale)
         }
-        if (known && now - heardAt >= t.reacquireGapMs) {
-            if (t.blipHold) soundedMs = (heardAt + holdMs() - now).coerceAtLeast(0)
-            started()
+        val lastHeard = if (t.faintKeepsOn) maxOf(heardAt, faintAt) else heardAt
+        if (known && now - lastHeard >= t.reacquireGapMs) {
+            if (t.blipHold && !resuming) soundedMs = (heardAt + holdMs() - now).coerceAtLeast(0)
+            started(stale)
         }
         when {
             level == null || !known -> {
                 // Something new plays: how loud the last one was says nothing about it.
-                primary = t.coldFloorDb?.takeIf { level != null }?.let { maxOf(sound, level!! - it) } ?: sound
-                started()
-                prior = level
+                primary = t.coldFloorDb?.takeIf { level != null && !stale }?.let { maxOf(sound, level!! - it) } ?: sound
+                started(stale)
+                prior = level.takeIf { !stale }
                 cold = true
             }
             t.faintFreeze && faint(sound) -> Unit
@@ -820,12 +855,17 @@ internal class TunableBalance(
      * now is found as quickly as the first time, from what it was. Without this the music
      * would follow a new, quieter video only over many seconds, and step on it meanwhile.
      */
-    override fun primaryStarted() {
-        if (t.deferStart) pending = true else started()
+    override fun primaryStarted(resumed: Boolean) {
+        if (t.deferStart) {
+            pending = true
+            this.resumed = resumed && t.resumeKeepsHold
+        } else {
+            started(false)
+        }
     }
 
-    private fun started() {
-        prior = primary
+    private fun started(stale: Boolean) {
+        prior = primary.takeIf { !stale }
         acquired.clear()
         lowFor = 0
         lowLeast = Float.POSITIVE_INFINITY
@@ -840,7 +880,7 @@ internal class TunableBalance(
         window.clear()
         for (app in apps.values) {
             app.wait = app.gain != null
-            app.anchor = app.last
+            app.anchor = app.last.takeIf { !stale }
         }
     }
 
@@ -853,6 +893,8 @@ internal class TunableBalance(
         primary = null
         prior = null
         pending = false
+        resumed = false
+        faintAt = NEVER
         lowFor = 0
         lowLeast = Float.POSITIVE_INFINITY
         lowMost = Float.NEGATIVE_INFINITY
