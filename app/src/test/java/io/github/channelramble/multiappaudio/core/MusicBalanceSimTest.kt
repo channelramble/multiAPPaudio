@@ -149,7 +149,7 @@ class MusicBalanceSimTest {
     private fun scored(trial: Trial): Trial {
         for (scenario in scenarios(trial.shift)) {
             val options = trial.options.let { o ->
-                if (!trial.dump) o else SimOptions(o.stepMs, o.hurryMs, o.scanMs, o.primaryFirstMs, o.backgroundFirstMs, o.trackLagMs, trace = true)
+                if (!trial.dump) o else SimOptions(o.stepMs, o.hurryMs, o.scanMs, o.primaryFirstMs, o.backgroundFirstMs, o.trackLagMs, o.meterFrames, trace = true)
             }
             val recording = run(scenario, options, trial.engine ?: tuned(trial.tuning))
             assertEquals("${trial.name} (${scenario.id}): steps at which the music was put above its own level", 0, recording.aboveOwn)
@@ -333,6 +333,7 @@ class MusicBalanceSimTest {
                 stepMs = options["stepMs"] ?: base.stepMs, hurryMs = options["hurryMs"] ?: base.hurryMs, scanMs = options["scanMs"] ?: base.scanMs,
                 primaryFirstMs = options["primaryFirstMs"] ?: base.primaryFirstMs,
                 backgroundFirstMs = options["backgroundFirstMs"] ?: base.backgroundFirstMs, trackLagMs = options["trackLagMs"] ?: base.trackLagMs,
+                meterFrames = options["meterFrames"]?.toInt() ?: base.meterFrames,
             )
             val name = line.substringBefore(':').trim()
             val trial = scored(Trial(name.removePrefix("!"), changed, tuning, dump = name.startsWith("!"), shift = options["seeds"] ?: 0))
@@ -354,6 +355,7 @@ class MusicBalanceSimTest {
                 java.lang.Boolean.TYPE -> value.toBoolean()
                 java.lang.Float::class.java -> value.takeIf { it != "null" }?.toFloat()
                 java.lang.Integer::class.java -> value.takeIf { it != "null" }?.toInt()
+                java.lang.Long::class.java -> value.takeIf { it != "null" }?.toLong()
                 else -> error("a ${f.type} can't be set from a line: $field")
             },
         )

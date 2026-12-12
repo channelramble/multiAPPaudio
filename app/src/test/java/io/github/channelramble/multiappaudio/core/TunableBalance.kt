@@ -131,10 +131,14 @@ internal class Tuning(
      */
     var lowSpreadDb: Float? = null,
     var lowSkipMs: Long = 600L,
+    var lowForgetDbPerS: Float = 1.5f,
 
     /** Once the quiet wait is over, a reading more than this far under the estimate isn't heard at all. [unheardFaint]: and only if it is as faint as [primaryMinDb]. */
     var unheardDb: Float? = null,
     var unheardFaint: Boolean = false,
+
+    /** And only while it stays within this much of itself (see [lowSpreadDb]): a room does, a faint voice doesn't. Needs [lowDb]. */
+    var unheardSteadyDb: Float? = null,
 
     /** Readings from this far under the estimate on pull it down less and less, to nothing at [primaryQuietDb]. */
     var taperFromDb: Float? = null,
@@ -157,6 +161,9 @@ internal class Tuning(
 
     /** A level set by hand becomes an offset only once the primary has been heard for [earlyMs]. */
     var pinUntilEarly: Boolean = false,
+
+    /** Or once both have sounded for this long since: the level stays where the hand put it meanwhile, and the estimates it is measured by have had time. */
+    var pinMs: Long? = null,
 ) {
     companion object {
         /**
@@ -164,11 +171,30 @@ internal class Tuning(
          * simulation led to. [MusicBalanceSimTest.theCopyIsTheEngine] holds the two together.
          */
         fun now(): Tuning = Tuning().apply {
+            // A video's first seconds.
             earlyMs = 3_000L
             faintDb = primaryMinDb
             faintMs = 15_000L
             acquireNearDb = 6f
             acquireNearMs = acquireFallMs
+            floorOnPrimary = true
+            deferStart = true
+            coldFloorDb = 0f
+            // A quieter video nobody announced, and a room with nobody speaking.
+            lowDb = 4f
+            lowSpreadDb = 6f
+            unheardDb = primaryQuietDb
+            unheardFaint = true
+            unheardSteadyDb = 6f
+            blipHold = true
+            // The music's side.
+            usualWholeOnly = true
+            gapMinTrackS = 45
+            knownHoldsShare = 0.6f
+            // A level set by hand.
+            pinFoldsFalls = true
+            pinMs = adoptMs
+            minOffsetDb = -40f
         }
     }
 }
@@ -256,6 +282,9 @@ internal class TunableBalance(
 
         /** For a trial (see [Tuning.pinFoldsFalls]): the loudness its offset was last worked out against. */
         var pinLoud: Float? = null
+
+        /** For a trial (see [Tuning.pinMs]): how long both have sounded since the level was set by hand. */
+        var pinnedMs = 0L
     }
 
     private val apps = HashMap<String, Background>()
@@ -401,7 +430,11 @@ internal class TunableBalance(
             val settled = app.heardMs >= t.settleMs && acquiredMs >= t.settleMs
             val pin = app.pin
             when {
-                pin != null -> if (settled && (!t.pinUntilEarly || startedMs >= t.earlyMs)) {
+                pin != null -> if (run {
+                        if (sounding && primarySounds) app.pinnedMs += dt
+                        settled && (!t.pinUntilEarly || startedMs >= t.earlyMs) && app.pinnedMs >= (t.pinMs ?: 0L)
+                    }
+                ) {
                     // Where the user put it is how far under it stays from now on.
                     app.offset = (p - m - pin).coerceIn(t.minOffsetDb, t.maxOffsetDb)
                     app.pin = null
@@ -628,10 +661,15 @@ internal class TunableBalance(
     private fun hearPrimary(now: Long, heardDb: Float, dt: Long) {
         val unheardDb = t.unheardDb
         val estimate = primary
+        var tracked = false
         if (unheardDb != null && estimate != null && !pending && acquiredMs >= t.acquireMs && primaryQuietMs >= t.primaryQuietMs &&
             heardDb < estimate - unheardDb && (!t.unheardFaint || heardDb <= t.primaryMinDb)
         ) {
-            return // the room, long after the last word: as good as silence
+            val steadyDb = t.unheardSteadyDb ?: return // the room, long after the last word: as good as silence
+            lowFor += dt
+            if (lowFor >= t.lowSkipMs) spread(heardDb, dt)
+            tracked = true
+            if (lowMost - lowLeast < steadyDb) return
         }
         for (app in apps.values) app.free = false
         graceSpent = false
@@ -710,10 +748,7 @@ internal class TunableBalance(
                         lowMost = Float.NEGATIVE_INFINITY
                     } else {
                         lowFor += dt
-                        if (lowFor >= t.lowSkipMs) {
-                            lowLeast = minOf(lowLeast, sound)
-                            lowMost = maxOf(lowMost, sound)
-                        }
+                        if (lowFor >= t.lowSkipMs) spread(heardDb, dt)
                     }
                 }
                 val moves = t.lowSpreadDb?.let { lowMost - lowLeast >= it } ?: true
@@ -724,12 +759,9 @@ internal class TunableBalance(
             }
             else -> {
                 // A pause between sentences, or a quiet scene: believed only if it lasts.
-                if (t.lowDb != null && !t.lowBand) {
+                if (t.lowDb != null && !t.lowBand && !tracked) {
                     lowFor += dt
-                    if (lowFor >= t.lowSkipMs) {
-                        lowLeast = minOf(lowLeast, sound)
-                        lowMost = maxOf(lowMost, sound)
-                    }
+                    if (lowFor >= t.lowSkipMs) spread(heardDb, dt)
                 }
                 val tau = if (t.lowDb != null && !t.lowBand && t.lowSpreadDb == null && lowFor >= t.lowMs) t.lowTauMs else t.primaryFallMs
                 primaryQuietMs += dt
@@ -750,6 +782,13 @@ internal class TunableBalance(
         }
         soundedMs = (soundedMs + dt).coerceAtMost(t.holdMs)
         heardAt = now
+    }
+
+    /** The highest and the lowest that was heard lately in a stretch under the estimate: each gives way by [Tuning.lowForgetDbPerS], so that it is the last seconds' and not all of a long stretch's. */
+    private fun spread(heardDb: Float, dt: Long) {
+        val gives = t.lowForgetDbPerS * dt / 1000f
+        lowMost = maxOf(heardDb, lowMost - gives)
+        lowLeast = minOf(heardDb, lowLeast + gives)
     }
 
     private fun faint(sound: Float): Boolean = t.faintDb?.let { sound <= it && faintFor < t.faintMs && acquiredMs < t.firstMs } == true
@@ -803,6 +842,11 @@ internal class TunableBalance(
      */
     fun forgetPrimary(now: Long) {
         primary = null
+        prior = null
+        pending = false
+        lowFor = 0
+        lowLeast = Float.POSITIVE_INFINITY
+        lowMost = Float.NEGATIVE_INFINITY
         primaryQuietMs = 0
         acquiredMs = 0
         startedMs = 0
@@ -876,6 +920,8 @@ internal class TunableBalance(
     override fun setByHand(pkg: String, gainDb: Float) {
         val app = app(pkg)
         val gain = gainDb.coerceIn(t.minGainDb, MAX_GAIN_DB)
+        app.pinnedMs = 0
+        app.pinLoud = null
         app.pin = gain
         app.gain = gain
         app.last = gain
