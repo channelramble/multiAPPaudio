@@ -1028,6 +1028,86 @@ class MusicBalanceTest {
         near(4f, balance.offsets().getValue("music"), 0.5f)
     }
 
+    // ------------------------------------------------------------------ how loud the music stays
+
+    @Test
+    fun aLowerAimHoldsEverySongThatMuchFurtherUnder() {
+        val balance = MusicBalance(down = 4f)
+        balance.play(2_000, music = -14f)
+        near(usual - 4f, balance.play(20_000, music = -14f, video = -20f), 0.3f)
+        // The same logic, only aiming lower: a louder song is taken down from there.
+        near(usual - 4f - 8f, balance.play(5_000, music = -6f, video = -20f))
+        // The offset is the app's own, as ever: nothing of the aim is in it.
+        assertEquals(MusicBalance.DEFAULT_OFFSET_DB, balance.offsets().getValue("music"), 0.01f)
+    }
+
+    @Test
+    fun aChangeOfAimIsThereAtOnce() {
+        val balance = held()
+        val before = balance.held("music")!!
+        balance.changed = false
+        balance.down = 10f
+        // Before the next step even: nothing has to be heard for it.
+        assertEquals(before - 10f, balance.held("music")!!, 0.01f)
+        near(before - 10f, balance.play(400, music = -14f, video = -20f), 0.3f)
+        // Back up is the user's doing too: at once, not at the pace the music comes up by itself.
+        balance.down = 0f
+        near(before, balance.play(200, music = -14f, video = -20f), 0.3f)
+        assertEquals("the app's own offset is no part of it", 8f, balance.offsets().getValue("music"), 0.01f)
+        assertFalse(balance.changed)
+    }
+
+    @Test
+    fun aLevelSetByHandKeepsItsDistanceFromTheOthersWhenTheAimChanges() {
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), down = 4f)
+        balance.play(2_000, music = -14f)
+        near(-18f, balance.play(40_000, music = -14f, video = -20f), 0.3f)
+        // The user wants this app at -10 under Low: 8 dB higher than it would be held.
+        balance.setByHand("music", -10f)
+        near(-10f, balance.play(12_000, music = -14f, video = -20f), 0.1f)
+        // So its own offset is 0 (where 8 was): with Low's 4 dB that makes the 4 it is at.
+        near(0f, balance.offsets().getValue("music"), 0.3f)
+        // Back at Normal it is 4 dB higher again, still 8 dB over where any other app would be.
+        balance.down = 0f
+        near(-6f, balance.play(400, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun aRestartedHelperStartsWithTheAimItHad() {
+        // Held at -18 under Low when the helper stopped: that is where it starts, not 4 dB
+        // further down for the aim being "set" again.
+        val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -18f), held = setOf("music"), down = 4f)
+        assertEquals(-18f, balance.held("music")!!, 0.01f)
+        balance.down = 4f
+        assertEquals(-18f, balance.held("music")!!, 0.01f)
+        near(-18f, balance.play(10_000, music = -14f, video = -20f), 0.3f)
+    }
+
+    @Test
+    fun withALowerAimItIsStillNeverAboveItsOwnLevel() {
+        // The slider's loud end: 3 dB closer to the video than Normal.
+        val balance = MusicBalance(down = -3f)
+        balance.play(2_000, music = -30f)
+        val gain = balance.play(20_000, music = -30f, video = -20f)
+        assertTrue("at $gain", gain == null || gain <= 0f)
+        // And an aim that is no number, or beyond any slider, is one within its limits.
+        balance.down = Float.NaN
+        assertEquals(0f, balance.down, 0f)
+        balance.down = 500f
+        assertEquals(MusicBalance.MAX_DOWN_DB, balance.down, 0f)
+    }
+
+    @Test
+    fun anAppTurnedDownByHandBeforehandKeepsItsRelationUnderALowerAimToo() {
+        val balance = MusicBalance(down = 10f)
+        val own = -10.5f // 30%: 6.5 dB under the video, by the user's own hand
+        balance.play(2_000, music = -14f, own = own)
+        assertNull(balance.play(8_000, music = -14f, video = -18f, own = own))
+        near(own, balance.play(8_000, music = -14f, video = -18f, own = own), 0.01f)
+        // Kept where it is: its offset is what that comes to from Lowest.
+        near(-3.5f, balance.offsets().getValue("music"), 0.3f)
+    }
+
     @Test
     fun backToTheUsualDistanceAtOnce() {
         val balance = MusicBalance(offsets = mapOf("music" to 20f))

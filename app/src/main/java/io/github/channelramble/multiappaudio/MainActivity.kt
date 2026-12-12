@@ -52,10 +52,12 @@ import io.github.channelramble.multiappaudio.core.ActiveApps
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.BalanceLevels
 import io.github.channelramble.multiappaudio.core.MultiVolume
 import io.github.channelramble.multiappaudio.core.ProblemReport
 import io.github.channelramble.multiappaudio.ui.Expressive
 import io.github.channelramble.multiappaudio.ui.Expressive.style
+import io.github.channelramble.multiappaudio.ui.ExpressiveSlider
 import io.github.channelramble.multiappaudio.ui.Haptics
 import io.github.channelramble.multiappaudio.ui.Palette
 import java.io.File
@@ -196,6 +198,13 @@ class MainActivity : Activity() {
     private lateinit var balanceSwitch: Switch
     private lateinit var balanceBox: View
     private lateinit var balanceAllow: View
+
+    /** How loud the music stays: Normal, Low or Lowest, or the slider while its switch is on. */
+    private lateinit var balanceChoice: Choice
+    private lateinit var balanceSliderSwitch: Switch
+    private lateinit var balanceSliderBox: View
+    private lateinit var balanceSlider: ExpressiveSlider
+    private lateinit var balanceAim: TextView
 
     /**
      * The app to make a background app once Android has let the app measure sound ("" for
@@ -653,6 +662,38 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
                 addView(flatButton("Choose background apps") { pickApps(Pick.BALANCE) })
+                addView(text("How loud the music stays", 15f).apply { setPadding(0, dp(14), 0, dp(6)) })
+                balanceChoice = choice(BalanceLevels.NAMES, config.balanceLevel) { chosen ->
+                    config.balanceLevel = chosen
+                    balanceAimChanged()
+                }
+                addView(balanceChoice.view)
+                balanceSliderSwitch = switch("Fine-tune with a slider", config.balanceCustom) { on -> balanceSliderSwitched(on) }
+                addView(balanceSliderSwitch)
+                balanceSliderBox = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                    balanceSlider = ExpressiveSlider(this@MainActivity, palette).apply {
+                        max = BalanceLevels.SLIDER_MAX
+                        marks = BalanceLevels.MARKS
+                        contentDescription = "How loud the music stays"
+                        // TalkBack reads where it stands the way the line under it does.
+                        describe = { BalanceLevels.describe(BalanceLevels.downOf(it)) }
+                        setValue(BalanceLevels.sliderOf(config.balanceCustomDb))
+                        listener = object : ExpressiveSlider.Listener {
+                            override fun onValueChanged(value: Int, fromUser: Boolean) {
+                                if (!fromUser) return
+                                config.balanceCustomDb = BalanceLevels.downOf(value)
+                                balanceAimChanged()
+                            }
+                        }
+                    }
+                    addView(balanceSlider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH_DP)))
+                    addView(scale(balanceSlider, BalanceLevels.MARKS, BalanceLevels.NAMES))
+                    balanceAim = text("", 14f, secondary = true).apply { setPadding(0, dp(6), 0, dp(8)) }
+                    addView(balanceAim)
+                }
+                addView(balanceSliderBox)
             }
             addView(balanceBox)
             readMore {
@@ -673,6 +714,15 @@ class MainActivity : Activity() {
                             "shows where the music is right now, and its level button puts everything " +
                             "back to normal. The music is never played louder than its own level, so " +
                             "leave that at 100% to give the balance room."
+                    )
+                )
+                addView(
+                    detail(
+                        "How loud the music stays is yours to choose. Normal is the balance as it comes; " +
+                            "Low keeps the music a little further under what else plays, Lowest a good way " +
+                            "further, and the slider is for anything between and around them (its marks " +
+                            "show where the three stand). None of them is a fixed volume: the music is " +
+                            "still measured and held song by song, only with a lower aim."
                     )
                 )
                 addView(
@@ -1079,8 +1129,21 @@ class MainActivity : Activity() {
                 MainStatus.balance(
                     on = config.musicBalance, canMeasure = canMeasure,
                     apps = background.map(::label).sorted(), trouble = service?.balanceTrouble,
+                    level = BalanceLevels.label(config.balanceDownDb),
                 ),
             )
+            // While the slider is in use the three levels can't be chosen: it is the slider
+            // that says how loud. One of them is lit all the same when the slider stands on it.
+            val slider = config.balanceCustom
+            balanceSliderSwitch.isChecked = slider
+            balanceSliderBox.visibility = if (slider) View.VISIBLE else View.GONE
+            balanceChoice.enable(!slider)
+            balanceChoice.choose(if (slider) BalanceLevels.DOWN_DB.indexOf(config.balanceCustomDb) else config.balanceLevel)
+            if (slider) {
+                balanceSlider.setValue(BalanceLevels.sliderOf(config.balanceCustomDb))
+                val aim = BalanceLevels.describe(config.balanceCustomDb)
+                if (balanceAim.text.toString() != aim) balanceAim.text = aim
+            }
             balanceSwitch.isChecked = config.musicBalance && canMeasure
             balanceAllow.visibility = if (config.musicBalance && !canMeasure) View.VISIBLE else View.GONE
             balanceBox.visibility = if (config.musicBalance && canMeasure) View.VISIBLE else View.GONE
@@ -1358,6 +1421,27 @@ class MainActivity : Activity() {
             AudioControlService.refresh(this)
             AudioControlService.volumesChanged(this)
         }
+        render()
+    }
+
+    /**
+     * The switch under the three levels of how loud the music stays. On, the slider says it,
+     * starting from the level that was chosen, so that nothing changes until it is moved. Off,
+     * it is the level nearest to where the slider stood.
+     */
+    private fun balanceSliderSwitched(on: Boolean) {
+        if (on) {
+            config.balanceCustomDb = BalanceLevels.DOWN_DB[config.balanceLevel]
+        } else {
+            config.balanceLevel = BalanceLevels.nearest(config.balanceCustomDb)
+        }
+        config.balanceCustom = on
+        balanceAimChanged()
+    }
+
+    /** How loud the music stays was changed: the helper holds it there from now, at once if it holds anything. */
+    private fun balanceAimChanged() {
+        AudioControlService.volumesChanged(this)
         render()
     }
 
@@ -1710,13 +1794,24 @@ class MainActivity : Activity() {
     }
 
     /**
+     * A connected button group (see [choice]) whose state code can set too: [choose] lights an
+     * option (none for -1) without telling anyone, and [enable] says whether the user can
+     * choose from it at all; it is dimmed while they can't.
+     */
+    private class Choice(val view: LinearLayout, val choose: (Int) -> Unit, val enable: (Boolean) -> Unit)
+
+    private fun connectedGroup(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout =
+        choice(options, selected, onSelect).view
+
+    /**
      * M3 Expressive connected button group: one choice of [options]; the chosen one is filled and
      * fully round, the others squarer where they meet.
      */
-    private fun connectedGroup(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+    private fun choice(options: List<String>, selected: Int, onSelect: (Int) -> Unit): Choice {
         val buttons = ArrayList<Button>()
         val shapes = ArrayList<GradientDrawable>()
         var chosen = selected
+        var enabled = true
         fun paint(rtl: Boolean) {
             val outer = dp(24).toFloat()
             val inner = dp(8).toFloat()
@@ -1729,6 +1824,7 @@ class MainActivity : Activity() {
                 shapes[i].setColor(if (on) palette.primary else palette.surfaceContainerHighest)
                 b.setTextColor(if (on) palette.onPrimary else palette.onSurface)
                 b.isSelected = on
+                b.isEnabled = enabled
                 b.stateDescription = if (on) "Selected" else "Not selected"
             }
         }
@@ -1766,7 +1862,52 @@ class MainActivity : Activity() {
             group.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) marginStart = dp(2) })
         }
         paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
-        return group
+        return Choice(
+            group,
+            choose = { i ->
+                if (i != chosen) {
+                    chosen = i
+                    paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                }
+            },
+            enable = { on ->
+                if (on != enabled) {
+                    enabled = on
+                    group.alpha = if (on) 1f else DISABLED_ALPHA
+                    paint(group.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                }
+            },
+        )
+    }
+
+    /**
+     * The [names] of a slider's [marks], each centred under its mark, in a line of their own
+     * under the slider. Only for the eye: TalkBack hears where the slider stands from the
+     * slider itself.
+     */
+    private fun scale(slider: ExpressiveSlider, marks: List<Int>, names: List<String>): View {
+        val labels = names.map { name ->
+            TextView(this).apply {
+                text = name
+                style(Expressive.Type.BODY_SMALL, palette.onSurfaceVariant)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        }
+        val frame = FrameLayout(this)
+        // From the left edge whatever the reading direction: the slider says where its marks are in its own pixels.
+        for (label in labels) {
+            frame.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT or Gravity.TOP))
+        }
+        val place = Runnable {
+            labels.forEachIndexed { i, label ->
+                val most = (frame.width - label.width).coerceAtLeast(0).toFloat()
+                label.translationX = (slider.xOf(marks[i]) - label.width / 2f).coerceIn(0f, most)
+            }
+        }
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> place.run() }
+        slider.addOnLayoutChangeListener(listener)
+        frame.addOnLayoutChangeListener(listener)
+        return frame
     }
 
     private fun switch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) = Switch(this).apply {
@@ -1833,6 +1974,9 @@ class MainActivity : Activity() {
 
         /** Android's minimum touch target (see touchTarget). */
         private const val TOUCH_DP = 48
+
+        /** How faint a control is drawn while it can't be used (Material's disabled content). */
+        private const val DISABLED_ALPHA = 0.38f
 
         /** The first poll after the screen opens, once the helper has built a fresh snapshot. */
         private const val FIRST_POLL_MS = 400L

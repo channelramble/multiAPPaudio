@@ -251,8 +251,9 @@ class MusicBalanceInvariantsTest {
                 if (used && primary!! <= MusicBalance.PRIMARY_MIN_DB && held == null) continue
                 val heard = primary!!.coerceIn(MusicBalance.PRIMARY_MIN_DB, 0f)
                 val floor = min(MusicBalance.MIN_GAIN_DB, p.own)
-                val highest = (heard - offset - p.level).coerceIn(floor, p.own)
-                val lowest = (heard - offset - p.level - HALF_STEP_DB).coerceIn(floor, p.own)
+                val down = run.engine.down
+                val highest = (heard - offset - down - p.level).coerceIn(floor, p.own)
+                val lowest = (heard - offset - down - p.level - HALF_STEP_DB).coerceIn(floor, p.own)
                 val at = held ?: p.own
                 if (at < lowest - NEAR_DB || at > highest + NEAR_DB) {
                     fail(what + "${p.pkg} (offset $offset) settled at $held, not between $lowest and $highest. ${run.engine.summary(run.now)}")

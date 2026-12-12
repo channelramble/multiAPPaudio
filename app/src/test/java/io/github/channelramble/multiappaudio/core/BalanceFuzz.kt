@@ -49,6 +49,9 @@ internal sealed interface Op {
 
     data object ReleasePrimed : Op
 
+    /** How loud the music stays is changed (MusicBalance.down). */
+    data class SetDown(val db: Float) : Op
+
     data class ResetOffset(val pkg: String) : Op
 
     data class Release(val pkg: String) : Op
@@ -299,6 +302,29 @@ internal class BalanceRun(
                     unchanged("undoHand", holdsBut = listOf(op.pkg), offsetsBut = listOf(op.pkg), lastBut = listOf(op.pkg))
                 }
             }
+            is Op.SetDown -> {
+                val was = engine.down
+                engine.down = op.db
+                settle()
+                saw("how loud the music stays changed")
+                need(engine.down in MusicBalance.MIN_DOWN_DB..MusicBalance.MAX_DOWN_DB, Rule.FRAME) { "the aim is ${engine.down}" }
+                if (strict) {
+                    val by = engine.down - was
+                    // Held apps go that much further down (or up) at once, as far as a hold
+                    // goes; nothing begins or ends for it, and no offset is touched.
+                    for (pkg in known) {
+                        val before = wasHolds[pkg]
+                        val after = holds[pkg]
+                        need((before == null) == (after == null), Rule.FRAME) { "a change of aim took $pkg from $before to $after" }
+                        if (before != null && after != null && by != 0f) {
+                            val moved = (before - by).coerceIn(MusicBalance.MIN_GAIN_DB, MusicBalance.MAX_GAIN_DB)
+                            need(same(after, before) || abs(after - moved) < EPS, Rule.FRAME) { "a change of aim by $by took $pkg from $before to $after" }
+                        }
+                    }
+                    unchanged("a change of aim", holdsBut = known, lastBut = known)
+                    if (by != 0f) jumps += holds.keys
+                }
+            }
             Op.ReleasePrimed -> {
                 engine.releasePrimed()
                 settle()
@@ -545,7 +571,7 @@ internal class BalanceRun(
         val savedOffsets = engine.offsets()
         val savedLast = engine.last()
         val savedHolds = engine.holds()
-        val fresh = MusicBalance(savedOffsets, savedLast, savedHolds.keys)
+        val fresh = MusicBalance(savedOffsets, savedLast, savedHolds.keys, engine.down)
         if (strict) {
             need(fresh.holds().keys == savedHolds.keys, Rule.RESTART) { "held ${savedHolds.keys} before, ${fresh.holds().keys} after" }
             for ((pkg, gain) in savedHolds) {
@@ -811,6 +837,7 @@ internal fun Op.show(): String = when (this) {
     is Op.BeginHand -> "beginHand($pkg)"
     is Op.UndoHand -> "undoHand($pkg)"
     Op.ReleasePrimed -> "releasePrimed()"
+    is Op.SetDown -> "down = ${db.show()}"
     is Op.ResetOffset -> "resetOffset($pkg)"
     is Op.Release -> "release($pkg)"
     Op.ReleaseAll -> "releaseAll()"
@@ -980,7 +1007,8 @@ internal class BalanceGen(private val r: Random, wild: Boolean = false, private 
     fun event(): Op {
         val pkg = app()
         if (wild && clocks && r.nextInt(12) == 0) return Op.ClockSet(CLOCKS[r.nextInt(CLOCKS.size)])
-        return when (r.nextInt(24)) {
+        return when (r.nextInt(25)) {
+            24 -> Op.SetDown(if (wild && r.nextInt(3) == 0) hostile() else if (r.nextInt(4) == 0) pick(DOWN_EDGES) else between(-3f, 16f))
             23 -> Op.PrimaryGone
             18 -> Op.SetForNow(pkg, handGain())
             19, 20 -> Op.BeginHand(pkg)
@@ -1114,6 +1142,7 @@ internal class BalanceGen(private val r: Random, wild: Boolean = false, private 
 
         /** Gains a hand can't set but the engine says it keeps within limits. */
         private val HAND_EDGES = floatArrayOf(MusicBalance.MIN_GAIN_DB, MusicBalance.MAX_GAIN_DB, 0f, -0f, AppVolumes.MIN_DB, -80f, 20f, 1e-30f)
+        private val DOWN_EDGES = floatArrayOf(MusicBalance.MIN_DOWN_DB, MusicBalance.MAX_DOWN_DB, 0f, -0f, 4f, 10f, 40f, -40f)
         private val OFFSET_EDGES = floatArrayOf(
             MusicBalance.MIN_OFFSET_DB, MusicBalance.MAX_OFFSET_DB, MusicBalance.DEFAULT_OFFSET_DB, 0f, -30f, 90f,
         )
