@@ -238,14 +238,15 @@ object MainStatus {
 
     /**
      * The Music balance card's status line. [apps]: the background apps, by name. [trouble]: why
-     * the helper can't hold them right now, in its words, or null.
+     * the helper can't hold them right now, in its words, or null. [level]: how loud it keeps
+     * them, where that isn't Normal (BalanceLevels.label).
      */
-    fun balance(on: Boolean, canMeasure: Boolean, apps: List<String>, trouble: String?): Status = when {
+    fun balance(on: Boolean, canMeasure: Boolean, apps: List<String>, trouble: String?, level: String? = null): Status = when {
         !on -> Status(Level.OFF, "Off")
         !canMeasure -> Status(Level.WARN, "Needs the permission to measure sound")
         apps.isEmpty() -> Status(Level.WARN, "No background app chosen yet")
         trouble != null -> Status(Level.WARN, trouble)
-        else -> Status(Level.OK, "On for ${join(apps)}")
+        else -> Status(Level.OK, "On for ${join(apps)}" + if (level != null) ", $level" else "")
     }
 
     /**

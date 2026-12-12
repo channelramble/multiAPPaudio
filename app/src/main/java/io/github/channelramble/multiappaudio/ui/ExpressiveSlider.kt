@@ -57,6 +57,13 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
             invalidate()
         }
 
+    /** Values marked on the track with a dot each, for a scale drawn beside it (see [xOf]). */
+    var marks: List<Int> = emptyList()
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     /** How much one accessibility or arrow-key step moves the value. */
     var step: Int = 1
 
@@ -128,6 +135,9 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
 
     private fun xFor(v: Int): Float = SliderTrack.x(v, max, left, right, isRtl)
 
+    /** Where the value [v] stands along this view, in its own pixels: for labels lined up with the track. */
+    fun xOf(v: Int): Float = xFor(v.coerceIn(0, max))
+
     override fun onDraw(canvas: Canvas) {
         val cy = height / 2f
         val top = cy - trackHeight / 2
@@ -161,6 +171,12 @@ class ExpressiveSlider(context: Context, private val palette: Palette) : View(co
                 val paint = if (d < value) dotOnActive else dotOnInactive
                 if (abs(dx - x) > gap + currentHandleWidth) canvas.drawCircle(dx, cy, dotRadius, paint)
             }
+        }
+        // The marks of a scale, unless the handle is on one.
+        for (m in marks) {
+            if (m !in 0..max || m == value) continue
+            val mx = xFor(m)
+            if (abs(mx - x) > gap + currentHandleWidth) canvas.drawCircle(mx, cy, dotRadius, if (m < value) dotOnActive else dotOnInactive)
         }
         // Handle.
         rect.set(x - currentHandleWidth / 2, cy - handleHeight / 2, x + currentHandleWidth / 2, cy + handleHeight / 2)

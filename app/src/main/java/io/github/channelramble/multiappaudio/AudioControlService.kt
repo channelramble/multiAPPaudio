@@ -581,7 +581,7 @@ class AudioControlService : Service() {
         balance = Config.of(this).let {
             it.migrateBalanceOffsets()
             tracks = TrackMemory(getSharedPreferences(TRACKS_FILE, MODE_PRIVATE).getString(TRACKS_KEY, "").orEmpty())
-            MusicBalance(it.balanceOffsets, it.balanceLast, it.balanceHeld(System.currentTimeMillis(), HELD_FRESH_MS))
+            MusicBalance(it.balanceOffsets, it.balanceLast, it.balanceHeld(System.currentTimeMillis(), HELD_FRESH_MS), it.balanceDownDb.toFloat())
         }
         log.add("service", "started (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         findLeftovers()
@@ -1336,6 +1336,8 @@ class AudioControlService : Service() {
         }
         balancing = wanted
         volumes.balanced = wanted
+        // How loud the music stays (the main screen's Normal, Low, Lowest or its slider).
+        balance.down = cfg.balanceDownDb.toFloat()
         // What a new background app plays right now, if its media session says.
         for (pkg in joined) sessions.track(pkg)?.let { trackChanged(pkg, it) }
         if (wanted.isEmpty()) {

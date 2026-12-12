@@ -111,6 +111,16 @@ class MainStatusTest {
     }
 
     @Test
+    fun theBalanceCardSaysHowLoudItKeepsTheMusicUnlessThatIsNormal() {
+        fun status(level: String?) = MainStatus.balance(on = true, canMeasure = true, apps = listOf("YouTube Music"), trouble = null, level = level)
+        assertEquals(MainStatus.Status(Level.OK, "On for YouTube Music"), status(null))
+        assertEquals(MainStatus.Status(Level.OK, "On for YouTube Music, kept low"), status("kept low"))
+        // What needs doing first is said first.
+        assertEquals("Off", MainStatus.balance(on = false, canMeasure = true, apps = listOf("YouTube Music"), trouble = null, level = "kept low").text)
+        assertEquals("No background app chosen yet", MainStatus.balance(on = true, canMeasure = true, apps = emptyList(), trouble = null, level = "kept low").text)
+    }
+
+    @Test
     fun anAppMusicBalanceHoldsIsNotAtItsOwnLevel() {
         // At 100% by the user's hand, and turned down all the same: the card says so.
         val holding = "Music balance is holding YouTube Music under what else plays."

@@ -43,10 +43,12 @@ import kotlin.math.pow
  * it can be tested without a phone. Not thread-safe: the service's thread only.
  *
  * [offsets]: each app's offset as saved. [last]: the gain each was last held at. [held]: the
- * apps that were held when that was saved, a moment ago: they start out held there.
+ * apps that were held when that was saved, a moment ago: they start out held there. [down]:
+ * see the property; what was saved was saved with it in effect.
  */
 class MusicBalance(
     offsets: Map<String, Float> = emptyMap(), last: Map<String, Float> = emptyMap(), held: Set<String> = emptySet(),
+    down: Float = 0f,
 ) {
 
     /**
@@ -160,6 +162,37 @@ class MusicBalance(
     )
 
     private val apps = HashMap<String, Background>()
+
+    /**
+     * How many dB further under the primary audio than its offset every background app is
+     * held: the user's choice of how loud the music stays (BalanceLevels: nothing for Normal,
+     * more for Low and Lowest). The balance works as it always does, only with a lower aim.
+     * An app's own offset is counted from here, so one that was put somewhere by hand keeps
+     * its distance from the others when this changes.
+     *
+     * Changed while apps are held, they are in their new place at once: it is the user's
+     * own doing, like a level set by hand.
+     */
+    var down: Float = if (down.isNaN()) 0f else down.coerceIn(MIN_DOWN_DB, MAX_DOWN_DB)
+        set(value) {
+            val to = if (value.isNaN()) 0f else value.coerceIn(MIN_DOWN_DB, MAX_DOWN_DB)
+            val by = to - field
+            field = to
+            if (by == 0f) return
+            for (app in apps.values) {
+                fun moved(gain: Float) = (gain - by).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+                // Where it was last held, to start from the next time, is that much further
+                // down too; and where it is held now, unless that is only for the moment.
+                app.last = app.last?.let(::moved)
+                app.anchor = app.anchor?.let(::moved)
+                app.pin = app.pin?.let(::moved)
+                val gain = app.gain ?: continue
+                if (app.forNow == null) app.gain = moved(gain)
+                // Never said to have been held above where it is (see [setForNow]).
+                app.last = app.last?.coerceAtMost(app.gain ?: gain)
+                app.jump = true
+            }
+        }
 
     /** How loud the primary audio's loud parts are; null before any was heard. */
     private var primary: Float? = null
@@ -307,6 +340,9 @@ class MusicBalance(
                 under && !app.free -> tuck(app, own, level != null, sound.measured, p, primarySound != null, dt)
                 else -> release(app, own, away)
             }
+            // A move the user asked for is made in the step that follows, or not at all:
+            // it doesn't wait for a later one to be made at once out of nowhere.
+            app.jump = false
         }
         if (!busy) graceSpent = false
         return gains
@@ -330,7 +366,7 @@ class MusicBalance(
                 pin != null -> {
                     if (sounding && primarySounds) app.pinnedMs += dt
                     if (settled && app.pinnedMs >= ADOPT_MS) {
-                        setOffset(app, p - m - pin)
+                        setOffset(app, p - m - pin - down)
                         app.pin = null
                         // A track that hasn't shown yet that it gets as loud as it is taken
                         // to be: see [keepHandLevel] for what happens when it turns out not to.
@@ -355,13 +391,15 @@ class MusicBalance(
                         app.offset = DEFAULT_OFFSET_DB
                         changed = true
                     } else if (app.adoptMs >= ADOPT_MS) {
-                        app.offset = if (found >= MIN_ADOPT_DB) found.coerceAtMost(MAX_OFFSET_DB) else DEFAULT_OFFSET_DB
+                        // Kept as it is: its offset is what that comes to from where every
+                        // app is held ([down]).
+                        app.offset = if (found >= MIN_ADOPT_DB) (found - down).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB) else DEFAULT_OFFSET_DB
                         changed = true
                     }
                 }
             }
         }
-        val offset = app.under
+        val offset = app.under?.plus(down)
         val computed = if (p == null || m == null || offset == null) null else {
             // The primary's first seconds are often its quietest (a fade in, the silence before
             // the first word), and the way back up is slow: for that long it isn't taken to
@@ -896,7 +934,7 @@ class MusicBalance(
         val m = app.loud
         when {
             held != null && offset != null -> setOffset(app, offset - (gain - held))
-            p != null && m != null -> setOffset(app, p - m - gain)
+            p != null && m != null -> setOffset(app, p - m - gain - down)
         }
         // The primary audio has just got louder than it is taken to be (the estimate follows
         // slowly): the user set this against what they hear now, so the estimate catches up
@@ -1017,7 +1055,7 @@ class MusicBalance(
     fun summary(now: Long): List<String> {
         fun db(v: Float?) = if (v == null) "?" else "%.1f".format(v)
         val lines = apps.entries.sortedBy { it.key }.map { (pkg, app) ->
-            val offset = app.under?.let { "held ${db(it)} dB under the rest" } ?: "offset not found yet"
+            val offset = app.under?.let { "held ${db(it + down)} dB under the rest" } ?: "offset not found yet"
             val how = when {
                 app.pin != null -> " (set by hand)"
                 app.forNow != null -> " (set by hand, for now)"
@@ -1208,6 +1246,10 @@ class MusicBalance(
         const val EARLY_MS = 3_000L
         const val EARLY_DROP_DB = 6f
         const val FIRST_ANCHOR_DB = 12f
+
+        /** As far as [down] goes either way. */
+        const val MIN_DOWN_DB = -6f
+        const val MAX_DOWN_DB = 20f
 
         /** How long the background stays held after the primary audio's last sound (see [holdMs]); and the most once the other app's player is gone altogether. */
         const val MIN_HOLD_MS = 2_500L

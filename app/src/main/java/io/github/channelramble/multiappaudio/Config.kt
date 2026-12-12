@@ -12,6 +12,7 @@ import android.provider.Settings
 import io.github.channelramble.multiappaudio.core.AppOpModes
 import io.github.channelramble.multiappaudio.core.AppVolumes
 import io.github.channelramble.multiappaudio.core.AudioDump
+import io.github.channelramble.multiappaudio.core.BalanceLevels
 import io.github.channelramble.multiappaudio.core.Levels
 import io.github.channelramble.multiappaudio.core.MusicBalance
 
@@ -132,6 +133,28 @@ class Config(private val prefs: SharedPreferences) {
     var musicBalance: Boolean
         get() = prefs.getBoolean(KEY_MUSIC_BALANCE, false)
         set(v) = prefs.edit().putBoolean(KEY_MUSIC_BALANCE, v).apply()
+
+    /**
+     * How loud Music balance keeps the music under the rest (see BalanceLevels): one of its
+     * three levels, or, while [balanceCustom] is on, the slider's value ([balanceCustomDb], in
+     * dB further under the rest than Normal).
+     */
+    var balanceLevel: Int
+        get() = prefs.getInt(KEY_BALANCE_LEVEL, 0).coerceIn(0, BalanceLevels.NAMES.size - 1)
+        set(v) = prefs.edit().putInt(KEY_BALANCE_LEVEL, v.coerceIn(0, BalanceLevels.NAMES.size - 1)).apply()
+
+    var balanceCustom: Boolean
+        get() = prefs.getBoolean(KEY_BALANCE_CUSTOM, false)
+        set(v) = prefs.edit().putBoolean(KEY_BALANCE_CUSTOM, v).apply()
+
+    var balanceCustomDb: Int
+        get() = prefs.getInt(KEY_BALANCE_CUSTOM_DB, BalanceLevels.DOWN_DB[balanceLevel])
+            .coerceIn(BalanceLevels.LOUDEST_DB, BalanceLevels.QUIETEST_DB)
+        set(v) = prefs.edit().putInt(KEY_BALANCE_CUSTOM_DB, v.coerceIn(BalanceLevels.LOUDEST_DB, BalanceLevels.QUIETEST_DB)).apply()
+
+    /** How many dB further under the rest than Normal the music is held, by those settings. */
+    val balanceDownDb: Int
+        get() = BalanceLevels.downDb(balanceLevel, balanceCustom, balanceCustomDb)
 
     /** The background apps: the ones Music balance holds while it is on. */
     var balancedPackages: Set<String>
@@ -344,7 +367,10 @@ class Config(private val prefs: SharedPreferences) {
         appendLine("DUMP=${AudioDump.hasPermission(context)} notificationAccess=${hasNotificationAccess(context)}")
         appendLine("volumes=$volumes passThrough=$passThroughPackages muted=$mutedPackages")
         appendLine("resetOnClose=$resetOnClose keepOnClose=$keepOnClose")
-        appendLine("musicBalance=$musicBalance background=$balancedPackages canMeasure=${canMeasure(context)}")
+        appendLine(
+            "musicBalance=$musicBalance background=$balancedPackages canMeasure=${canMeasure(context)} " +
+                "level=${BalanceLevels.describe(balanceDownDb)}${if (balanceCustom) " (slider)" else ""}"
+        )
         appendLine("app-ops: " + (knownPassThrough.map { it to AppOpModes.TAKE_AUDIO_FOCUS } +
             knownMuted.map { it to AppOpModes.PLAY_AUDIO }).joinToString {
             "${it.first} ${it.second.removePrefix("android:")}=${AppOpModes.modeName(AppOpModes.rawMode(context, it.first, it.second))}"
@@ -377,6 +403,9 @@ class Config(private val prefs: SharedPreferences) {
         private const val KEY_MUSIC_BALANCE = "music_balance"
         private const val KEY_BALANCED = "balanced_pkgs"
         private const val KEY_BALANCE_OFFSETS = "balance_offsets"
+        private const val KEY_BALANCE_LEVEL = "balance_level"
+        private const val KEY_BALANCE_CUSTOM = "balance_custom"
+        private const val KEY_BALANCE_CUSTOM_DB = "balance_custom_db"
         private const val KEY_BALANCE_OFFSETS_MIGRATED = "balance_offsets_migrated"
         private const val FIRST_BALANCE_OFFSET_DB = 6f
         private const val KEY_BALANCE_LAST = "balance_last"
