@@ -68,6 +68,9 @@ internal class Tuning(
     var acquireQuietDb: Float? = null,
     var acquireQuietMs: Long = 1_000L,
 
+    /** And while it waits like that, its first seconds don't run out: what comes after the wait is still found quickly. */
+    var acquireQuietHolds: Boolean = false,
+
     /** Sound fainter than this isn't taken for the video's own for up to [faintMs]: its loudness is looked for from its first real sound. */
     var faintDb: Float? = null,
     var faintMs: Long = 15_000L,
@@ -305,6 +308,7 @@ internal class TunableBalance(
 
     // For the trials (see [Tuning]).
     private var acquireQuietFor = 0L
+    private var acquireWaited = false
     private var faintFor = 0L
     private var cold = false
     private var loudFor = 0L
@@ -719,7 +723,7 @@ internal class TunableBalance(
                     t.firstNoFall && acquiredMs < t.firstMs -> Unit
                     quietDb != null && sound < level - quietDb -> {
                         acquireQuietFor += dt
-                        if (acquireQuietFor >= t.acquireQuietMs) primary = level + (sound - level) * share(dt, t.acquireFallMs)
+                        if (acquireQuietFor >= t.acquireQuietMs) primary = level + (sound - level) * share(dt, t.acquireFallMs) else acquireWaited = true
                     }
                     else -> {
                         primary = level + (sound - level) * share(dt, t.acquireFallMs)
@@ -776,9 +780,10 @@ internal class TunableBalance(
             // The quiet before a video's first word, as often as not: its first seconds haven't begun.
             faintFor += dt
         } else {
-            acquiredMs = (acquiredMs + dt).coerceAtMost(t.acquireMs)
+            if (!(t.acquireQuietHolds && acquireWaited)) acquiredMs = (acquiredMs + dt).coerceAtMost(t.acquireMs)
             startedMs = (startedMs + dt).coerceAtMost(t.earlyMs)
         }
+        acquireWaited = false
         t.percentile?.let { percent ->
             window.addLast(longArrayOf(now, dt.coerceAtLeast(1), (sound * 1000).toLong()))
             while (window.isNotEmpty() && now - window.first()[0] > t.windowMs) window.removeFirst()

@@ -130,7 +130,7 @@ class MusicBalance(
         /** Whether its next move is the user's own, and so made at once. */
         var jump = false
 
-        /** Whether it was held already when the primary audio now playing began (see [FIRST_MS]): goes by where there is no [prior]. */
+        /** Whether it was held already when the primary audio now playing began (see [FIRST_MS]); only gone by where there is no [prior]. */
         var wait = false
 
         /** Whether the user let it go ([release]): it isn't held again until the primary audio is next heard. */
@@ -139,7 +139,7 @@ class MusicBalance(
         /** Whether it was put where it is before it played ([prime]), and hasn't played under the primary since. */
         var primed = false
 
-        /** Where it was last held before the primary audio now playing began (see [EARLY_MS]): gone by where there is no [prior]. */
+        /** Where it was last held before the primary audio now playing began (see [EARLY_MS]); only gone by where there is no [prior]. */
         var anchor: Float? = null
 
         /** How long it has played under the primary while its offset is being found. */
