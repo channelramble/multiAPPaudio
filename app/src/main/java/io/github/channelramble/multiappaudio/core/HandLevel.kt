@@ -6,7 +6,14 @@ import kotlin.math.roundToInt
  * What a level set by hand means for a background app of Music balance: the panel's slider and
  * - / +, and the notification's - / +. An app that plays at its own level is simply given the
  * level, as any app is. One that is held under something shows where it is held, so what the
- * user sets there is where they want it held: how far under the other sound, from then on.
+ * user sets there is about the hold:
+ *
+ * * **While the other sound plays**, where they put it is where they want it under that: how
+ *   far under, from then on.
+ * * **While nothing sounds over it** (the video is paused, or over a moment ago), turning it
+ *   down still says how far under. Turning it up doesn't: nobody sets a balance against
+ *   silence, they want to hear their music. It is played there for now, and is back in its
+ *   place under the next sound. All the way up, it is let go.
  *
  * The app's own level is the user's too, and nothing here lowers it: the music would stay quiet
  * after the video for a tap made during it. It only goes up, when the user asks for more than
@@ -25,6 +32,12 @@ object HandLevel {
         /** The app is held where the user put it, and stays that far under the primary audio. */
         HOLD,
 
+        /** The app plays where the user put it until the primary audio is next heard; how far under it belongs stays as it was. */
+        FOR_NOW,
+
+        /** Back where it was when the gesture began: nothing has changed. */
+        BACK,
+
         /** The app plays at its own level from now, until the primary audio is next heard. */
         LET_GO,
 
@@ -37,22 +50,111 @@ object HandLevel {
 
     /**
      * A control asks for [percent] for an app whose own level is [own] now and was [ownBefore]
-     * when the gesture began. [holding]: Music balance holds the app under something it has
-     * heard (MusicBalance.holding), as it did when the gesture began. [sounding]: that
-     * something plays right now.
+     * when the gesture began. [heldBefore]: where Music balance held the app when the gesture
+     * began, in percent, if it held it under something (see AudioControlService.heldUnder);
+     * null when it didn't. [sounding]: that something can be heard right now.
      */
-    fun decide(percent: Int, own: Int, ownBefore: Int, holding: Boolean, sounding: Boolean): Result {
-        if (!holding) return Result(Does.OWN, percent.takeIf { it != own })
+    fun decide(percent: Int, own: Int, ownBefore: Int, heldBefore: Int?, sounding: Boolean): Result {
+        if (heldBefore == null) return Result(Does.OWN, percent.takeIf { it != own })
         if (percent <= 0) return Result(Does.MUTE, null)
         val wanted = maxOf(ownBefore, percent)
         val save = wanted.takeIf { it != own }
-        // Nothing plays over it any more and the user pulls it all the way back up: that
-        // isn't "this far under the video", it is "give me my music back".
-        return if (!sounding && percent >= nearly(ownBefore)) Result(Does.LET_GO, save) else Result(Does.HOLD, save)
+        return when {
+            percent == heldBefore -> Result(Does.BACK, save)
+            sounding -> Result(Does.HOLD, save)
+            // Nothing plays over it any more and the user pulls it all the way back up: that
+            // isn't "this far under the video", it is "give me my music back".
+            percent >= nearly(ownBefore) -> Result(Does.LET_GO, save)
+            percent > heldBefore -> Result(Does.FOR_NOW, save)
+            else -> Result(Does.HOLD, save)
+        }
     }
 
     /** From where on a level counts as "all the way up" to [own]. */
     fun nearly(own: Int): Int = (own * ALL_THE_WAY).roundToInt()
 
     private const val ALL_THE_WAY = 0.9f
+}
+
+/**
+ * The gestures made on background apps' levels, one at a time: what each began from, so that
+ * every level it passes through is judged the same way and only where it ends counts.
+ *
+ * Levels set for one app no further apart than [gestureMs] are one gesture: a slider's drag, or
+ * taps that follow each other closely. Whatever happens to the app meanwhile (the hold ends,
+ * the video stops), the gesture goes on meaning what it meant when it began.
+ *
+ * Also remembers, per app, the own level from before a gesture raised it while the app was
+ * held ([forget] and [keep] end that): trying the music louder under a video and turning it
+ * back down a moment later, in another gesture, puts the own level back too. Otherwise the
+ * music would be louder than it ever was when the video is over.
+ *
+ * Not thread-safe: the service's thread only.
+ */
+class HandGestures(private val gestureMs: Long) {
+
+    /**
+     * One gesture on [pkg]. [heldBefore]: where the app was held when it began, in percent
+     * (null: it wasn't held under anything); [gainBefore] the same in dB, as the balance had
+     * it; [offsetBefore] how far under the primary audio it was held then.
+     */
+    class Gesture(val pkg: String, val heldBefore: Int?, val gainBefore: Float?, val offsetBefore: Float?) {
+        internal var at = 0L
+        internal var ownBefore: Int? = null
+    }
+
+    /**
+     * What an app is like when a gesture on it begins (see [Gesture]). [held]: the level its
+     * controls showed for it, when that was where Music balance held it under something; null
+     * when it wasn't held so.
+     */
+    class Start(val held: Int?, val gain: Float?, val offset: Float?)
+
+    private var gesture: Gesture? = null
+    private val raisedFrom = HashMap<String, Int>()
+
+    /**
+     * A control of [pkg] was touched at [at]: the gesture this belongs to, begun now ([start]
+     * says from what) unless one on the same app is under way.
+     */
+    fun touch(pkg: String, at: Long, start: () -> Start): Gesture {
+        var g = gesture?.takeIf { it.pkg == pkg && at - it.at in 0..gestureMs }
+        if (g == null) {
+            val from = start()
+            g = Gesture(pkg, from.held, from.gain, from.offset)
+            gesture = g
+            // An own level raised under a hold only stands to be put back while that hold lasts.
+            if (from.held == null) raisedFrom.remove(pkg)
+        }
+        g.at = at
+        return g
+    }
+
+    /**
+     * The gesture [g] asks for [percent]; [own] is the app's own level now (after unmuting, if
+     * it was muted and the gesture is about a hold), [sounding] whether the primary audio can
+     * be heard right now.
+     */
+    fun decide(g: Gesture, percent: Int, own: Int, sounding: Boolean): HandLevel.Result {
+        val ownBefore = g.ownBefore ?: (raisedFrom[g.pkg] ?: own).also { g.ownBefore = it }
+        val result = HandLevel.decide(percent, own, ownBefore, g.heldBefore, sounding)
+        when (result.does) {
+            HandLevel.Does.OWN, HandLevel.Does.LET_GO -> raisedFrom.remove(g.pkg)
+            HandLevel.Does.HOLD, HandLevel.Does.FOR_NOW, HandLevel.Does.BACK ->
+                if (percent > ownBefore) raisedFrom[g.pkg] = ownBefore else raisedFrom.remove(g.pkg)
+            HandLevel.Does.MUTE -> Unit
+        }
+        return result
+    }
+
+    /** [pkg]'s level was put back to normal: no gesture on it goes on, nothing is put back later. */
+    fun forget(pkg: String) {
+        if (gesture?.pkg == pkg) gesture = null
+        raisedFrom.remove(pkg)
+    }
+
+    /** Only [held] are held now: an own level raised under a hold that is over stays raised. */
+    fun keep(held: Set<String>) {
+        raisedFrom.keys.retainAll(held)
+    }
 }
