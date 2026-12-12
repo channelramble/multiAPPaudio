@@ -293,6 +293,18 @@ internal object SimScenarios {
     fun advertisementThenSilence(): Scenario =
         Scenario("q2", "the same with 1.5 s of digital silence between them").apply(advertisement(1_500))
 
+    /** (r) A video that is faint all the way through: someone speaking at -42 dB, after a talk at the usual level. */
+    fun faintVideo(): Scenario = Scenario("r", "after a talk, a video that is faint all the way through (speech at -42 dB)").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 200f))
+        val player = video().start(10 * S, SOUND_AFTER_MS).play(talk(31, 40)).stop()
+        val next = player.at + 50 * S
+        player.start(next, SOUND_AFTER_MS).play(talk(32, 80, -42f)).stop()
+        span("the talk", 10 * S, next)
+        span("the faint video", next, player.at)
+        span("  its first 20 s", next, next + 20 * S + SOUND_AFTER_MS)
+        end()
+    }
+
     /**
      * Every scenario, in the order of the report. [shift]: 0 for the talks and songs the
      * report describes, anything else for others of the same kinds (see [Rng.shift]).
@@ -309,6 +321,6 @@ internal object SimScenarios {
     private fun scenarios(): List<Scenario> = listOf(
         steadySong(), drumAndBass(), playlistTwice(), applause(), pauses(), nextVideoNewPlayer(), nextVideoSamePlayer(), roomTone(),
         shortSound(), shortSoundOverTalk(), musicStartsUnderVideo(), quietFilm(), unnamedGapless(), unnamedGaps(), twoApps(), skipped(),
-        longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(), advertisement(), advertisementThenSilence(),
+        longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(), advertisement(), advertisementThenSilence(), faintVideo(),
     )
 }

@@ -7,7 +7,7 @@ import kotlin.math.exp
  * The numbers MusicBalance goes by, to be changed one at a time in the simulation
  * ([MusicBalanceSimTest]). As they are here they are the engine's as it was when the simulation
  * was written (0.7.0-rc6), whatever MusicBalance's own have become since: the "before" of every
- * before and after. See MusicBalance's companion for what each one means.
+ * before and after ([now] is the "after"). See MusicBalance's companion for what each one means.
  */
 internal class Tuning(
     var primaryMinDb: Float = -45f,
@@ -78,6 +78,9 @@ internal class Tuning(
     /** After a long silence the primary isn't taken to be more than this much quieter than the last one was, to begin with. */
     var coldFloorDb: Float? = null,
 
+    /** While the primary's first sound still fills the meter ([firstMs]), a quieter reading doesn't take the estimate down. */
+    var firstNoFall: Boolean = false,
+
     /** In the primary's first seconds, a reading less than this far above the estimate takes it up with [acquireNearMs] instead of [acquireRiseMs]: found quickly from afar, without ending up on its loudest word. */
     var acquireNearDb: Float? = null,
     var acquireNearMs: Long = 1_500L,
@@ -92,13 +95,28 @@ internal class Tuning(
     /** For a track never heard before: how fast the estimate comes down, and from when. */
     var unknownFallDbPerS: Float? = null,
     var unknownIntroS: Int? = null,
-)
+) {
+    companion object {
+        /**
+         * MusicBalance's numbers as they are now, said as changes to what they were: what the
+         * simulation led to. [MusicBalanceSimTest.theCopyIsTheEngine] holds the two together.
+         */
+        fun now(): Tuning = Tuning().apply {
+            earlyMs = 3_000L
+            faintDb = primaryMinDb
+            faintMs = 15_000L
+            acquireNearDb = 6f
+            acquireNearMs = acquireFallMs
+        }
+    }
+}
 
 /**
- * MusicBalance, word for word, with its numbers taken from a [Tuning]: for trying other numbers
- * in the simulation without building the app again for each. With the tuning it starts with it
- * is the engine as it was when the simulation was written, and stays so; the simulation checks
- * that it does what MusicBalance does, step for step, where the two are meant to be the same.
+ * MusicBalance, word for word, with its numbers taken from a [Tuning] and with the other ways
+ * of doing things that were tried, each behind a switch that is off: for trying them in the
+ * simulation without building the app again for each. With the tuning it starts with it is
+ * the engine as it was when the simulation was written, and stays so; with [Tuning.now] it
+ * is MusicBalance as it is, which the simulation checks step for step.
  *
  * Not the place to read how the balance works: MusicBalance is, and has the comments.
  */
@@ -540,6 +558,7 @@ internal class TunableBalance(
                         primary = if (jump) sound else level + (sound - level) * share(dt, rise)
                         acquireQuietFor = 0
                     }
+                    t.firstNoFall && acquiredMs < t.firstMs -> Unit
                     quietDb != null && sound < level - quietDb -> {
                         acquireQuietFor += dt
                         if (acquireQuietFor >= t.acquireQuietMs) primary = level + (sound - level) * share(dt, t.acquireFallMs)
@@ -634,6 +653,7 @@ internal class TunableBalance(
         primaryQuietMs = 0
         acquiredMs = 0
         startedMs = 0
+        faintFor = 0
         soundedMs = 0
         heardAt = NEVER
         if (busy) graceUntil = now + t.graceMs

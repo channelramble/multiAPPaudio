@@ -145,6 +145,9 @@ class MusicBalance(
     /** The same, counted further: for [EARLY_MS] it isn't taken to be much quieter than the last. */
     private var startedMs = 0L
 
+    /** For how long the primary audio now playing has only been as faint as sound gets, before its first real sound (see [FAINT_MS]). */
+    private var faintMs = 0L
+
     /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
     private var soundedMs = 0L
 
@@ -478,9 +481,12 @@ class MusicBalance(
                 primary = sound
                 primaryStarted()
             }
-            // Its first seconds: found quickly, the music waits on it.
+            // Its first seconds: found quickly, the music waits on it. Quickly from afar, that
+            // is. Close under what is heard, the estimate goes up no faster than it comes
+            // down: it would end on the loudest word of the first sentence otherwise, and
+            // the music with it, too loud until the slow way down has put that right.
             acquiredMs < ACQUIRE_MS ->
-                primary = level + (sound - level) * share(dt, if (sound >= level) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
+                primary = level + (sound - level) * share(dt, if (sound > level + ACQUIRE_NEAR_DB) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
             sound >= level -> {
                 primary = level + (sound - level) * share(dt, PRIMARY_RISE_MS)
                 primaryQuietMs = 0
@@ -495,8 +501,18 @@ class MusicBalance(
                 if (primaryQuietMs >= PRIMARY_QUIET_MS) primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
             }
         }
-        acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
-        startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
+        if (heardDb <= PRIMARY_MIN_DB && acquiredMs < FIRST_MS && faintMs < FAINT_MS) {
+            // As faint as sound gets, and nothing else was heard of it yet: the room before a
+            // video's first word, far more often than the video. Its first seconds haven't
+            // begun: the music waits where it was last held, and how loud the video is, is
+            // looked for from its first real sound. (Counted as its first seconds, they were
+            // over by the first word after three seconds of this, and the music was gone
+            // for half a minute.)
+            faintMs += dt
+        } else {
+            acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
+            startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
+        }
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
     }
@@ -509,6 +525,7 @@ class MusicBalance(
     fun primaryStarted() {
         acquiredMs = 0
         startedMs = 0
+        faintMs = 0
         primaryQuietMs = 0
         for (app in apps.values) {
             app.wait = app.gain != null
@@ -526,6 +543,7 @@ class MusicBalance(
         primaryQuietMs = 0
         acquiredMs = 0
         startedMs = 0
+        faintMs = 0
         soundedMs = 0
         heardAt = NEVER
         if (busy) graceUntil = now + GRACE_MS
@@ -757,12 +775,22 @@ class MusicBalance(
 
         /**
          * The primary audio's loudness: not gone by in its first moment where there is something
-         * better (see [tuck]), found within its first seconds, then slow both ways.
+         * better (see [tuck]), found within its first seconds, then slow both ways. Within
+         * those seconds the estimate goes up quickly only while what is heard is more than
+         * [ACQUIRE_NEAR_DB] above it; closer than that, as slowly as it comes down.
          */
         const val FIRST_MS = 500L
         const val ACQUIRE_MS = 3_000L
         const val ACQUIRE_RISE_MS = 300L
         const val ACQUIRE_FALL_MS = 1_500L
+        const val ACQUIRE_NEAR_DB = 6f
+
+        /**
+         * For this long, sound no louder than [PRIMARY_MIN_DB] at the very start of the primary
+         * audio is taken for the quiet before its first word: its first seconds begin with
+         * its first real sound. Longer than that, and it is what plays.
+         */
+        const val FAINT_MS = 15_000L
         const val PRIMARY_RISE_MS = 10_000L
         const val PRIMARY_FALL_MS = 15_000L
         const val PRIMARY_QUIET_DB = 15f
@@ -774,9 +802,11 @@ class MusicBalance(
         /**
          * For this long after the primary audio began, a background app isn't taken more than
          * [EARLY_DROP_DB] under where it was held under the last one; one that was never held
-         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this.
+         * is taken to belong [FIRST_ANCHOR_DB] under its own level for this. (Twice as long
+         * was no better for a video that opens quietly, see [FAINT_MS], and left the music
+         * 4 dB over a quieter video for its first six seconds.)
          */
-        const val EARLY_MS = 6_000L
+        const val EARLY_MS = 3_000L
         const val EARLY_DROP_DB = 6f
         const val FIRST_ANCHOR_DB = 12f
 

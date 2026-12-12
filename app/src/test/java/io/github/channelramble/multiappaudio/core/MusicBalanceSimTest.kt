@@ -1,6 +1,7 @@
 package io.github.channelramble.multiappaudio.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -10,7 +11,10 @@ import java.io.File
  * The tables go to app/build/sim/, since a test's output is hard to find otherwise:
  *
  * * `report.txt`: the engine as it is, scenario by scenario, and a summary.
- * * `steps-<scenario>-<app>.txt`: every step of it, to look into.
+ * * `before.txt`: the same for the engine as it was when the simulation was written.
+ * * `compare.txt`: the two side by side, for the scenarios of the report and added up over
+ *   other talks and songs of the same kinds.
+ * * `steps-<scenario>-<app>.txt` and `steps-before-...`: every step of each, to look into.
  * * `sounds.txt`, `settles.txt`, `room.txt`: what the simulated sounds are like, and where the
  *   engine's estimates come to rest on them (what the scoring is set by).
  * * `trials.txt`: other numbers for the engine tried against it, when there is a
@@ -21,6 +25,9 @@ import java.io.File
 class MusicBalanceSimTest {
 
     private val out = File("build/sim").apply { mkdirs() }
+
+    /** How many sets of talks and songs [beforeAndAfter] adds up over. */
+    private val SEEDS = 6L
 
     private val scenarios by lazy { SimScenarios.all() }
 
@@ -38,35 +45,49 @@ class MusicBalanceSimTest {
     /** The engine with other numbers (see [Tuning]); with none changed, the engine as it was when the simulation was written. */
     private fun tuned(tuning: Tuning = Tuning()): (Scenario) -> BalanceEngine = { TunableBalance(tuning, offsets = it.offsets) }
 
-    // ------------------------------------------------------------------ the engine as it is
+    // ------------------------------------------------------------------ the engine as it is, and as it was
 
-    @Test
-    fun baseline() {
-        val text = StringBuilder("Music balance as it is, scenario by scenario.\n\n")
+    /** Every scenario under [engine]: its tables as [name].txt and every step, and how often the music was put above its own level. */
+    private fun report(name: String, steps: String, title: String, engine: (Scenario) -> BalanceEngine): Int {
+        val text = StringBuilder("$title, scenario by scenario.\n\n")
         val summary = StringBuilder(SimReport.HEADER).append('\n')
         var aboveOwn = 0
         for (scenario in scenarios) {
-            val recording = run(scenario, SimOptions(trace = true))
+            val recording = run(scenario, SimOptions(trace = true), engine)
             val scores = SimReport.scores(recording)
             text.append(SimReport.table(recording, scores)).append('\n')
-            for (score in scores.filter { it.name.endsWith("all of it") }) {
+            for (score in scores.filter { it.span == null }) {
                 score.name = "(${scenario.id}) " + score.name.removeSuffix("all of it").trim()
                 summary.append(SimReport.row(score)).append('\n')
             }
-            for (app in scenario.apps) File(out, "steps-${scenario.id}-${app.pkg}.txt").writeText(SimReport.steps(recording, app.pkg))
+            for (app in scenario.apps) File(out, "$steps${scenario.id}-${app.pkg}.txt").writeText(SimReport.steps(recording, app.pkg))
             aboveOwn += recording.aboveOwn
         }
         text.append("Summary: all of each scenario.\n").append(summary)
-        File(out, "report.txt").writeText(text.toString())
-        assertEquals("steps at which the music was put above its own level", 0, aboveOwn)
+        File(out, "$name.txt").writeText(text.toString())
+        return aboveOwn
     }
 
-    /** The engine in the simulation's copy is the app's own, step for step: what is tried on the one holds for the other. */
+    @Test
+    fun theEngineAsItIs() {
+        assertEquals("steps at which the music was put above its own level", 0, report("report", "steps-", "Music balance as it is", ::real))
+    }
+
+    @Test
+    fun theEngineAsItWas() {
+        assertEquals("steps at which the music was put above its own level", 0, report("before", "steps-before-", "Music balance as it was (0.7.0-rc6)", tuned()))
+    }
+
+    /**
+     * The engine in the simulation's copy is the app's own, step for step, once the copy is
+     * given the numbers the app's has now: what is tried on the one holds for the other, and
+     * the "before" of [beforeAndAfter] differs from the app's engine by [Tuning.now] alone.
+     */
     @Test
     fun theCopyIsTheEngine() {
         for (scenario in scenarios) {
             val real = run(scenario)
-            val copy = run(scenario, engine = tuned())
+            val copy = run(scenario, engine = tuned(Tuning.now()))
             assertEquals("(${scenario.id}) steps", real.steps.size, copy.steps.size)
             for ((a, b) in real.steps.zip(copy.steps)) {
                 assertEquals("(${scenario.id}) a step's time", a.at, b.at)
@@ -76,11 +97,45 @@ class MusicBalanceSimTest {
         }
     }
 
+    /**
+     * The engine as it was and as it is, side by side: for the scenarios of the report, and
+     * added up over [SEEDS] sets of other talks and songs of the same kinds, where one set
+     * alone can flatter a change or wrong it. It must not have got louder than it was: the
+     * music is never above its own level, and, taken over all the sets, it is no longer too
+     * loud than before, as it is heard and by the ideal.
+     */
+    @Test
+    fun beforeAndAfter() {
+        val text = StringBuilder()
+        val before = scored(Trial("as it was"))
+        val after = scored(Trial("as it is", engine = ::real))
+        text.append(compare(listOf(before, after)))
+        text.append("\nAdded up over $SEEDS sets of talks and songs (the first is the one above):\n")
+        text.append("%-12s |  >+3dB s    dB s  heard s    dB s  <-6dB s | mean err | worse in (set: scenario)\n".format(""))
+        val sums = listOf(DoubleArray(6), DoubleArray(6))
+        val worse = ArrayList<String>()
+        for (shift in 0L until SEEDS) {
+            val was = if (shift == 0L) before else scored(Trial("as it was", shift = shift))
+            val now = if (shift == 0L) after else scored(Trial("as it is", shift = shift, engine = ::real))
+            for ((i, trial) in listOf(was, now).withIndex()) totals(trial).forEachIndexed { k, v -> sums[i][k] += v }
+            worse += worseThan(now, was).map { "$shift: $it" }
+        }
+        for ((i, name) in listOf("as it was", "as it is").withIndex()) {
+            val t = sums[i]
+            text.append("%-12s | %8.1f %7.1f %8.1f %7.1f %8.1f | %8.2f | %s\n".format(name, t[0], t[1], t[2], t[3], t[4], t[5] / SEEDS, if (i == 0) "" else worse.joinToString("; ").ifEmpty { "-" }))
+        }
+        File(out, "compare.txt").writeText(text.toString())
+        assertTrue("more than 3 dB above the ideal for longer than it was: ${sums[1][0]} s, from ${sums[0][0]} s", sums[1][0] <= sums[0][0])
+        assertTrue("heard more than 3 dB above its place for longer than it was: ${sums[1][2]} s, from ${sums[0][2]} s", sums[1][2] <= sums[0][2])
+    }
+
     // ------------------------------------------------------------------ other numbers, tried
 
     /** An engine to try: the helper's timings and the engine's numbers, each as changed from what they are. */
     private class Trial(
         val name: String, val options: SimOptions = SimOptions(), val tuning: Tuning = Tuning(), val dump: Boolean = false, val shift: Long = 0,
+        /** The engine itself, where it isn't the copy with [tuning]. */
+        val engine: ((Scenario) -> BalanceEngine)? = null,
     ) {
         /** Each scenario's score by its id, each stretch's by "id/name"; with two apps "id:app". */
         val scores = LinkedHashMap<String, Score>()
@@ -96,7 +151,7 @@ class MusicBalanceSimTest {
             val options = trial.options.let { o ->
                 if (!trial.dump) o else SimOptions(o.stepMs, o.hurryMs, o.scanMs, o.primaryFirstMs, o.backgroundFirstMs, o.trackLagMs, trace = true)
             }
-            val recording = run(scenario, options, tuned(trial.tuning))
+            val recording = run(scenario, options, trial.engine ?: tuned(trial.tuning))
             assertEquals("${trial.name} (${scenario.id}): steps at which the music was put above its own level", 0, recording.aboveOwn)
             trial.steps += recording.steps.size
             for (score in SimReport.scores(recording)) {
@@ -134,6 +189,9 @@ class MusicBalanceSimTest {
         Watch("q1:>3%", "q1/the quiet video after it") { it.aboveShare * 100 },
         Watch("q2:>3%", "q2/the quiet video after it") { it.aboveShare * 100 },
         Watch("n:lost%", "n") { it.lostShare * 100 },
+        Watch("n8:lost%", "n/8 s of room tone, then a talk") { it.lostShare * 100 },
+        Watch("r:>3%", "r/its first 20 s") { it.aboveShare * 100 },
+        Watch("r:dBs", "r/its first 20 s") { it.aboveDbS },
         Watch("j:lost%", "j") { it.lostShare * 100 },
         Watch("j:pp30", "j") { it.pp30 },
         Watch("o:lost%", "o/long pauses") { it.lostShare * 100 },
@@ -146,36 +204,44 @@ class MusicBalanceSimTest {
         Watch("m:>3%", "m") { it.aboveShare * 100 },
     )
 
+    /**
+     * What [trial] adds up to over all scenarios: the seconds the music was more than 3 dB
+     * above the ideal and how much (dB s), the same as it was heard, the seconds it was more
+     * than 6 dB under, and the error on average, weighted by time.
+     */
+    private fun totals(trial: Trial): DoubleArray {
+        val whole = trial.scores.filterKeys { '/' !in it }.values
+        return doubleArrayOf(
+            whole.sumOf { (it.aboveShare * it.bothS).toDouble() }, whole.sumOf { it.aboveDbS.toDouble() },
+            whole.sumOf { (it.heardShare * it.bothS).toDouble() }, whole.sumOf { it.heardDbS.toDouble() },
+            whole.sumOf { (it.lostShare * it.bothS).toDouble() },
+            whole.sumOf { (it.meanErr * it.bothS).toDouble() } / whole.sumOf { it.bothS.toDouble() },
+        )
+    }
+
+    /** The scenarios in which [trial] has the music above the ideal for longer than [reference] has (by a tenth of a percent of the time), or further. */
+    private fun worseThan(trial: Trial, reference: Trial): List<String> = trial.scores.keys.filter { '/' !in it }.mapNotNull { key ->
+        val now = trial.scores.getValue(key)
+        val was = reference.scores.getValue(key)
+        val parts = ArrayList<String>()
+        if (now.aboveShare > was.aboveShare + 0.001f) parts += ">+3dB %.1f%% from %.1f%%".format(now.aboveShare * 100, was.aboveShare * 100)
+        if (now.heardShare > was.heardShare + 0.001f) parts += "heard %.1f%% from %.1f%%".format(now.heardShare * 100, was.heardShare * 100)
+        if (now.worstAboveDb > was.worstAboveDb + 0.3f) parts += "worst %+.1f from %+.1f".format(now.worstAboveDb, was.worstAboveDb)
+        if (parts.isEmpty()) null else "$key (${parts.joinToString()})"
+    }
+
     /** The trials side by side: what each adds up to, where each steps on the content more than the first, the numbers watched, and each scenario's. */
     private fun compare(trials: List<Trial>): String = buildString {
-        val base = trials.first().scores
-        val whole = base.keys.filter { '/' !in it }
+        val base = trials.first()
+        val whole = base.scores.keys.filter { '/' !in it }
         fun f(v: Float?, digits: Int = 1) = if (v == null) "-" else "%.${digits}f".format(v)
         val width = maxOf(28, trials.maxOf { it.name.length } + 1)
         append("Added up over all scenarios (seconds; the error weighted by time), and where the music is more above the ideal than with the one it is held against:\n")
         append("%-${width}s |  >+3dB s    dB s  heard s    dB s  <-6dB s | mean err |   steps | worse in\n".format(""))
         for (trial in trials) {
-            val scores = trial.scores
-            val both = whole.sumOf { scores.getValue(it).bothS.toDouble() }
-            val worse = whole.mapNotNull { key ->
-                val now = scores.getValue(key)
-                val was = (trial.reference?.scores ?: base).getValue(key)
-                val parts = ArrayList<String>()
-                if (now.aboveShare > was.aboveShare + 0.001f) parts += ">+3dB %.1f%% from %.1f%%".format(now.aboveShare * 100, was.aboveShare * 100)
-                if (now.heardShare > was.heardShare + 0.001f) parts += "heard %.1f%% from %.1f%%".format(now.heardShare * 100, was.heardShare * 100)
-                if (now.worstAboveDb > was.worstAboveDb + 0.3f) parts += "worst %+.1f from %+.1f".format(now.worstAboveDb, was.worstAboveDb)
-                if (parts.isEmpty()) null else "$key (${parts.joinToString()})"
-            }
+            val t = totals(trial)
             append("%-${width}s | %8.1f %7.1f %8.1f %7.1f %8.1f | %8.2f | %7d | %s\n".format(
-                trial.name,
-                whole.sumOf { scores.getValue(it).let { s -> s.aboveShare * s.bothS }.toDouble() },
-                whole.sumOf { scores.getValue(it).aboveDbS.toDouble() },
-                whole.sumOf { scores.getValue(it).let { s -> s.heardShare * s.bothS }.toDouble() },
-                whole.sumOf { scores.getValue(it).heardDbS.toDouble() },
-                whole.sumOf { scores.getValue(it).let { s -> s.lostShare * s.bothS }.toDouble() },
-                whole.sumOf { scores.getValue(it).let { s -> s.meanErr * s.bothS }.toDouble() } / both,
-                trial.steps,
-                worse.joinToString("; ").ifEmpty { "-" },
+                trial.name, t[0], t[1], t[2], t[3], t[4], t[5], trial.steps, worseThan(trial, trial.reference ?: base).joinToString("; ").ifEmpty { "-" },
             ))
         }
         append("\nWatched (dB, or % of the time):\n").append("%-${width}s".format(""))
@@ -217,8 +283,9 @@ class MusicBalanceSimTest {
      * the same kinds, see SimScenarios.all; `opt.base=1` makes the trial the one that those
      * after it are held against). Lines that start with # are left out; a name
      * that starts with ! has every step of that trial written to `build/sim/steps-<name>/`.
-     * The engine as it was comes first, and `build/sim/trials.txt` has them side by side.
-     * Without the file there is nothing to try.
+     * The engine as it was when the simulation was written comes first (for the engine as it
+     * is now, start a line from [Tuning.now]'s numbers), and `build/sim/trials.txt` has them
+     * side by side. Without the file there is nothing to try.
      */
     @Test
     fun trials() {
