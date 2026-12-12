@@ -78,6 +78,18 @@ class HandLevelTest {
     }
 
     @Test
+    fun onItsWayBackUpAMoveDownNeverMakesItLouder() {
+        for (held in listOf(5, 30, 60, 89)) for (percent in 1 until held) {
+            val result = HandLevel.decide(percent, 100, 100, heldBefore = held, sounding = false, climbing = true)
+            assertEquals("$percent from $held", Result(Does.OWN, percent), result)
+        }
+        assertEquals(Result(Does.FOR_NOW, null), HandLevel.decide(50, 100, 100, heldBefore = 30, sounding = false, climbing = true))
+        assertEquals(Result(Does.LET_GO, null), HandLevel.decide(92, 100, 100, heldBefore = 30, sounding = false, climbing = true))
+        assertEquals(Result(Does.BACK, null), HandLevel.decide(30, 100, 100, heldBefore = 30, sounding = false, climbing = true))
+        assertEquals(Result(Does.MUTE, null), HandLevel.decide(0, 100, 100, heldBefore = 30, sounding = false, climbing = true))
+    }
+
+    @Test
     fun aboveWhereItBelongsIsForNowWhereverTheGestureBegan() {
         // It shows 63% (turned up for now earlier), and belongs at 25%.
         assertEquals(Result(Does.FOR_NOW, null), HandLevel.decide(50, 100, 100, heldBefore = 63, sounding = false, belongs = 25))
@@ -107,13 +119,14 @@ class HandGesturesTest {
     private var held: Int? = 30
     private var belongs: Int? = null
     private var sounding = true
+    private var climbing = false
     private var at = 0L
 
     /** One event [after] ms after the last; what it does. The own level follows, as the service saves it. */
     private fun set(percent: Int, after: Long = 100): Does {
         at += after
-        val g = hands.touch("music", at) { held?.let { HandGestures.Held(it, belongs ?: it) } }
-        val result = hands.decide(g, percent, own, sounding)
+        val g = hands.touch("music", at) { held?.let { HandGestures.Held(it, belongs ?: it, sounding, climbing) } }
+        val result = hands.decide(g, percent, own)
         result.own?.let { own = it }
         return result.does
     }
@@ -199,7 +212,7 @@ class HandGesturesTest {
     fun anotherAppsGestureIsItsOwn() {
         assertEquals(Does.HOLD, set(40))
         val other = hands.touch("podcasts", at + 100) { null }
-        assertEquals(Does.OWN, hands.decide(other, 70, 100, sounding = true).does)
+        assertEquals(Does.OWN, hands.decide(other, 70, 100).does)
         // Back on the first within the time: a new gesture all the same, from how it is now.
         held = 40
         assertEquals(Does.BACK, set(40, after = 200))
@@ -230,6 +243,35 @@ class HandGesturesTest {
         // Back to where the gesture began: nothing changes.
         assertEquals(Does.BACK, set(63, after = 5_000))
         assertEquals(100, own)
+    }
+
+    @Test
+    fun aGestureBegunWhileTheVideoWasPausedStaysForNowIfItPlaysOnMeanwhile() {
+        sounding = false
+        assertEquals(Does.FOR_NOW, set(45))
+        // The next video starts mid-drag: the drag goes on meaning what it meant.
+        sounding = true
+        assertEquals(Does.FOR_NOW, set(50))
+        // A gesture of its own afterwards is about the video that plays.
+        assertEquals(Does.HOLD, set(40, after = 5_000))
+    }
+
+    @Test
+    fun onItsWayBackUpDownIsQuieterAndUpGoesOnFromThere() {
+        // The video is over; the music shows 40% on its way back up to 100%.
+        sounding = false
+        climbing = true
+        held = 40
+        // One step down: quieter, as asked, and that is its own level from now.
+        assertEquals(Does.OWN, set(39))
+        assertEquals(39, own)
+        // Up, in a gesture of its own: from there, for now.
+        own = 100
+        held = 45
+        assertEquals(Does.FOR_NOW, set(60, after = 5_000))
+        assertEquals(100, own)
+        // All the way up: let go.
+        assertEquals(Does.LET_GO, set(95))
     }
 
     @Test

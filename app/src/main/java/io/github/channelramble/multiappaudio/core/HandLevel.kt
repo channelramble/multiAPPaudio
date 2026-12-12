@@ -14,6 +14,8 @@ import kotlin.math.roundToInt
  *   down still says how far under. Turning it up doesn't: nobody sets a balance against
  *   silence, they want to hear their music. It is played there for now, and is back in its
  *   place under the next sound. All the way up, it is let go.
+ * * **On its way back up** after the other sound has gone, it is about the music as it is:
+ *   turned down, that is its own level from now; turned up, it goes on up from there.
  *
  * The app's own level is the user's too, and nothing here lowers it: the music would stay quiet
  * after the video for a tap made during it. It only goes up, when the user asks for more than
@@ -56,13 +58,24 @@ object HandLevel {
      * was turned up only for the moment (MusicBalance.setForNow); what it showed otherwise.
      * [sounding]: that something can be heard right now.
      */
-    fun decide(percent: Int, own: Int, ownBefore: Int, heldBefore: Int?, sounding: Boolean, belongs: Int? = heldBefore): Result {
+    fun decide(
+        percent: Int, own: Int, ownBefore: Int, heldBefore: Int?, sounding: Boolean, belongs: Int? = heldBefore, climbing: Boolean = false,
+    ): Result {
         if (heldBefore == null) return Result(Does.OWN, percent.takeIf { it != own })
         if (percent <= 0) return Result(Does.MUTE, null)
         val wanted = maxOf(ownBefore, percent)
         val save = wanted.takeIf { it != own }
         return when {
             percent == heldBefore -> Result(Does.BACK, save)
+            // On its way back up, nothing over it ([climbing]): its controls show where it is,
+            // and a move down must make it quieter. So down is its own level from now (it is
+            // on its way to that anyway), up is for now (and on up from there), and all the
+            // way up lets it go.
+            climbing -> when {
+                percent >= nearly(ownBefore) -> Result(Does.LET_GO, save)
+                percent > heldBefore -> Result(Does.FOR_NOW, save)
+                else -> Result(Does.OWN, percent.takeIf { it != own })
+            }
             sounding -> Result(Does.HOLD, save)
             // Nothing plays over it any more and the user pulls it all the way back up: that
             // isn't "this far under the video", it is "give me my music back".
@@ -99,17 +112,22 @@ class HandGestures(private val gestureMs: Long) {
 
     /**
      * One gesture on [pkg]. [heldBefore]: the level its controls showed when it began, if that
-     * was where Music balance held it under something; null when it wasn't held so.
-     * [belongsBefore]: where it was held under that something then, a level that was only for
-     * the moment aside (see HandLevel.decide).
+     * was where Music balance held it; null when it wasn't held. [belongsBefore]: where it was
+     * held under the other sound then, a level that was only for the moment aside;
+     * [sounding]: that sound could be heard; [climbing]: it was on its way back up with
+     * nothing over it (see HandLevel.decide). All as the gesture began: it goes on meaning
+     * what it meant then, whatever happens meanwhile.
      */
-    class Gesture(val pkg: String, val heldBefore: Int?, val belongsBefore: Int? = heldBefore) {
+    class Gesture(
+        val pkg: String, val heldBefore: Int?, val belongsBefore: Int? = heldBefore,
+        val sounding: Boolean = false, val climbing: Boolean = false,
+    ) {
         internal var at = 0L
         internal var ownBefore: Int? = null
     }
 
-    /** What an app's controls showed when a gesture on it began, and where it belonged (see [Gesture]). */
-    class Held(val shown: Int, val belongs: Int)
+    /** How an app was when a gesture on it began (see [Gesture]). */
+    class Held(val shown: Int, val belongs: Int, val sounding: Boolean, val climbing: Boolean = false)
 
     private var gesture: Gesture? = null
     private val raisedFrom = HashMap<String, Int>()
@@ -122,7 +140,7 @@ class HandGestures(private val gestureMs: Long) {
         var g = gesture?.takeIf { it.pkg == pkg && at - it.at in 0..gestureMs }
         if (g == null) {
             val start = held()
-            g = Gesture(pkg, start?.shown, start?.belongs)
+            g = Gesture(pkg, start?.shown, start?.belongs, start?.sounding == true, start?.climbing == true)
             gesture = g
             // An own level raised under a hold only stands to be put back while that hold lasts.
             if (g.heldBefore == null) raisedFrom.remove(pkg)
@@ -133,12 +151,11 @@ class HandGestures(private val gestureMs: Long) {
 
     /**
      * The gesture [g] asks for [percent]; [own] is the app's own level now (after unmuting, if
-     * it was muted and the gesture is about a hold), [sounding] whether the primary audio can
-     * be heard right now.
+     * it was muted and the gesture is about a hold).
      */
-    fun decide(g: Gesture, percent: Int, own: Int, sounding: Boolean): HandLevel.Result {
+    fun decide(g: Gesture, percent: Int, own: Int): HandLevel.Result {
         val ownBefore = g.ownBefore ?: (raisedFrom[g.pkg] ?: own).also { g.ownBefore = it }
-        val result = HandLevel.decide(percent, own, ownBefore, g.heldBefore, sounding, g.belongsBefore)
+        val result = HandLevel.decide(percent, own, ownBefore, g.heldBefore, g.sounding, g.belongsBefore, g.climbing)
         when (result.does) {
             HandLevel.Does.OWN, HandLevel.Does.LET_GO -> raisedFrom.remove(g.pkg)
             HandLevel.Does.HOLD, HandLevel.Does.FOR_NOW, HandLevel.Does.BACK ->

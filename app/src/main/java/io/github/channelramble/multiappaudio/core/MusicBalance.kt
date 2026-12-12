@@ -194,6 +194,9 @@ class MusicBalance(
             val by = to - field
             field = to
             if (by == 0f) return
+            // Held under sound heard a moment ago (or waiting for the next): where it is held
+            // moves. On its way back up with nothing over it, it goes on up from where it is.
+            val under = heardAt != NEVER && lastAt != NEVER && lastAt - heardAt in 0 until holdMs()
             for (app in apps.values) {
                 fun moved(gain: Float) = (gain - by).coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
                 // Where it was last held, to start from the next time, is that much further
@@ -201,11 +204,14 @@ class MusicBalance(
                 app.last = app.last?.let(::moved)
                 app.anchor = app.anchor?.let(::moved)
                 app.pin = app.pin?.let(::moved)
+                app.aim = app.aim?.let(::moved)
                 val gain = app.gain ?: continue
-                if (app.forNow == null) app.gain = moved(gain)
+                if (app.forNow == null && (under || app.primed)) {
+                    app.gain = moved(gain)
+                    app.jump = true
+                }
                 // Never said to have been held above where it is (see [setForNow]).
                 app.last = app.last?.coerceAtMost(app.gain ?: gain)
-                app.jump = true
             }
         }
 

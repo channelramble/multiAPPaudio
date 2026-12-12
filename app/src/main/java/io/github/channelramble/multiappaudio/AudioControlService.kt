@@ -257,6 +257,9 @@ class AudioControlService : Service() {
 
     /** The primary sessions heard within the last [MusicBalance.HOLD_MS], paused ones too: one that plays again is playing on (see [meterPlayers]). */
     private val heardSessions = HashMap<Int, Long>()
+
+    /** Whether the last scan found a media player of another app playing silenced (see [onPlaybackChanged]). */
+    private var silencedAbout = false
     private val unmeasurable = HashSet<Int>()
 
     /** How loud the tracks heard so far get (see TrackMemory); kept in a settings file of its own, left out of backups. */
@@ -314,6 +317,10 @@ class AudioControlService : Service() {
 
     /** session -> since when its readings have been louder than sound can be (see [balanceStepNow]). */
     private val impossibleSince = HashMap<Int, Long>()
+
+    /** Whether the last step found nothing to measure often (see [balanceStepNow]); whether the media volume was at nothing then. */
+    private var balanceIdle = false
+    private var volumeWasZero = false
 
     /** How many steps of the balance have failed in a row, and when it was stopped for that (see [stepBalance]). */
     private var stepFailures = 0
@@ -988,13 +995,15 @@ class AudioControlService : Service() {
      */
     private fun onPlaybackChanged(configs: List<AudioPlaybackConfiguration>) {
         val now = SystemClock.elapsedRealtime()
-        releaseIfDue(now)
+        log.guard("balance") { releaseIfDue(now) }
         val change = playback.update(configs.map(::playerOf), now)
         if (playback.playing) lastPlayingAt = now
         // Without notification access the car helper learns who is playing from scans alone, and
-        // an open panel shows what they found: neither is slowed down.
+        // an open panel shows what they found: neither is slowed down. Nor is Music balance
+        // while the music plays: the other app's next sound is to be measured, not missed.
         val forCar = proxy.enabled && car.isConnected
-        val important = forCar || panelOpen
+        val balanceWatch = balancing.isNotEmpty() && playingBackground.isNotEmpty()
+        val important = forCar || panelOpen || balanceWatch
         val levels = volumes.hasTargets()
         when (change) {
             // With a level set, a player that has just started may be playing too loud right now.
@@ -1012,18 +1021,17 @@ class AudioControlService : Service() {
                 playback.quietStarted && volumes.attachedCount() > 0 -> requestScans(*FIRST_LOOK_MS)
             }
             // Maybe a player being set up: one look puts its level in place before it starts.
-            PlaybackChanges.Change.HIDDEN -> if (levels) requestScans(*FIRST_LOOK_MS)
-            PlaybackChanges.Change.NONE -> Unit
+            PlaybackChanges.Change.HIDDEN -> if (levels) requestScans(*FIRST_LOOK_MS, important = balanceWatch)
+            // A player that plays silenced (a feed's video) and is given its voice changes
+            // nothing an app is shown: Android hides each player's muted state from it
+            // (AudioPlaybackConfiguration.anonymizedCopy). With one about while the music
+            // plays, any change is worth a look.
+            PlaybackChanges.Change.NONE -> if (balanceWatch && silencedAbout) requestScans(*FIRST_LOOK_MS, important = true)
         }
     }
 
-    private fun playerOf(config: AudioPlaybackConfiguration): PlaybackChanges.Player {
-        val text = config.toString()
-        // For Music balance a player its app has silenced isn't there (see meterPlayers): one
-        // that is given its voice, or loses it, is a change like a start or a stop.
-        val key = PlaybackChanges.keyOf(text).let { if (balancing.isNotEmpty() && AudioDump.silencedIn(text)) "$it silenced" else it }
-        return PlaybackChanges.Player(key, config.audioAttributes.usage)
-    }
+    private fun playerOf(config: AudioPlaybackConfiguration) =
+        PlaybackChanges.Player(PlaybackChanges.keyOf(config.toString()), config.audioAttributes.usage)
 
     /**
      * Every [PERIODIC_MS] a scan re-checks each level against its engine, which only matters while
@@ -1380,9 +1388,11 @@ class AudioControlService : Service() {
         val others = LinkedHashMap<Int, String>()
         val background = HashSet<String>()
         val primary = HashSet<String>()
-        // Whether another app has a media player that doesn't play right now but is still
-        // there (paused, stopped, silenced): it may play on.
+        // Whether the app the music was held under has a media player that doesn't play right
+        // now but is still there (paused, stopped, silenced): it may play on. And whether any
+        // app has one that plays silenced.
         var lingering = false
+        var silenced = false
         for (p in dump.players) {
             if (p.state == "released" || p.sessionId <= 0) continue
             if (!AppAudio.isAppUid(p.uid) || !AppAudio.isAppUsage(p.usage)) continue
@@ -1396,16 +1406,22 @@ class AudioControlService : Service() {
                     wanted[p.sessionId] = pkg
                 }
                 p.usage in NOT_PRIMARY_USAGES -> continue
-                !started -> lingering = true
+                // A player of an app the music was just held under, paused or stopped: it may
+                // play on (see primaryGone below).
+                !started -> if (pkg in primaryApps) lingering = true
                 // AudioFlinger doesn't say why a track's whole volume is nothing: with the
                 // phone's volume up, it is the player's own doing.
-                p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> lingering = true
+                p.silenced || (volume > 0 && p.mixerDb.let { it != null && it <= AudioDump.MUTED_DB }) -> {
+                    silenced = true
+                    if (pkg in primaryApps) lingering = true
+                }
                 else -> {
                     primary += pkg
                     others[p.sessionId] = pkg
                 }
             }
         }
+        silencedAbout = silenced
         val sessions = others.keys.toSet()
         // Where meters run short (LevelMeters.MAX_METERS): the background apps' sessions come
         // first, then the others that have been heard, and the ones known to be silent last.
@@ -1413,6 +1429,7 @@ class AudioControlService : Service() {
         for ((session, pkg) in others) if (session in silentSessions) wanted[session] = pkg
         val now = SystemClock.elapsedRealtime()
         releaseIfDue(now)
+        val stepFailed = balanceFailedAt != 0L && now - balanceFailedAt < BALANCE_FAILED_MS
         // The other app's player is gone, not paused: nothing is about to play on, and the
         // music needn't wait half a minute for it.
         val gone = primary.isEmpty() && !lingering
@@ -1438,9 +1455,8 @@ class AudioControlService : Service() {
             playingBackground = background
             primaryApps = primary
             primarySessions = sessions
-            if (audiblePrimary()) balance.prime(balancing - background + (background - before))
+            if (audiblePrimary() && !stepFailed) balance.prime(balancing - background + (background - before))
         }
-        val stepFailed = balanceFailedAt != 0L && now - balanceFailedAt < BALANCE_FAILED_MS
         when {
             background.isEmpty() -> {
                 stopBalance()
@@ -1474,6 +1490,9 @@ class AudioControlService : Service() {
             else -> {
                 disarmRelease()
                 stopBalance()
+                // Resting after its steps kept failing: nothing is left held with nothing
+                // stepping to let it go.
+                if (stepFailed && balance.busy) letGoOfAll()
             }
         }
         applyHolds()
@@ -1562,6 +1581,7 @@ class AudioControlService : Service() {
         meters.releaseAll()
         measuredApps = emptySet()
         impossibleSince.clear()
+        balanceIdle = false
         saveBalance()
         saveHolds(SystemClock.elapsedRealtime(), force = true)
         // What was heard of the tracks that play is worth keeping: the rest of them goes unmeasured.
@@ -1612,7 +1632,9 @@ class AudioControlService : Service() {
         // Not an app whose audio can't be adjusted right now ("Can't adjust"): its hold isn't
         // on anything, and its controls must not say it is.
         val blocked = if (holds.isEmpty()) emptySet() else volumes.blockedPackages()
-        val levels = holds.filterKeys { it !in blocked && heldUnder(it, now) }.mapValues { heldPercent(it.value) }
+        // Held under something, or on its way back up while it plays: what is heard is shown,
+        // and a move down on a control must make it quieter (see levelSetByHand).
+        val levels = holds.filterKeys { it !in blocked && (heldUnder(it, now) || it in playingBackground) }.mapValues { heldPercent(it.value) }
         if (levels == heldLevels) return
         heldLevels = levels
         val shown = balanceLevels
@@ -1707,7 +1729,16 @@ class AudioControlService : Service() {
         // and what plays without this app's effect can't be measured. Everything stays as it
         // is until the volume is back: let go meanwhile, the music would stand at its own
         // level for a moment then.
-        if (volume == 0) return BALANCE_IDLE_MS
+        if (volume == 0) {
+            volumeWasZero = true
+            return BALANCE_IDLE_MS
+        }
+        if (volumeWasZero) {
+            volumeWasZero = false
+            // Back from nothing, with no other app playing any more: what was kept held while
+            // nobody could hear is let go at once, not after a wait and a climb.
+            if (primaryApps.isEmpty() && balance.busy) letGoOfAll()
+        }
         // A meter that was refused or lost is tried again here, not only at the next scan.
         if (meters.retry(now)) metersChanged()
         val levels = meters.read(now)
@@ -1723,6 +1754,7 @@ class AudioControlService : Service() {
         val sessions = meters.sessions()
         var missing = false
         var needed = false
+        var primaryLive = false // another app's session gives sound, or may yet: it is new
         var youngest = 0L
         var awaited = false // a primary session's first reading can't be counted yet
         val heard = HashMap<String, Float?>()
@@ -1752,6 +1784,7 @@ class AudioControlService : Service() {
                 heard[pkg] = MusicBalance.sum(heard[pkg], if (waiting) null else level?.plus(row?.trackDb ?: 0f))
                 continue
             }
+            if (level != null || session !in silentSessions) primaryLive = true
             // May it sound? It does, or it is too new to tell.
             if (level != null || now - since < NEW_SESSION_MS) {
                 needed = true
@@ -1811,8 +1844,12 @@ class AudioControlService : Service() {
         if (needed && now >= rowsRetryAt && (!rowsFresh || rowsWanted || now - rowsAt >= every)) askRows(volume)
         // Every background app that plays is in it, measured or not: one that can't be
         // measured isn't taken down, and one that was is still let go.
+        // While nothing else gives sound and nothing is held, the steps are a second apart
+        // (see below), and a reading a second would make the music's tracks out quieter
+        // than they are: it isn't counted then.
         val background = playingBackground.associateWith {
-            MusicBalance.Sound(heard[it], volumes.targets[it] ?: 0f, measured = it in read)
+            if (balanceIdle) MusicBalance.Sound(null, volumes.targets[it] ?: 0f, measured = false)
+            else MusicBalance.Sound(heard[it], volumes.targets[it] ?: 0f, measured = it in read)
         }
         val gains = balance.step(now, background, primary)
         applyHolds()
@@ -1830,14 +1867,16 @@ class AudioControlService : Service() {
         // The other app is gone and everything is back at its own level: nothing left to do
         // until a scan finds another.
         if (primaryApps.isEmpty() && !balance.busy) stopBalance()
+        balanceIdle = !primaryLive && !balance.busy && !balance.hurry && !awaited
         return when {
             // An app is on its way down; or another app has just started and how loud it is
             // isn't on hand yet: the sooner it is, the shorter the music plays over it at
             // its own level.
             balance.hurry || awaited -> BALANCE_HURRY_MS
-            // Another app has a player going that gives no sound, and nothing is held: a
-            // look now and then is enough to notice when it does.
-            !needed && !balance.busy -> BALANCE_IDLE_MS
+            // Another app has a player going that has given no sound for a while (a page
+            // that keeps one open, a game between sounds), and nothing is held: a look a
+            // second is enough to notice when it does.
+            balanceIdle -> BALANCE_IDLE_MS
             else -> BALANCE_STEP_MS
         }
     }
@@ -1887,23 +1926,46 @@ class AudioControlService : Service() {
      * meanwhile; only where the gesture ends up counts, for the app's own level and for how
      * far under the rest it is held.
      */
-    private fun levelSetByHand(pkg: String, percent: Int, shown: Int? = null) {
+    private fun levelSetByHand(pkg: String, requested: Int, shownByControl: Int? = null) {
         val cfg = Config.of(this)
         val now = SystemClock.elapsedRealtime()
+        val own = cfg.level(pkg)
+        val heldGain = balance.held(pkg)?.takeIf { pkg in balancing }
+        // Where the app plays right now, as its controls are to show it.
+        val actual = Levels.shown(own, heldGain?.let(::heldPercent))
+        var percent = requested
+        var shown = shownByControl
+        // A step (- or +) from a level the control showed a moment ago that isn't where the
+        // app plays (a hold began, or ended, after the control last looked): where it would
+        // move the music the other way than asked, it is the same step from where it plays.
+        if (shown != null && shown != actual && abs(percent - shown) <= cfg.volumeStep &&
+            (percent < shown && percent > actual || percent > shown && percent < actual)
+        ) {
+            percent = AppVolumes.stepPercent(actual, percent > shown, cfg.maxPercent, cfg.volumeStep)
+            shown = actual
+            if (percent == actual) return
+        }
         val g = hands.touch(pkg, now) {
-            val gain = balance.held(pkg)?.takeIf { heldUnder(pkg, now) } ?: return@touch null
+            val gain = heldGain ?: return@touch null
+            // Its audio can't be adjusted right now: its controls show its own level.
+            if (pkg in volumes.blockedPackages()) return@touch null
+            val under = heldUnder(pkg, now)
+            // Held under something, or on its way back up (or about to be held again) while
+            // it plays: its controls show where it is (see applyHolds).
+            if (!under && pkg !in playingBackground) return@touch null
             balance.beginHand(pkg)
-            val own = cfg.level(pkg)
             // What its control showed, where that is known: the level may have moved a point
             // since. And where it belongs under the other, if it is only up there for now.
             HandGestures.Held(
                 shown ?: Levels.shown(own, heldPercent(gain)),
                 Levels.shown(own, heldPercent(balance.belongs(pkg) ?: gain)),
+                sounding = under && primarySounds(now),
+                climbing = !under,
             )
         }
         // Muted, its own level is the one it comes back to.
         if (g.heldBefore != null && percent > 0) cfg.unmute(pkg, percent)
-        val result = hands.decide(g, percent, cfg.level(pkg), primarySounds(now))
+        val result = hands.decide(g, percent, cfg.level(pkg))
         val gain = AppVolumes.percentToDb(percent)
         when (result.does) {
             HandLevel.Does.OWN -> balance.release(pkg)
@@ -2354,11 +2416,13 @@ class AudioControlService : Service() {
             return
         }
         warnedNoDump = false
-        releaseIfDue()
+        log.guard("balance") { releaseIfDue() }
         syncVolumes(dump)
         checkProcesses(dump)
         watchPlayers(dump)
-        meterPlayers(dump)
+        // Whatever goes wrong in the balance, the list, the car helper and the screens still
+        // get this scan.
+        log.guard("balance") { meterPlayers(dump) }
         activeApps.update(dump.players, SystemClock.elapsedRealtime())
         updateProxy()
         publishApps()

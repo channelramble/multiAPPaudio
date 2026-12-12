@@ -216,18 +216,16 @@ class AudioDump private constructor(private val raw: String, val source: String)
         private val EFFECT_CLIENTS = Regex("""^\s*(\d+) Clients:\s*$""")
         private val EFFECT_CLIENT = Regex("""^\s*(\d+)\s""")
 
-        /** The reasons in AudioService's muted state that silence one player, not the phone (AudioPlaybackConfiguration#toString). */
-        private val PLAYER_MUTES = setOf("clientVolume", "appOps", "opControlAudio")
+        /**
+         * The reasons in AudioService's muted state that silence one player, not the phone
+         * (AudioPlaybackConfiguration#toString): its own volume, or the Mute apps command
+         * ("appOps" on Android 14, "opPlayAudio" from 15; see AppAudio.isMutedByAppOps).
+         */
+        private val PLAYER_MUTES = setOf("clientVolume", "appOps", "opPlayAudio", "opControlAudio")
 
         /** A volume this low is none: AudioFlinger prints -inf, read as -120. */
         const val MUTED_DB = -100f
 
-        /**
-         * Whether a player's description (AudioPlaybackConfiguration#toString, as the playback
-         * callback hands it out) says the player itself is silenced: see [Player.silenced].
-         */
-        fun silencedIn(playerDescription: String): Boolean =
-            MUTED.find(playerDescription)?.groupValues?.get(1)?.split(' ')?.any { it in PLAYER_MUTES } == true
 
         /** EFFECT_FLAG_VOLUME_MASK and EFFECT_FLAG_VOLUME_CTRL (audio_effect.h). */
         private const val VOLUME_MASK = 0x1C0

@@ -35,6 +35,9 @@ internal sealed interface Op {
 
     data object PrimaryStarted : Op
 
+    /** A player that was heard a moment ago plays on after a pause. */
+    data object PrimaryResumed : Op
+
     data object PrimaryGone : Op
 
     data object ForgetPrimary : Op
@@ -236,6 +239,11 @@ internal class BalanceRun(
                 engine.primaryStarted()
                 settle()
                 if (strict) unchanged("primaryStarted")
+            }
+            Op.PrimaryResumed -> {
+                engine.primaryStarted(resumed = true)
+                settle()
+                if (strict) unchanged("primaryStarted(resumed)")
             }
             Op.PrimaryGone -> {
                 engine.primaryGone()
@@ -830,6 +838,7 @@ internal fun Op.show(): String = when (this) {
     is Op.Louder -> "from here on $pkgs read $db dB louder in the second run"
     is Op.Prime -> "prime($pkgs)"
     Op.PrimaryStarted -> "primaryStarted()"
+    Op.PrimaryResumed -> "primaryStarted(resumed = true)"
     Op.PrimaryGone -> "primaryGone()"
     Op.ForgetPrimary -> "forgetPrimary(now)"
     is Op.SetByHand -> "setByHand($pkg, ${gain.show()})"
@@ -1007,7 +1016,8 @@ internal class BalanceGen(private val r: Random, wild: Boolean = false, private 
     fun event(): Op {
         val pkg = app()
         if (wild && clocks && r.nextInt(12) == 0) return Op.ClockSet(CLOCKS[r.nextInt(CLOCKS.size)])
-        return when (r.nextInt(25)) {
+        return when (r.nextInt(26)) {
+            25 -> Op.PrimaryResumed
             24 -> Op.SetDown(if (wild && r.nextInt(3) == 0) hostile() else if (r.nextInt(4) == 0) pick(DOWN_EDGES) else between(-3f, 16f))
             23 -> Op.PrimaryGone
             18 -> Op.SetForNow(pkg, handGain())
