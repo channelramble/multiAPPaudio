@@ -310,7 +310,10 @@ volume amounts"). **rc7 has both.**
 * rc7 ran on the Android 14, 16 and 17 emulators (numbers in `docs/RESEARCH.md`): held within
   half a second on all three, a closed video app lets the music up after 10 s, a muted video
   changes nothing, the phone's volume at 0 stops the steps, the hand rules and the level
-  choice do what they say. **rc7 has not run on a phone.**
+  choice do what they say; the permission prompt: "Not now" switches the balance off, the
+  explanation comes back after the screen is turned, and after two "Don't allow"s (Android
+  then answers without asking) the way to the app's settings is offered. **rc7 has not run
+  on a phone.**
 * The second-pass reads of rc7's code by the two reviewers were cut off by a usage limit and
   resumed; their findings, if any, come after rc7.
 
