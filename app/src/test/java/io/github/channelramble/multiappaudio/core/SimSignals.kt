@@ -368,10 +368,10 @@ internal class SimMeter(power: FloatArray) {
         for (i in power.indices) sums[i + 1] = sums[i] + power[i]
     }
 
-    /** The reading at [now] of a meter that was put on at [since]. */
-    fun read(now: Long, since: Long = 0): Float? {
+    /** The reading at [now] of a meter that was put on at [since]; its window is [frames] of 20 ms (25 mix buffers are half a second on a fast mixer, a whole one on a deep-buffer thread). */
+    fun read(now: Long, since: Long = 0, frames: Int = METER_FRAMES): Float? {
         val end = (now / FRAME_MS).toInt().coerceAtMost(sums.size - 1)
-        val start = maxOf(end - METER_FRAMES, ((since + FRAME_MS - 1) / FRAME_MS).toInt(), 0)
+        val start = maxOf(end - frames, ((since + FRAME_MS - 1) / FRAME_MS).toInt(), 0)
         if (end <= start) return null
         return dbOf((sums[end] - sums[start]) / (end - start)).takeIf { it >= METER_FLOOR_DB }
     }

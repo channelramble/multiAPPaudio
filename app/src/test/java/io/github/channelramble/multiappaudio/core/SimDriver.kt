@@ -15,6 +15,7 @@ internal interface BalanceEngine {
     fun primaryStarted()
     fun prime(pkgs: Collection<String>)
     fun releaseAll()
+    fun setByHand(pkg: String, gainDb: Float)
     fun held(pkg: String): Float?
     val busy: Boolean
     val hurry: Boolean
@@ -31,6 +32,7 @@ internal class RealEngine(private val balance: MusicBalance = MusicBalance()) : 
     override fun primaryStarted() = balance.primaryStarted()
     override fun prime(pkgs: Collection<String>) = balance.prime(pkgs)
     override fun releaseAll() = balance.releaseAll()
+    override fun setByHand(pkg: String, gainDb: Float) = balance.setByHand(pkg, gainDb)
     override fun held(pkg: String) = balance.held(pkg)
     override val busy: Boolean get() = balance.busy
     override val hurry: Boolean get() = balance.hurry
@@ -109,12 +111,21 @@ internal class MusicApp(val pkg: String, val ownDb: Float = 0f, val named: Boole
 
     val runs = ArrayList<Run>()
     val plays = ArrayList<Play>()
+
+    /** When the user set its level while it was held, and to what gain. */
+    val hands = ArrayList<Pair<Long, Float>>()
     var at = 0L
         private set
     private var open: Run? = null
 
     lateinit var power: FloatArray
     lateinit var meter: SimMeter
+
+    /** At [atMs] the user moves its slider to [gainDb] (it is held then: see HandLevel). */
+    fun hand(atMs: Long, gainDb: Float): MusicApp {
+        hands += atMs to gainDb
+        return this
+    }
 
     fun start(atMs: Long): MusicApp {
         check(open == null && atMs >= at) { "$pkg: started twice, or back in time" }
@@ -151,6 +162,9 @@ internal class MusicApp(val pkg: String, val ownDb: Float = 0f, val named: Boole
 internal class Scenario(val id: String, val title: String) {
     /** How far under the primary audio each app is held, where that was settled before the scenario begins (see MusicBalance's offsets). */
     val offsets = HashMap<String, Float>()
+
+    /** The tracks that were heard before the scenario begins, by name, and how loud their loud parts were found to be. */
+    val known = HashMap<String, Float>()
     val videos = ArrayList<VideoPlayer>()
     val apps = ArrayList<MusicApp>()
     val spans = ArrayList<Span>()
@@ -212,6 +226,8 @@ internal class SimOptions(
     val backgroundFirstMs: Long = 100,
     /** The music app names its track this long after the track's first sound. */
     val trackLagMs: Long = 0,
+    /** The meters' window, in 20 ms (see SimMeter.read). */
+    val meterFrames: Int = METER_FRAMES,
     /** Whether each step's view of the engine's own estimates is written down (slower). */
     val trace: Boolean = false,
 )
@@ -262,6 +278,7 @@ internal class SimDriver(
 
     fun run(): Recording {
         for (app in scenario.apps) recording.gain[app.pkg] = FloatArray(scenario.frames) { app.ownDb }
+        for ((name, loud) in scenario.known) memory.remember(name, loud, whole = true)
         val events = ArrayList<Event>()
         for (video in scenario.videos) for (run in video.runs) {
             events += Event(run.startMs + options.scanMs, 0) { scan(run.startMs + options.scanMs) }
@@ -272,6 +289,7 @@ internal class SimDriver(
                 events += Event(run.startMs + options.scanMs, 0) { scan(run.startMs + options.scanMs) }
                 if (run.stopMs < scenario.ms) events += Event(run.stopMs + options.scanMs, 0) { scan(run.stopMs + options.scanMs) }
             }
+            for ((at, gain) in app.hands) events += Event(at, 2) { engine.setByHand(app.pkg, gain) }
             if (app.named) for (play in app.plays) if (play.told) {
                 val at = (play.fromMs + options.trackLagMs).coerceAtLeast(0)
                 events += Event(at, 1) { trackChanged(app, play.song) }
@@ -385,14 +403,14 @@ internal class SimDriver(
             val since = backgroundSince[app.pkg]
             // Its reading waits for its track's line: until then it isn't measured, which says nothing.
             val counts = since != null && now - since >= options.backgroundFirstMs
-            val level = if (counts) app.meter.read(now, since!!) else null
+            val level = if (counts) app.meter.read(now, since!!, options.meterFrames) else null
             heard[app.pkg] = level
             background[app.pkg] = MusicBalance.Sound(level, app.ownDb, measured = counts)
         }
         var primary: Float? = null
         for (video in scenario.videos) {
             val since = primarySince[video.session] ?: continue
-            val made = video.meter.read(now, since)?.takeIf { now - since >= options.primaryFirstMs }
+            val made = video.meter.read(now, since, options.meterFrames)?.takeIf { now - since >= options.primaryFirstMs }
             primary = MusicBalance.sum(primary, made)
             if (made != null && made > MusicBalance.PRIMARY_GATE_DB) {
                 primaryHeardAt[video.session] = now

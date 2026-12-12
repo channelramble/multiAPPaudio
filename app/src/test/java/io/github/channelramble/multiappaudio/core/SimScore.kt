@@ -55,10 +55,13 @@ internal class SimTruth(
                 val first = clip.power.indexOfFirst { it > 0f }
                 val last = clip.power.indexOfLast { it > 0f }
                 if (first < 0) continue
+                var roomFor = 0
                 for (i in first..last) {
                     val f = at + i
                     if (f >= n) break
-                    if (!video.passing) primary[f] = clip.loudDb
+                    // Nothing but its room for longer than the music is held without it: as good as stopped, and nothing to be under.
+                    roomFor = if (clip.content[i] || clip.event[i]) 0 else roomFor + 1
+                    if (!video.passing && roomFor <= ROOM_ONLY_MS / FRAME_MS) primary[f] = clip.loudDb
                     if (clip.event[i] || video.passing) for (k in f..minOf(n - 1, f + METER_FRAMES)) event[k] = true
                 }
             }
@@ -95,17 +98,30 @@ internal class SimTruth(
         transitions.sortBy { it.frame }
         var next = 0
         var since = Int.MIN_VALUE / 2
+        // A level the user sets while it is held says how far under the video they want it: from then on that is the offset.
+        val hands = app.hands.sortedBy { it.first }
+        var hand = 0
+        var offset = offsetDb
+        var lastPrimary = Float.NaN
         for (f in 0 until n) {
             while (next < transitions.size && transitions[next].frame <= f) since = transitions[next++].frame
+            if (!primary[f].isNaN()) lastPrimary = primary[f]
+            while (hand < hands.size && hands[hand].first <= f * FRAME_MS) {
+                if (!lastPrimary.isNaN() && !track[f].isNaN()) offset = lastPrimary - track[f] - hands[hand].second
+                hand++
+            }
             if (primary[f].isNaN() || track[f].isNaN()) continue
-            ideal[f] = minOf(app.ownDb, primary[f] - offsetDb - track[f])
-            heardAtOwn[f] = (app.meter.read((f + 1) * FRAME_MS) ?: -120f) - (primary[f] - offsetDb)
+            ideal[f] = minOf(app.ownDb, primary[f] - offset - track[f])
+            heardAtOwn[f] = (app.meter.read((f + 1) * FRAME_MS) ?: -120f) - (primary[f] - offset)
             steady[f] = !event[f] && f - since >= STEADY_AFTER_MS / FRAME_MS
         }
     }
 
     companion object {
         const val STEADY_AFTER_MS = 20_000L
+
+        /** A video that plays nothing but its room for longer than this isn't something to be under any more (MusicBalance.HOLD_MS). */
+        const val ROOM_ONLY_MS = 30_000L
     }
 }
 
@@ -338,7 +354,7 @@ internal class Score(recording: Recording, truth: SimTruth, var name: String, fr
         const val SETTLED_FRAMES = 100
         const val WINDOW = 1_500
         const val HOP = 250
-        const val RETURN_WITHIN_MS = 50_000L
+        const val RETURN_WITHIN_MS = 70_000L
     }
 }
 

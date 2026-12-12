@@ -305,6 +305,181 @@ internal object SimScenarios {
         end()
     }
 
+    // What a second reading of the engine asked to be played (each is one of its findings).
+
+    /** (s) Speakers who stop early: a pause of 1.2 s one second into a video, and two seconds into the next. */
+    fun pausesAtTheStart(): Scenario = Scenario("s", "a pause of 1.2 s one second into a video, and two seconds into the next").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 190f))
+        fun opening(seed: Long, afterMs: Long): Clip {
+            val said = talk(seed, 45)
+            return said.slice(0, afterMs) + SimSignals.room(seed + 50, 1_200, SimSignals.TALK_DB - SimSignals.ROOM_UNDER_DB) + said.slice(afterMs)
+        }
+        val player = video().start(10 * S, SOUND_AFTER_MS).play(opening(33, 1_000)).stop()
+        val next = player.at + 60 * S
+        player.start(next, SOUND_AFTER_MS).play(opening(34, 2_000)).stop()
+        span("pause after 1 s: first 10 s", 10 * S + SOUND_AFTER_MS, 20 * S + SOUND_AFTER_MS)
+        span("pause after 1 s: 10 to 30 s", 20 * S + SOUND_AFTER_MS, 40 * S + SOUND_AFTER_MS)
+        span("pause after 2 s: first 10 s", next + SOUND_AFTER_MS, next + 10 * S + SOUND_AFTER_MS)
+        span("pause after 2 s: 10 to 30 s", next + 10 * S + SOUND_AFTER_MS, next + 30 * S + SOUND_AFTER_MS)
+        end(tailMs = 2 * S)
+    }
+
+    /** (t) Videos that open on a jingle: 5 s that are 8 dB louder than what is said after. The first ever, the next 3 s later, and one after a minute. */
+    fun jingleFirst(): Scenario = Scenario("t", "videos that open on a 5 s jingle 8 dB louder than what is said after").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 250f))
+        fun opens(seed: Long) = talk(seed, 50).with(SimSignals.steady(seed + 60, 5 * S, SimSignals.TALK_DB + 8f), 0)
+        val player = video().start(10 * S, SOUND_AFTER_MS).play(opens(35)).stop()
+        val second = player.at + 3 * S
+        player.start(second, SOUND_AFTER_MS).play(opens(36)).stop()
+        val third = player.at + 50 * S
+        player.start(third, SOUND_AFTER_MS).play(opens(37)).stop()
+        val after = 5 * S + SOUND_AFTER_MS
+        span("the first ever: 25 s after the jingle", 10 * S + after, 35 * S + after)
+        span("the next: 25 s after the jingle", second + after, second + 25 * S + after)
+        span("one a minute later: 25 s after", third + after, third + 25 * S + after)
+        end(tailMs = 2 * S)
+    }
+
+    /** (u) A talk that stops for 20 s and later for 45 s while its room, at -50 dB, plays on. */
+    fun roomAfterSpeech(): Scenario = Scenario("u", "a talk that stops for 20 s, and for 45 s, while its room (-50 dB) plays on").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 260f))
+        val said = talk(38, 120)
+        val clip = said.slice(0, 40 * S) + SimSignals.room(88, 20 * S, -50f) + said.slice(40 * S, 80 * S) +
+            SimSignals.room(89, 45 * S, -50f) + said.slice(80 * S, 120 * S)
+        val from = 10 * S + SOUND_AFTER_MS
+        video().start(10 * S, SOUND_AFTER_MS).play(clip).stop()
+        span("the 20 s of room", from + 40 * S, from + 60 * S)
+        span("the 20 s after them", from + 60 * S, from + 80 * S)
+        span("the 45 s of room", from + 100 * S, from + 145 * S)
+        span("the 20 s after them (2)", from + 145 * S, from + 165 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (v) The video paused for 50 s; meanwhile a quiet song gave way to a loud one; both are known. The video plays on. */
+    fun louderSongWhilePaused(): Scenario = Scenario("v", "the video paused for 50 s; meanwhile a quiet song gave way to a loud one (both known)").apply {
+        val quiet = SimSignals.even("quiet", 25, -24f, 85f)
+        val loud = SimSignals.even("loud", 26, -10f, 115f)
+        known["quiet"] = quiet.loudDb
+        known["loud"] = loud.loudDb
+        music().start(0).play(quiet).play(loud)
+        val said = talk(39, 100)
+        val player = video().start(5 * S, SOUND_AFTER_MS).play(said.slice(0, 40 * S)).stop()
+        val on = player.at + 50 * S
+        player.start(on, 800).play(said.slice(40 * S)).stop()
+        span("until the pause", 5 * S, on - 50 * S)
+        span("played on: first 10 s", on, on + 10 * S + 800)
+        span("played on: after that", on + 10 * S + 800, player.at)
+        end(tailMs = 2 * S)
+    }
+
+    /** (w) A song with a three-minute intro 12 dB under its loud part: heard for the first time, then another song, then again. */
+    fun longIntro(): Scenario = Scenario("w", "a song with a three-minute intro 12 dB under its loud part: first hearing, then known").apply {
+        val song = SimSignals.song("epic", 51, 128f, listOf(Part(180f, -24f, beat = 0.3f), Part(100f, -12f), Part(20f, -22f, beat = 0.4f)))
+        val other = SimSignals.even("other", 22, -13f, 60f)
+        music().start(0).play(song).play(other).play(song)
+        video().start(5 * S, SOUND_AFTER_MS).play(talk(40, 652)).stop()
+        span("first hearing: its intro", 5 * S, 180 * S)
+        span("first hearing: its loud part", 180 * S, 280 * S)
+        span("known: its intro", 360 * S, 540 * S)
+        span("known: its loud part", 540 * S, 640 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (x) Three songs skipped 40 s into their quiet intros, a quiet song that is known, then a loud one never heard. */
+    fun skippedIntros(): Scenario = Scenario("x", "three songs skipped in their intros, a quiet song that is known, then a loud one never heard").apply {
+        val quiet = SimSignals.even("quiet", 25, -24f, 60f)
+        known["quiet"] = quiet.loudDb
+        val app = music().start(0)
+        for (i in 1..3) app.play(SimSignals.drumAndBass("skipped$i", 60L + i), ms = 40 * S)
+        app.play(quiet)
+        val loud = app.at
+        app.play(SimSignals.even("loud", 26, -10f, 60f))
+        video().start(3 * S, SOUND_AFTER_MS).play(talk(41, 235)).stop()
+        span("the quiet song", loud - 60 * S, loud)
+        span("the loud song: first 5 s", loud, loud + 5 * S)
+        span("the loud song: the rest", loud + 5 * S, loud + 60 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (y) An app that doesn't name its tracks: a loud piece, then quiet ones of 20 s with a second and a half of silence between. */
+    fun shortPieces(): Scenario = Scenario("y", "no track names: a loud piece, then quiet ones of 20 s with 1.5 s of silence between").apply {
+        val app = music(named = false).start(0)
+        app.play(SimSignals.even("opener", 27, -10f, 30f)).gap(1_500)
+        repeat(12) { app.play(SimSignals.even("piece$it", 70L + it, -20f, 20f)).gap(1_500) }
+        video().start(3 * S, SOUND_AFTER_MS).play(talk(42, ((app.at - 5 * S) / S).toInt())).stop()
+        span("the quiet pieces", 31_500, app.at)
+        span("from their third minute", 151_500, app.at)
+        end(tailMs = 2 * S)
+    }
+
+    /** (z) A video stops; 20 s later, while the music is still held for it, another app makes a sound of one second. */
+    fun blipDuringTheHold(): Scenario = Scenario("z", "a video stops; 20 s later a sound of one second from another app").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 170f))
+        val player = video().start(5 * S, SOUND_AFTER_MS).play(talk(43, 40)).stop()
+        video(passing = true).start(player.at + 20 * S, 300).play(SimSignals.steady(83, 1 * S, SimSignals.TALK_DB)).stop()
+        end()
+    }
+
+    /** (aa) The video paused; a player that gives no sound starts; a song 8 dB louder begins; the video plays on. */
+    fun silentPlayer(): Scenario = Scenario("aa", "the video paused; a silent player starts; a song 8 dB louder begins; the video plays on").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 60f)).play(SimSignals.even("louder", 28, -6f, 80f))
+        val said = talk(44, 90)
+        val player = video().start(5 * S, SOUND_AFTER_MS).play(said.slice(0, 50 * S)).stop()
+        video(session = 9).start(57 * S).silence(40 * S).stop()
+        player.start(70 * S, 800).play(said.slice(50 * S)).stop()
+        span("played on: first 5 s", 70 * S, 75 * S + 800)
+        span("played on: after that", 75 * S + 800, player.at)
+        end(tailMs = 2 * S)
+    }
+
+    /** (hand1) A quiet song never heard before; 20 s into the video the user sets the music to 60%. Then the next song. */
+    fun setByHand(): Scenario = Scenario("hand1", "a quiet song never heard; the user sets the music to 60%; then the next song").apply {
+        music().start(0).play(SimSignals.even("quiet", 25, -24f, 200f)).play(SimSignals.even("next", 29, -12f, 100f)).hand(25 * S, -4.4f)
+        video().start(5 * S, SOUND_AFTER_MS).play(talk(45, 292)).stop()
+        span("before the hand", 5 * S, 25 * S)
+        span("the song after the hand", 25 * S, 200 * S)
+        span("the next song", 200 * S, 298 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (hand2) A quiet video and loud music that is known: the user sets the music to 60%, well above the video. */
+    fun setByHandLoud(): Scenario = Scenario("hand2", "a quiet video (-30 dB), a loud song (known): the user sets the music to 60%").apply {
+        val song = SimSignals.even("loud", 26, -10f, 120f)
+        known["loud"] = song.loudDb
+        music().start(0).play(song).hand(30 * S, -4.4f)
+        video().start(5 * S, SOUND_AFTER_MS).play(talk(46, 110, -30f)).stop()
+        span("before the hand", 5 * S, 30 * S)
+        span("after the hand", 30 * S, 115 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (hand3) The user sets the music to 20% two and a half seconds into a video, while its loudness is still being found. */
+    fun setByHandEarly(): Scenario = Scenario("hand3", "the user sets the music to 20% two and a half seconds into a video").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 110f)).hand(10 * S + SOUND_AFTER_MS + 2_500, -14f)
+        video().start(10 * S, SOUND_AFTER_MS).play(talk(50, 95)).stop()
+        span("the minute after the hand", 15 * S, 75 * S)
+        end(tailMs = 2 * S)
+    }
+
+    /** (ab) Someone who pauses for up to 8 s, recorded in a room that is only 12 dB under the voice. */
+    fun longPausesNoisyRoom(): Scenario = Scenario("ab", "a speaker who pauses for up to 8 s in a room only 12 dB under the voice").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 240f))
+        video().start(10 * S, SOUND_AFTER_MS).play(SimSignals.speech(47, 220 * S, pauses = Pauses.SLOW, roomUnderDb = 12f)).stop()
+        end(tailMs = 2 * S)
+    }
+
+    /** (ac) One player that never stops: a talk, then a video that is faint all the way through (speech at -46 dB). */
+    fun faintVideoSamePlayer(): Scenario = Scenario("ac", "one player: a talk, then a video that is faint all through (speech at -46 dB)").apply {
+        music().start(0).play(SimSignals.even("steady", 21, -14f, 200f))
+        val player = video().start(10 * S, SOUND_AFTER_MS).play(talk(48, 40))
+        val faint = player.at
+        player.play(talk(49, 120, -46f)).stop()
+        span("the talk", 10 * S, faint)
+        span("the faint video", faint, player.at)
+        span("  from its second minute", faint + 60 * S, player.at)
+        end(tailMs = 2 * S)
+    }
+
     /**
      * Every scenario, in the order of the report. [shift]: 0 for the talks and songs the
      * report describes, anything else for others of the same kinds (see [Rng.shift]).
@@ -322,5 +497,7 @@ internal object SimScenarios {
         steadySong(), drumAndBass(), playlistTwice(), applause(), pauses(), nextVideoNewPlayer(), nextVideoSamePlayer(), roomTone(),
         shortSound(), shortSoundOverTalk(), musicStartsUnderVideo(), quietFilm(), unnamedGapless(), unnamedGaps(), twoApps(), skipped(),
         longQuietOpening(), otherSpeakers(), ownLevelIsTheCeiling(), advertisement(), advertisementThenSilence(), faintVideo(),
+        pausesAtTheStart(), jingleFirst(), roomAfterSpeech(), louderSongWhilePaused(), longIntro(), skippedIntros(), shortPieces(),
+        blipDuringTheHold(), silentPlayer(), setByHand(), setByHandLoud(), setByHandEarly(), longPausesNoisyRoom(), faintVideoSamePlayer(),
     )
 }
