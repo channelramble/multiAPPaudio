@@ -17,6 +17,8 @@ import java.io.File
  * * `steps-<scenario>-<app>.txt` and `steps-before-...`: every step of each, to look into.
  * * `sounds.txt`, `settles.txt`, `room.txt`: what the simulated sounds are like, and where the
  *   engine's estimates come to rest on them (what the scoring is set by).
+ * * `margins.txt`: what the default offset comes to, in a loudness-like measure, for
+ *   different pairs of speech and music.
  * * `trials.txt`: other numbers for the engine tried against it, when there is a
  *   `build/sim/trials.spec` that says which (see [trials]).
  *
@@ -172,6 +174,8 @@ class MusicBalanceSimTest {
     private val watched = listOf(
         Watch("a:dip", "a/its first 10 s") { it.worstUnderDb },
         Watch("a:bias", "a/from its first minute on") { it.bias },
+        Watch("b2:bias", "b/second hearing (known)") { it.bias },
+        Watch("c2:bias", "c/second time round (known)") { it.bias },
         Watch("a:sd30", "a") { it.sd30 },
         Watch("a:pp30", "a") { it.pp30 },
         Watch("a:pump", "a") { it.pumpPerMin },
@@ -421,6 +425,67 @@ class MusicBalanceSimTest {
             }
         }
         File(out, "settles.txt").writeText(text.toString())
+    }
+
+    /**
+     * What "4.5 dB under" comes to for different pairs of speech and music, in a measure that
+     * is nearer to loudness than the engine's two (the speech's a slow follower of the meter,
+     * the music's the level its loudest tenth reaches): the mean power of each over the 400 ms
+     * blocks that are no more than 10 dB under its own mean, as loudness meters gate it, the
+     * music's taken as it was played. The engine has no way to make these equal; this says by
+     * how much they differ. Every song is known, so that it is held as it will be in use.
+     */
+    @Test
+    fun whatTheOffsetComesTo() {
+        fun gated(power: FloatArray, from: Int, to: Int): Float {
+            val blocks = ArrayList<Double>()
+            var at = from
+            while (at + 20 <= to) {
+                var sum = 0.0
+                for (i in at until at + 20) sum += power[i]
+                if (sum > 0) blocks += sum / 20
+                at += 5
+            }
+            val gate = blocks.average() / 10
+            return dbOf(blocks.filter { it >= gate }.average())
+        }
+        val text = StringBuilder("Speech, music, and what the default offset comes to between them once it has settled (dB):\n")
+        text.append("%-34s %-22s | speech: engine's  gated | music as played: loud parts  gated | margin by the engine's measure, by the gated\n".format("", ""))
+        val talks = listOf(
+            "a talk" to SimSignals.speech(1, 200_000),
+            "a talk in a noisy room" to SimSignals.speech(1, 200_000, roomUnderDb = 12f),
+            "a studio voice, even" to SimSignals.speech(19, 200_000, voice = SimSpeech.NARRATOR, pauses = Pauses.DENSE, roomUnderDb = null, phraseDb = 0.6f),
+            "a speaker with long pauses" to SimSignals.speech(18, 200_000, pauses = Pauses.SLOW),
+        )
+        val songs = listOf(
+            "an even song" to SimSignals.even("steady", 21, -14f, 210f),
+            "drum and bass" to SimSignals.drumAndBass(),
+            "verses and choruses" to SimSignals.verseChorus("three", 103, -12f, bpm = 140f),
+        )
+        val margins = ArrayList<Float>()
+        for ((talkName, talk) in talks) for ((songName, song) in songs) {
+            val scenario = Scenario("x", "pair").apply {
+                known[song.name] = song.loudDb
+                music().start(0).play(song)
+                video().start(2_000, 600).play(talk).stop()
+                end()
+            }
+            val recording = run(scenario, SimOptions(trace = true))
+            val from = 2_000
+            val to = minOf(scenario.frames, (song.ms / FRAME_MS).toInt()) - 50
+            val gain = recording.gain.getValue("music")
+            val played = FloatArray(scenario.frames) { scenario.apps[0].power[it] * powerOf(gain[it]) }
+            val estimate = recording.steps.filter { it.at >= 40_000 }.mapNotNull { it.primaryEstimate }.average().toFloat()
+            val heldAt = (from until to).map { gain[it].toDouble() }.average().toFloat()
+            val speech = gated(scenario.videos[0].power, from, to)
+            val music = gated(played, from, to)
+            margins += speech - music
+            text.append("%-34s %-22s | %15.1f %6.1f | %27.1f %6.1f | %29.1f %13.1f\n".format(
+                talkName, songName, estimate, speech, song.loudDb + heldAt, music, estimate - (song.loudDb + heldAt), speech - music,
+            ))
+        }
+        text.append("The gated margin runs from %.1f to %.1f dB: %.1f dB between the pair with the most music and the pair with the least.\n".format(margins.min(), margins.max(), margins.max() - margins.min()))
+        File(out, "margins.txt").writeText(text.toString())
     }
 
     /** How the room's level under a speaker moves where the engine's estimate of the speaker settles. */

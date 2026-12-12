@@ -124,6 +124,9 @@ class MusicBalance(
          */
         var pinLoud: Float? = null
 
+        /** [pinLoud] as it was when the offset was last said to be worth saving: not every hundredth of a dB is. */
+        var pinSaved = 0f
+
         /** Whether its next move is the user's own, and so made at once. */
         var jump = false
 
@@ -305,6 +308,7 @@ class MusicBalance(
                         app.offset = (p - m - pin).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB)
                         app.pin = null
                         app.pinLoud = m
+                        app.pinSaved = m
                         changed = true
                     }
                 }
@@ -455,7 +459,10 @@ class MusicBalance(
         if (against != null && now != null && now < against) {
             app.offset = app.offset?.let { (it + (against - now)).coerceIn(MIN_OFFSET_DB, MAX_OFFSET_DB) }
             app.pinLoud = now
-            changed = true
+            if (app.pinSaved - now >= OFFSET_SAVE_DB) {
+                app.pinSaved = now
+                changed = true
+            }
         }
     }
 
@@ -487,6 +494,7 @@ class MusicBalance(
     }
 
     private fun forgetTrack(app: Background) {
+        if (app.pinLoud?.let { it < app.pinSaved } == true) changed = true
         app.pinLoud = null
         app.heard.fill(0f)
         app.heardS = 0f
@@ -582,6 +590,8 @@ class MusicBalance(
                 started()
                 prior = level
             }
+            // The quiet before its first word (see below): nothing is made of it.
+            faint(heardDb) -> Unit
             // Its first seconds: found quickly, the music waits on it. Quickly from afar, that
             // is. Close under what is heard, the estimate goes up no faster than it comes
             // down: it would end on the loudest word of the first sentence otherwise, and
@@ -620,7 +630,7 @@ class MusicBalance(
                 if (primaryQuietMs >= PRIMARY_QUIET_MS) primary = level + (sound - level) * share(dt, PRIMARY_FALL_MS)
             }
         }
-        if (heardDb <= PRIMARY_MIN_DB && acquiredMs < FIRST_MS && faintMs < FAINT_MS) {
+        if (faint(heardDb)) {
             // As faint as sound gets, and nothing else was heard of it yet: the room before a
             // video's first word, far more often than the video. Its first seconds haven't
             // begun: the music waits where it was last held, and how loud the video is, is
@@ -635,6 +645,9 @@ class MusicBalance(
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
     }
+
+    /** Whether [heardDb] is still the quiet before the primary audio's first real sound (see [FAINT_MS]). */
+    private fun faint(heardDb: Float): Boolean = heardDb <= PRIMARY_MIN_DB && acquiredMs < FIRST_MS && faintMs < FAINT_MS
 
     /** What was heard lately in a stretch under the estimate went from [lowerLeast] to [lowerMost]: each gives way slowly, so that it is the last seconds' and not a whole minute's. */
     private fun moves(heardDb: Float, dt: Long) {
@@ -856,6 +869,9 @@ class MusicBalance(
         const val MIN_OFFSET_DB = -40f
         const val MAX_OFFSET_DB = 40f
 
+        /** An offset that creeps (see [hear]) is worth saving again once it has moved this far. */
+        const val OFFSET_SAVE_DB = 0.5f
+
         /**
          * An app that was turned down by hand keeps that relation as its offset when it is at
          * least this far under the primary audio, found over this long of both playing. A
@@ -968,7 +984,7 @@ class MusicBalance(
         const val LOWER_DB = 4f
         const val LOWER_MS = 4_000L
         const val LOWER_FALL_MS = 4_000L
-        const val LOWER_MOVES_DB = 6f
+        const val LOWER_MOVES_DB = 8f
         const val LOWER_SKIP_MS = 600L
         const val LOWER_FORGET_DB_PER_S = 1.5f
 

@@ -143,6 +143,9 @@ internal class Tuning(
     /** Readings from this far under the estimate on pull it down less and less, to nothing at [primaryQuietDb]. */
     var taperFromDb: Float? = null,
 
+    /** For this long after an app's meter went on, a louder reading doesn't take its track's loudness up: its window has only just begun, and what it reads is one beat as often as the music. */
+    var loudAfterMs: Long = 0L,
+
     /** Only a track heard whole moves what an app's tracks are usually like. */
     var usualWholeOnly: Boolean = false,
 
@@ -175,6 +178,7 @@ internal class Tuning(
             earlyMs = 3_000L
             faintDb = primaryMinDb
             faintMs = 15_000L
+            faintFreeze = true
             acquireNearDb = 6f
             acquireNearMs = acquireFallMs
             floorOnPrimary = true
@@ -182,10 +186,10 @@ internal class Tuning(
             coldFloorDb = 0f
             // A quieter video nobody announced, and a room with nobody speaking.
             lowDb = 4f
-            lowSpreadDb = 6f
+            lowSpreadDb = 8f
             unheardDb = primaryQuietDb
             unheardFaint = true
-            unheardSteadyDb = 6f
+            unheardSteadyDb = 8f
             blipHold = true
             // The music's side.
             usualWholeOnly = true
@@ -553,7 +557,7 @@ internal class TunableBalance(
             // Its first sound may be an intro: until more is known, a track is taken to
             // get about as loud as most music does.
             level == null -> app.loud = maxOf(sound, app.known ?: app.usual)
-            sound >= level -> app.loud = level + (sound - level) * share(dt, t.riseMs)
+            sound >= level -> if (app.heardMs >= t.loudAfterMs) app.loud = level + (sound - level) * share(dt, t.riseMs)
             // A track's first half minute is its intro as often as not: it proves nothing yet.
             app.heardWhole < (t.unknownIntroS?.takeIf { app.known == null } ?: t.introS) -> Unit
             else -> {
