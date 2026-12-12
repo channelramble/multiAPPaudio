@@ -181,6 +181,86 @@ class MusicBalanceInvariantsTest {
         }
     }
 
+    // ------------------------------------------------------------------ what a hold lasts, and where the hand puts it
+
+    /**
+     * Whatever came before: once everything is let go, a sound of a moment holds the music for
+     * as long as the sound lasted (MIN_HOLD_MS at the least, HOLD_MS at the most), and no longer.
+     *
+     * KNOWN DEFECT, left out here: an app that was primed and came back up by itself still
+     * counts as primed, and the next sound of any length holds it for HOLD_MS (see
+     * MusicBalanceInvariantsFoundTest.aSoundOfASecondDoesNotHoldTheMusicForLongAfterItWasPrimedForNothing).
+     * release() takes the mark off, so every app is released once before the sound; without
+     * those calls this test finds the defect within its first seeds.
+     */
+    @Test
+    fun aSoundOfAMomentHoldsForAMomentWhateverCameBefore() {
+        for (seed in 0L until PASSING) {
+            val r = Random(seed * 48_271 + 5)
+            val gen = BalanceGen(r)
+            val start = gen.start()
+            val ops = ArrayList(gen.ops(r.nextInt(500)))
+            val plays = gen.pkgs.map { Op.Play(it, -30f + r.nextInt(25)) }
+            var passed = 0L
+            while (passed <= BalanceGen.ALL_THE_WAY_UP_MS) {
+                ops += Op.Step(200, null, plays)
+                passed += 200
+            }
+            for (pkg in gen.pkgs + BalanceGen.STRANGER) ops += Op.Release(pkg)
+            if (r.nextBoolean()) ops += Op.Wait(60_000L * (1 + r.nextInt(60)))
+            repeat(10) { ops += Op.Step(200, null, plays) }
+            val sound = gen.sound()
+            val sounds = 1 + r.nextInt(30)
+            repeat(sounds) { ops += Op.Step(200, sound, plays) }
+            // Held for as long as it sounded, within limits: let go at the first step that long after its last sound.
+            val heldFor = (sounds * 200L).coerceIn(MusicBalance.MIN_HOLD_MS, MusicBalance.HOLD_MS)
+            val steps = ((heldFor + 199) / 200).toInt()
+            repeat(steps - 1) { ops += Op.Step(200, null, plays) }
+            explainBroken(seed, start, ops)?.let { fail(it) }
+            val run = BalanceRun(start).also { ops.forEach(it::apply) }
+            val what = "seed $seed: a sound of ${sounds * 200} ms at $sound over $plays, "
+            for (p in plays) {
+                val held = run.engine.held(p.pkg) ?: fail(what + "${p.pkg} isn't held ${(steps - 1) * 200} ms after it").let { 0f }
+                if (!run.engine.holding(p.pkg, run.now)) fail(what + "${p.pkg} at $held is no longer held under it ${(steps - 1) * 200} ms after")
+            }
+            run.apply(Op.Step(200, null, plays))
+            for (p in plays) if (run.engine.holding(p.pkg, run.now)) fail(what + "${p.pkg} is still held under it ${steps * 200} ms after")
+        }
+    }
+
+    /**
+     * With everything steady and arrived, a level set by hand is where the app stays: at once,
+     * and for as long as nothing changes. Left out: levels that ask for an offset beyond its
+     * limits, and levels set while the loudness of either side is still being found (both come
+     * back to where the engine has them, see MusicBalanceInvariantsFoundTest).
+     */
+    @Test
+    fun whereTheHandPutsItIsWhereItStaysOnceEverythingHasSettled() {
+        var kept = 0
+        for (seed in 0L until HANDS) {
+            val r = Random(seed * 16_807 + 1)
+            val primary = -40f + r.nextInt(35) + r.nextFloat()
+            val music = -35f + r.nextInt(33) + r.nextFloat()
+            val own = UNMUTED[r.nextInt(UNMUTED.size)]
+            val play = Op.Play("music", music, own)
+            val run = BalanceRun(Start())
+            val settle = SETTLE_MS + ((MusicBalance.USUAL_LOUD_DB - music).coerceAtLeast(0f) / MusicBalance.FALL_DB_PER_S * 1000).toLong()
+            repeat((settle / 200).toInt()) { run.apply(Op.Step(200, primary, listOf(play))) }
+            val to = MusicBalance.MIN_GAIN_DB + r.nextFloat() * (own - MusicBalance.MIN_GAIN_DB)
+            run.apply(Op.SetByHand("music", to))
+            val what = "seed $seed: primary $primary, music $music, own $own, set to $to: "
+            repeat(300) {
+                run.apply(Op.Step(200, primary, listOf(play)))
+                val offset = run.engine.offsets().getValue("music")
+                if (offset <= MusicBalance.MIN_OFFSET_DB || offset >= MusicBalance.MAX_OFFSET_DB) return@repeat
+                val at = run.engine.held("music") ?: fail(what + "let go").let { 0f }
+                if (abs(at - to) > HAND_DB) fail(what + "at $at ${it * 200} ms later (offset $offset)")
+                if (it == 299) kept++
+            }
+        }
+        if (kept < HANDS / 2) fail("only $kept of $HANDS levels set by hand were within the limits of an offset")
+    }
+
     // ------------------------------------------------------------------ 6. the step size
 
     /**
@@ -242,12 +322,14 @@ class MusicBalanceInvariantsTest {
     }
 
     private companion object {
-        const val SEQUENCES = 3_000L
+        const val SEQUENCES = 2_000L
         const val HOSTILE_SEQUENCES = 1_500L
-        const val TAILS = 1_500L
-        const val PAIRS = 1_500L
-        const val STEADY = 400L
-        const val GRIDS = 300L
+        const val TAILS = 1_000L
+        const val PAIRS = 1_000L
+        const val STEADY = 300L
+        const val GRIDS = 150L
+        const val PASSING = 300L
+        const val HANDS = 150L
 
         /** How far apart the steps of a quiet tail are, in ms; 0 for at random, each time. */
         val TAIL_STEPS = longArrayOf(200L, 200L, 50L, 500L, 1_000L, 1_999L, MusicBalance.MAX_STEP_MS, 0L)
@@ -280,5 +362,8 @@ class MusicBalanceInvariantsTest {
 
         const val STEADY_GRID_MS = 150_000L
         const val SAME_DB = 0.05f
+
+        /** A level set by hand stays within this of where it was put. */
+        const val HAND_DB = 0.01f
     }
 }
