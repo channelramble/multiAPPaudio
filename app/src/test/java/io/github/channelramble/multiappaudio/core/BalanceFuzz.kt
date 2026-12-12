@@ -21,7 +21,7 @@ import kotlin.math.min
 /** One call into MusicBalance, or something that happens around it. Times are relative, so a sequence stays valid when calls are cut out of it. */
 internal sealed interface Op {
 
-    /** One background app in a step: see MusicBalance.Sound. */
+    /** One background app in a step: see MutantBalance.Sound. */
     data class Play(val pkg: String, val level: Float?, val own: Float = 0f, val measured: Boolean = true)
 
     /** [after] ms after the last call, a step with [apps] playing and [primary] read from everything else. */
@@ -59,6 +59,12 @@ internal sealed interface Op {
 
     /** Hostile only: the clock is somewhere else from now on. */
     data class ClockSet(val now: Long) : Op
+
+    /**
+     * From here on the readings of [pkgs] are [db] louder wherever they sound, in the second of
+     * two runs of the same sequence (see [pairBroken]); nothing in the first.
+     */
+    data class Louder(val pkgs: Set<String>, val db: Float) : Op
 }
 
 /** What an engine is built from, and when its first call comes. */
@@ -88,13 +94,14 @@ internal object Rule {
     const val TRACK = "7 what trackChanged returns"
     const val RESTART = "9 a restart holds the same apps at the same gains"
     const val RETURNED = "10 a step returns exactly where each app in it is held"
-    const val BEGINS = "11 a hold only begins under primary audio heard within HOLD_MS, for an app that has sounded and has an offset"
+    const val BEGINS = "11 a hold only begins under primary audio heard within HOLD_MS, for an app whose loudness is known and that has an offset"
     const val KEPT = "12 a held app isn't let go within MIN_HOLD_MS of the primary's last sound"
     const val FRAME = "13 a call changes nothing but what it says it changes"
     const val CHANGED = "14 an offset that changed is flagged to be saved"
     const val UNDER_LAST = "15 an app is never held below where it was last held under something"
     const val HURRY = "16 hurry means a sounding app is held"
     const val TEXT = "17 the summary has a line for each app and one for the primary, in order"
+    const val LOUDER = "4a louder readings never give a higher hold"
 }
 
 /**
@@ -105,9 +112,15 @@ internal object Rule {
  * whatever comes in are checked: nothing throws, and the views of what is held agree.
  * [volumes]: what is held is also put on through an AppVolumes after every step.
  */
-internal class BalanceRun(start: Start, private val strict: Boolean = true, volumes: Boolean = false) {
+internal class BalanceRun(
+    start: Start, private val strict: Boolean = true, volumes: Boolean = false,
+    /** How often each thing worth reaching was reached, by name: says how deep the sequences get. */
+    private val seen: MutableMap<String, Int>? = null,
+    /** Whether this is the second of two runs of one sequence, the one [Op.Louder] makes louder. */
+    private val twin: Boolean = false,
+) {
 
-    var engine = MusicBalance(start.offsets, start.last, start.held)
+    var engine = MutantBalance(start.offsets, start.last, start.held)
         private set
     var now = start.at
         private set
@@ -125,7 +138,12 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
     /** Reset while held (resetOffset) and not stepped since: their next move is made at once. */
     private val jumps = HashSet<String>()
 
-    /** The apps that have sounded since this engine was built. */
+    /**
+     * The apps whose loudness the engine has something to go by: they have sounded since it was
+     * built, or one of their tracks came with how loud it got the last time. (Stated as "has
+     * sounded" at first: that was too strong. A known track is held from its first second, which
+     * as a rule comes before its first reading.)
+     */
     private val sounded = HashSet<String>()
 
     private val trackKey = HashMap<String, String?>()
@@ -142,6 +160,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
     private var wasLast: Map<String, Float> = emptyMap()
     private var calls = 0
     private val probe = if (volumes) VolumesProbe() else null
+    private var louder: Op.Louder? = null
 
     /** How many restarts found an app on its way back up, which a restart puts back down (see the tests). */
     var restartsOnTheWayUp = 0
@@ -156,6 +175,10 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
 
     private inline fun need(ok: Boolean, rule: String, detail: () -> String) {
         if (!ok) throw Broken(rule, detail())
+    }
+
+    private fun saw(what: String) {
+        if (seen != null) seen[what] = (seen[what] ?: 0) + 1
     }
 
     /** Makes one call and checks the rules. Throws [Broken]. */
@@ -174,12 +197,14 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
             is Op.Step -> step(op)
             is Op.Wait -> now += op.ms
             is Op.ClockSet -> now = op.now
+            is Op.Louder -> if (twin) louder = op
             is Op.Prime -> {
                 engine.prime(op.pkgs)
                 freed -= op.pkgs.toSet()
                 settle()
                 if (strict) {
                     val moved = op.pkgs.filter { it in known && wasHolds[it] == null && wasOffsets[it] != null && wasLast[it] != null }
+                    if (moved.isNotEmpty()) saw("an app primed where it was last held")
                     for (pkg in moved) need(same(holds[pkg], wasLast[pkg]), Rule.FRAME) { "primed, $pkg is at ${holds[pkg]}, last held at ${wasLast[pkg]}" }
                     unchanged("prime", holdsBut = moved)
                 }
@@ -203,6 +228,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
                 known += op.pkg
                 freed -= op.pkg
                 settle()
+                saw(if (wasHolds[op.pkg] != null) "a held app set by hand" else "an app at its own level set by hand")
                 if (strict) {
                     val gain = op.gain.coerceIn(MusicBalance.MIN_GAIN_DB, MusicBalance.MAX_GAIN_DB)
                     need(same(holds[op.pkg], gain), Rule.FRAME) { "set by hand to ${op.gain}, ${op.pkg} is at ${holds[op.pkg]}" }
@@ -215,6 +241,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
                 known += op.pkg
                 settle()
                 if (holds[op.pkg] != null) jumps += op.pkg
+                if (holds[op.pkg] != null) saw("a held app's offset reset")
                 if (strict) {
                     need(offsets[op.pkg] == MusicBalance.DEFAULT_OFFSET_DB, Rule.FRAME) { "reset, the offset of ${op.pkg} is ${offsets[op.pkg]}" }
                     unchanged("resetOffset", offsetsBut = listOf(op.pkg))
@@ -269,29 +296,40 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
         }
     }
 
-    private fun step(op: Op.Step) {
+    private fun step(asGiven: Op.Step) {
+        val more = louder
+        val op = if (more == null) asGiven else asGiven.copy(
+            apps = asGiven.apps.map {
+                if (it.pkg in more.pkgs && it.level != null && it.level > MusicBalance.GATE_DB) it.copy(level = it.level + more.db) else it
+            },
+        )
         now += op.after
         val running = lastStepAt != NEVER && now - lastStepAt in 0..MusicBalance.MAX_STEP_MS
         val dt = if (running) now - lastStepAt else 0L
         lastStepAt = now
-        val background = LinkedHashMap<String, MusicBalance.Sound>()
+        val background = LinkedHashMap<String, MutantBalance.Sound>()
         for (p in op.apps) {
-            background[p.pkg] = MusicBalance.Sound(p.level, p.own, p.measured)
+            background[p.pkg] = MutantBalance.Sound(p.level, p.own, p.measured)
             known += p.pkg
             own[p.pkg] = p.own
         }
         val gains = engine.step(now, background, op.primary)
         if (op.primary != null && op.primary > MusicBalance.PRIMARY_GATE_DB) freed.clear()
-        settle()
-        need(gains.keys == background.keys, Rule.RETURNED) { "a step with ${background.keys} returned ${gains.keys}" }
         for (p in op.apps) {
-            val gain = gains[p.pkg]
-            need(same(gain, holds[p.pkg]), Rule.RETURNED) { "the step returned $gain for ${p.pkg}, which is held at ${holds[p.pkg]}" }
             if (p.level != null && p.level > MusicBalance.GATE_DB) {
                 sounded += p.pkg
                 trackHeardMs[p.pkg] = (trackHeardMs[p.pkg] ?: 0L) + dt
             }
         }
+        settle()
+        need(gains.keys == background.keys, Rule.RETURNED) { "a step with ${background.keys} returned ${gains.keys}" }
+        for (p in op.apps) {
+            val gain = gains[p.pkg]
+            need(same(gain, holds[p.pkg]), Rule.RETURNED) { "the step returned $gain for ${p.pkg}, which is held at ${holds[p.pkg]}" }
+        }
+        saw("steps")
+        if (holds.isNotEmpty()) saw("steps with something held")
+        if (engine.hurry) saw("steps that ask for the next one soon")
         // Out of the step, or let go: no move at once is owed any more.
         val jumped = jumps.filterTo(HashSet()) { it in background }
         jumps.removeAll { it in background || holds[it] == null }
@@ -302,6 +340,25 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
             val was = wasHolds[p.pkg]
             val sounding = p.level != null && p.level > MusicBalance.GATE_DB
             val what = "${p.pkg} (own ${p.own}, level ${p.level}, was at $was, $dt ms on)"
+            if (seen != null) {
+                if (was == null && gain != null) saw("a hold begun in a step")
+                if (was != null && gain == null) saw("a hold ended in a step")
+                if (was != null && gain != null && gain < was - 3f) saw("a hold taken down by more than 3 dB in a step")
+                if (gain != null && p.own <= AppVolumes.MIN_DB) saw("a muted app held")
+                if (gain != null && !p.measured) saw("an unmeasured app held")
+                if (was != null && was > p.own && p.own > AppVolumes.MIN_DB) saw("a step that finds an app held above its own level")
+                if (p.pkg in jumped) saw("a move made at once after a reset")
+                val offset = offsets[p.pkg]
+                if (offset != null && offset != wasOffsets[p.pkg]) {
+                    saw(
+                        when {
+                            offset == MusicBalance.DEFAULT_OFFSET_DB -> "an offset set to the default"
+                            p.own < 0f && wasOffsets[p.pkg] == null -> "an offset taken from how the app was turned down by hand"
+                            else -> "an offset taken from a level set by hand"
+                        },
+                    )
+                }
+            }
             if (p.own > AppVolumes.MIN_DB && gain != null) {
                 // 2a. Held above its own level on the way in (set there by hand, or its own
                 // level was lowered since): it comes down, as fast as anything does.
@@ -327,7 +384,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
             }
             if (was == null && gain != null) {
                 need(engine.heardWithin(now, MusicBalance.HOLD_MS), Rule.BEGINS) { "$what is held at $gain with nothing heard" }
-                need(p.pkg in sounded, Rule.BEGINS) { "$what is held at $gain and has never sounded" }
+                need(p.pkg in sounded, Rule.BEGINS) { "$what is held at $gain, and nothing is known of how loud it is" }
                 need(offsets[p.pkg] != null, Rule.BEGINS) { "$what is held at $gain and has no offset" }
             }
             if (was != null && gain == null) {
@@ -364,11 +421,13 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
                         "trackSoFar said ${soFar.show()}, trackChanged returned ${ended.show()}"
                     }
                     learned(op.pkg, ended, "trackChanged")
+                    saw(if (ended.whole) "a track learned whole" else "a track learned in part")
                 }
             }
             trackKey[op.pkg] = op.key
             trackLength[op.pkg] = length
             trackHeardMs[op.pkg] = 0L
+            if (op.known != null && op.known.isFinite()) sounded += op.pkg
         }
         settle()
         if (!strict) return
@@ -384,7 +443,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
     }
 
     /** What is said to have been heard of [pkg]'s track. */
-    private fun learned(pkg: String, heard: MusicBalance.Learned, from: String) {
+    private fun learned(pkg: String, heard: MutantBalance.Learned, from: String) {
         val what = "$from for $pkg gave ${heard.show()}"
         need(heard.loudDb.isFinite(), Rule.TRACK) { what }
         need(heard.loudDb in MusicBalance.HEARD_MIN_DB..LOUDEST_LEARNED_DB, Rule.TRACK) { what }
@@ -401,7 +460,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
         val savedOffsets = engine.offsets()
         val savedLast = engine.last()
         val savedHolds = engine.holds()
-        val fresh = MusicBalance(savedOffsets, savedLast, savedHolds.keys)
+        val fresh = MutantBalance(savedOffsets, savedLast, savedHolds.keys)
         if (strict) {
             need(fresh.holds().keys == savedHolds.keys, Rule.RESTART) { "held ${savedHolds.keys} before, ${fresh.holds().keys} after" }
             for ((pkg, gain) in savedHolds) {
@@ -410,6 +469,7 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
                 val to = fresh.held(pkg)
                 need(same(to, savedLast[pkg]) && to != null && to <= gain, Rule.RESTART) { "$pkg was at $gain (last ${savedLast[pkg]}) before, at $to after" }
                 if (to != null && to < gain) restartsOnTheWayUp++
+                saw(if (to != null && to < gain) "a restart that finds an app on its way back up" else "a restart that finds an app held")
             }
             need(fresh.last() == savedLast, Rule.RESTART) { "last was $savedLast before, ${fresh.last()} after" }
             // An offset of exactly the first test builds' default is taken for theirs (see the tests).
@@ -519,9 +579,11 @@ internal class BalanceRun(start: Start, private val strict: Boolean = true, volu
  * The first rule [ops] break on an engine built from [start], or null. The error says after
  * which call ([Broken.at]).
  */
-internal fun firstBroken(start: Start, ops: List<Op>, strict: Boolean = true, volumes: Boolean = false): Broken? {
+internal fun firstBroken(
+    start: Start, ops: List<Op>, strict: Boolean = true, volumes: Boolean = false, seen: MutableMap<String, Int>? = null,
+): Broken? {
     val run = try {
-        BalanceRun(start, strict, volumes)
+        BalanceRun(start, strict, volumes, seen)
     } catch (b: Broken) {
         return Broken(b.rule, b.detail, -1)
     } catch (t: Throwable) {
@@ -535,6 +597,57 @@ internal fun firstBroken(start: Start, ops: List<Op>, strict: Boolean = true, vo
         }
     }
     return null
+}
+
+/**
+ * Runs [ops] twice from [start], the second time with the readings [Op.Louder] names louder
+ * from there on, and compares what is heard of each app in every step after that: the one with
+ * the louder readings must never be held higher. Returns the first step where it is, or the
+ * first rule either run breaks, or null.
+ */
+internal fun pairBroken(start: Start, ops: List<Op>): Broken? {
+    val first: BalanceRun
+    val second: BalanceRun
+    try {
+        first = BalanceRun(start)
+        second = BalanceRun(start, twin = true)
+    } catch (b: Broken) {
+        return Broken(b.rule, b.detail, -1)
+    }
+    var apart = false
+    for ((i, op) in ops.withIndex()) {
+        try {
+            first.apply(op)
+            second.apply(op)
+        } catch (b: Broken) {
+            return Broken(b.rule, b.detail, i)
+        }
+        if (op is Op.Louder) apart = true
+        if (!apart || op !is Op.Step) continue
+        for (p in op.apps) {
+            if (p.own <= AppVolumes.MIN_DB) continue
+            val quieter = min(first.engine.held(p.pkg) ?: p.own, p.own)
+            val louder = min(second.engine.held(p.pkg) ?: p.own, p.own)
+            if (louder > quieter + BalanceRun.EPS) {
+                return Broken(Rule.LOUDER, "${p.pkg} (own ${p.own}) plays at $quieter, and at $louder with louder readings", i)
+            }
+        }
+    }
+    return null
+}
+
+/** [pairBroken], explained like [explainBroken]. */
+internal fun explainPairBroken(seed: Long, start: Start, ops: List<Op>): String? {
+    val broken = pairBroken(start, ops) ?: return null
+    val prefix = ops.subList(0, broken.at + 1)
+    val short = shrink(prefix) { pairBroken(start, it)?.rule == broken.rule }
+    val again = pairBroken(start, short)
+    return buildString {
+        append("seed $seed, call ${broken.at + 1} of ${ops.size} breaks \"${broken.rule}\": ${broken.detail}\n")
+        append("Shortest sequence found that breaks it (${short.size} calls; there: ${again?.detail}):\n")
+        append("  $start\n")
+        for ((i, op) in short.withIndex()) append("  ${i + 1}. ${op.show()}\n")
+    }
 }
 
 /**
@@ -567,8 +680,10 @@ internal fun shrink(ops: List<Op>, budget: Int = 3_000, fails: (List<Op>) -> Boo
  * Runs [ops] from [start]; if a rule breaks, says which, for which [seed], and the shortest
  * sequence found that breaks the same rule. Null when every rule holds.
  */
-internal fun explainBroken(seed: Long, start: Start, ops: List<Op>, strict: Boolean = true, volumes: Boolean = false): String? {
-    val broken = firstBroken(start, ops, strict, volumes) ?: return null
+internal fun explainBroken(
+    seed: Long, start: Start, ops: List<Op>, strict: Boolean = true, volumes: Boolean = false, seen: MutableMap<String, Int>? = null,
+): String? {
+    val broken = firstBroken(start, ops, strict, volumes, seen) ?: return null
     val prefix = ops.subList(0, broken.at + 1)
     val short = shrink(prefix) { firstBroken(start, it, strict, volumes)?.rule == broken.rule }
     val again = firstBroken(start, short, strict, volumes)
@@ -588,7 +703,7 @@ internal fun Float?.show(): String = when {
     else -> "${this}f"
 }
 
-internal fun MusicBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
+internal fun MutantBalance.Learned.show(): String = "Learned($key, $loudDb dB, whole = $whole)"
 
 internal fun Op.show(): String = when (this) {
     is Op.Step -> "step +$after ms, primary ${primary.show()}" + apps.joinToString("") {
@@ -596,6 +711,7 @@ internal fun Op.show(): String = when (this) {
     }
     is Op.Wait -> "wait $ms ms"
     is Op.ClockSet -> "the clock is at $now"
+    is Op.Louder -> "from here on $pkgs read $db dB louder in the second run"
     is Op.Prime -> "prime($pkgs)"
     Op.PrimaryStarted -> "primaryStarted()"
     Op.ForgetPrimary -> "forgetPrimary(now)"
@@ -770,6 +886,64 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
 
     fun next(): Op = if (r.nextFloat() < events) event() else step()
 
+    /** A step [after] ms on, of the same run of steps. */
+    fun soon(): Long = if (r.nextInt(5) == 0) 50L else 200L
+
+    /** A primary reading that is sound. */
+    fun sound(): Float = when (r.nextInt(8)) {
+        0 -> pick(SOUND_EDGES)
+        1 -> between(-64f, 3f)
+        else -> between(-40f, -8f)
+    }
+
+    /** A call that sets nothing by hand and starts nothing from what was saved. */
+    private fun aside(): Op {
+        val pkg = app()
+        return when (r.nextInt(10)) {
+            0 -> Op.PrimaryStarted
+            1 -> Op.Release(pkg)
+            2 -> if (r.nextInt(4) == 0) Op.ReleaseAll else Op.TrackSoFar(pkg)
+            3 -> Op.ResetOffset(pkg)
+            4, 5, 6 -> Op.TrackChanged(pkg, key(), knownLoud(), length())
+            7 -> Op.Saved
+            else -> Op.Ask(r.nextInt(8), pkg, ASK_AT[r.nextInt(SANE_ASKS)], ASK_AT[r.nextInt(ASK_AT.size)])
+        }
+    }
+
+    /**
+     * One run of steps, none further apart than a step ever is, with the primary sounding for
+     * a while and silent for a while by turns: silent either too briefly for anything to be
+     * let go (under [MusicBalance.MIN_HOLD_MS]) or for so long that everything has come all the
+     * way back up ([ALL_THE_WAY_UP_MS]). So the primary never comes back to find an app half
+     * way up (see [pairBroken] for why that matters there).
+     */
+    fun session(count: Int): List<Op> {
+        val ops = ArrayList<Op>(count)
+        var sounding = r.nextBoolean()
+        var left = 0L
+        var level = sound()
+        while (ops.size < count) {
+            if (left <= 0) {
+                sounding = !sounding
+                left = when {
+                    sounding -> 1_000L + r.nextInt(60_000)
+                    r.nextBoolean() -> 200L + r.nextInt(1_600)
+                    else -> ALL_THE_WAY_UP_MS + r.nextInt(20_000)
+                }
+                if (sounding) level = sound()
+            }
+            if (r.nextFloat() < events) {
+                ops += aside()
+                continue
+            }
+            if (sounding && r.nextFloat() < churn) level = sound()
+            val after = soon()
+            ops += step(after).copy(primary = if (sounding) level else null)
+            left -= after
+        }
+        return ops
+    }
+
     fun ops(count: Int): List<Op> = ArrayList<Op>(count).also { while (it.size < count) it += next() }
 
     companion object {
@@ -795,6 +969,14 @@ internal class BalanceGen(private val r: Random, private val wild: Boolean = fal
             -64.9f, -65.1f, -60f, MusicBalance.PRIMARY_MIN_DB, -44.9f, -45.1f,
         )
         private val EXTREMES = floatArrayOf(-200f, 0f, 20f, -95f, 3f, -0f)
+        private val SOUND_EDGES = floatArrayOf(Math.nextUp(MusicBalance.PRIMARY_GATE_DB), -64.9f, -60f, MusicBalance.PRIMARY_MIN_DB, 0f, 20f)
+
+        /**
+         * After this long without the primary, with steps going on, nothing is held any more:
+         * the longest it is held for, and the longest way back up at the speed of that.
+         */
+        const val ALL_THE_WAY_UP_MS = MusicBalance.HOLD_MS + MusicBalance.GRACE_MS +
+            ((MusicBalance.MAX_GAIN_DB - MusicBalance.MIN_GAIN_DB) / MusicBalance.RELEASE_DB_PER_S * 1000).toLong() + 2_000L
 
         /** Readings that are no sound, said oddly. */
         private val NO_SOUND = floatArrayOf(Float.NaN, Float.NEGATIVE_INFINITY, -Float.MAX_VALUE)
