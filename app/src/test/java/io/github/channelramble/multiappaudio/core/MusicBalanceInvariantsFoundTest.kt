@@ -191,7 +191,6 @@ class MusicBalanceInvariantsFoundTest {
      * comes down: 13 dB too quiet an hour later, where an app that names its tracks, or one
      * with no silences, is back after three to four minutes.
      */
-    @Ignore("defect: with a silence every half minute or less, an unnamed app's loudness never comes down")
     @Test
     fun withSilencesInItAnAppThatDoesNotNameItsTracksComesBackUpToo() {
         val balance = held()
@@ -267,7 +266,7 @@ class MusicBalanceInvariantsFoundTest {
         balance.play(2_000, music = -14f)
         balance.play(60_000, music = -14f, video = -8f)
         balance.setByHand("music", 0f)
-        balance.play(2_000, music = -14f, video = -8f)
+        balance.play(12_000, music = -14f, video = -8f)
         assertEquals(mapOf("music" to 6f), balance.offsets())
         assertEquals(balance.offsets(), MusicBalance(balance.offsets(), balance.last(), balance.holds().keys).offsets())
     }

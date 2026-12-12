@@ -193,6 +193,9 @@ class MusicBalance(
     private var lowerMost = Float.NEGATIVE_INFINITY
     private var lowerLeast = Float.POSITIVE_INFINITY
 
+    /** For how much longer louder primary audio is caught up with quickly (see [setByHand]). */
+    private var catchUpMs = 0L
+
     /** How long primary audio has sounded since the background was last let go: decides [holdMs]. */
     private var soundedMs = 0L
 
@@ -344,8 +347,14 @@ class MusicBalance(
                 // relation the user wants, so it is taken as it is, once it can be told.
                 sounding && primarySounds && settled -> {
                     app.adoptMs += dt
-                    if (app.adoptMs >= ADOPT_MS) {
-                        val found = p - m - own
+                    val found = p - m - own
+                    if (found < MIN_ADOPT_DB - ADOPT_SURE_DB) {
+                        // Even turned down as it is, it is as loud as the other sound or
+                        // louder: no relation worth keeping, and no need to listen for ten
+                        // seconds to say so while it plays over it.
+                        app.offset = DEFAULT_OFFSET_DB
+                        changed = true
+                    } else if (app.adoptMs >= ADOPT_MS) {
                         app.offset = if (found >= MIN_ADOPT_DB) found.coerceAtMost(MAX_OFFSET_DB) else DEFAULT_OFFSET_DB
                         changed = true
                     }
@@ -666,6 +675,12 @@ class MusicBalance(
             // the music with it, too loud until the slow way down has put that right.
             acquiredMs < ACQUIRE_MS ->
                 primary = level + (sound - level) * share(dt, if (sound - level > ACQUIRE_NEAR_DB) ACQUIRE_RISE_MS else ACQUIRE_FALL_MS)
+            // Louder than it was taken to be when a level was set by hand a moment ago.
+            catchUpMs > 0 && sound > level -> {
+                primary = level + (sound - level) * share(dt, ACQUIRE_RISE_MS)
+                primaryQuietMs = 0
+                notLower()
+            }
             sound >= level -> {
                 primary = level + (sound - level) * share(dt, PRIMARY_RISE_MS)
                 primaryQuietMs = 0
@@ -710,6 +725,7 @@ class MusicBalance(
             acquiredMs = (acquiredMs + dt).coerceAtMost(ACQUIRE_MS)
             startedMs = (startedMs + dt).coerceAtMost(EARLY_MS)
         }
+        catchUpMs = (catchUpMs - dt).coerceAtLeast(0)
         soundedMs = (soundedMs + dt).coerceAtMost(HOLD_MS)
         heardAt = now
     }
@@ -746,6 +762,7 @@ class MusicBalance(
     private fun started() {
         prior = primary
         notLower()
+        catchUpMs = 0
         acquiredMs = 0
         startedMs = 0
         faintMs = 0
@@ -765,6 +782,7 @@ class MusicBalance(
         primary = null
         prior = null
         pending = false
+        catchUpMs = 0
         notLower()
         primaryQuietMs = 0
         acquiredMs = 0
@@ -781,6 +799,15 @@ class MusicBalance(
      * second doesn't keep the music down for half a minute.
      */
     private fun holdMs(): Long = soundedMs.coerceIn(MIN_HOLD_MS, HOLD_MS)
+
+    /**
+     * No other app has a player any more, not even a paused one: nothing is about to play on.
+     * What is held under the last sound stays held for [GONE_HOLD_MS] of quiet at the most,
+     * not for the half minute that a pause is given.
+     */
+    fun primaryGone() {
+        soundedMs = soundedMs.coerceAtMost(GONE_HOLD_MS)
+    }
 
     private fun towards(from: Float, to: Float, dt: Long): Float {
         val most = (if (to < from) DOWN_DB_PER_S else UP_DB_PER_S) * dt / 1000f
@@ -872,11 +899,11 @@ class MusicBalance(
             p != null && m != null -> setOffset(app, p - m - gain)
         }
         // The primary audio has just got louder than it is taken to be (the estimate follows
-        // slowly): the user set this against what they hear now, so how loud that is, is
-        // found quickly again before the level becomes an offset. Otherwise the music would
+        // slowly): the user set this against what they hear now, so the estimate catches up
+        // with that quickly before the level becomes an offset. Otherwise the music would
         // climb by the difference over the next half minute.
         val sound = lastSound
-        if (p != null && sound != null && heardAt != NEVER && heardAt == lastAt && sound > p + REACQUIRE_DB) acquiredMs = 0
+        if (p != null && sound != null && heardAt != NEVER && heardAt == lastAt && sound > p + CATCH_UP_DB) catchUpMs = CATCH_UP_MS
         app.handLoud = null
         app.pinnedMs = 0
         app.pin = gain
@@ -1033,8 +1060,13 @@ class MusicBalance(
         const val MIN_OFFSET_DB = -60f
         const val MAX_OFFSET_DB = 100f
 
-        /** Sound at the last step this far above what the primary audio is taken to be, and a level set by hand has its loudness found anew (see [setByHand]). */
-        private const val REACQUIRE_DB = 4f
+        /**
+         * Sound at the last step this far above what the primary audio is taken to be, and a
+         * level set by hand has the estimate follow louder sound for this long as quickly as
+         * in a video's first seconds (see [setByHand]).
+         */
+        private const val CATCH_UP_DB = 4f
+        private const val CATCH_UP_MS = 1_500L
 
         /** The loudest a background app's reading is taken to be. */
         private const val LOUDEST_DB = 6f
@@ -1047,11 +1079,13 @@ class MusicBalance(
 
         /**
          * An app that was turned down by hand keeps that relation as its offset when it is at
-         * least this far under the primary audio, found over this long of both playing. A
+         * least this far under the primary audio, found over this long of both playing; one
+         * that is [ADOPT_SURE_DB] or more short of that needs no such time to be told. A
          * level set by hand while it is held takes as long to become its offset.
          */
         const val MIN_ADOPT_DB = 3f
         const val ADOPT_MS = 10_000L
+        const val ADOPT_SURE_DB = 3f
 
         /** How long both have to have sounded before their loudness is taken for what it is. */
         const val SETTLE_MS = 1_500L
@@ -1175,9 +1209,10 @@ class MusicBalance(
         const val EARLY_DROP_DB = 6f
         const val FIRST_ANCHOR_DB = 12f
 
-        /** How long the background stays held after the primary audio's last sound (see [holdMs]). */
+        /** How long the background stays held after the primary audio's last sound (see [holdMs]); and the most once the other app's player is gone altogether. */
         const val MIN_HOLD_MS = 2_500L
         const val HOLD_MS = 30_000L
+        const val GONE_HOLD_MS = 10_000L
 
         /** How long what was held when the steps began stays held without the primary being heard. */
         const val GRACE_MS = 3_000L

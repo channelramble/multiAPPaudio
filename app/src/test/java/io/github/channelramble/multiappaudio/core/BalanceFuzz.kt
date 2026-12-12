@@ -35,6 +35,8 @@ internal sealed interface Op {
 
     data object PrimaryStarted : Op
 
+    data object PrimaryGone : Op
+
     data object ForgetPrimary : Op
 
     data class SetByHand(val pkg: String, val gain: Float) : Op
@@ -232,6 +234,11 @@ internal class BalanceRun(
                 settle()
                 if (strict) unchanged("primaryStarted")
             }
+            Op.PrimaryGone -> {
+                engine.primaryGone()
+                settle()
+                if (strict) unchanged("primaryGone")
+            }
             Op.ForgetPrimary -> {
                 engine.forgetPrimary(now)
                 settle()
@@ -256,6 +263,7 @@ internal class BalanceRun(
                     need(same(last[op.pkg], gain), Rule.FRAME) { "set by hand to ${op.gain}, ${op.pkg} was last held at ${last[op.pkg]}" }
                     // How far under that is, is an offset at once, as well as it can be told.
                     unchanged("setByHand", holdsBut = listOf(op.pkg), offsetsBut = listOf(op.pkg), lastBut = listOf(op.pkg))
+                    if (!same(offsets[op.pkg], wasOffsets[op.pkg])) saw("an offset taken from a level set by hand")
                 }
             }
             is Op.SetForNow -> {
@@ -796,6 +804,7 @@ internal fun Op.show(): String = when (this) {
     is Op.Louder -> "from here on $pkgs read $db dB louder in the second run"
     is Op.Prime -> "prime($pkgs)"
     Op.PrimaryStarted -> "primaryStarted()"
+    Op.PrimaryGone -> "primaryGone()"
     Op.ForgetPrimary -> "forgetPrimary(now)"
     is Op.SetByHand -> "setByHand($pkg, ${gain.show()})"
     is Op.SetForNow -> "setForNow($pkg, ${gain.show()})"
@@ -971,7 +980,8 @@ internal class BalanceGen(private val r: Random, wild: Boolean = false, private 
     fun event(): Op {
         val pkg = app()
         if (wild && clocks && r.nextInt(12) == 0) return Op.ClockSet(CLOCKS[r.nextInt(CLOCKS.size)])
-        return when (r.nextInt(23)) {
+        return when (r.nextInt(24)) {
+            23 -> Op.PrimaryGone
             18 -> Op.SetForNow(pkg, handGain())
             19, 20 -> Op.BeginHand(pkg)
             21 -> Op.UndoHand(pkg)
