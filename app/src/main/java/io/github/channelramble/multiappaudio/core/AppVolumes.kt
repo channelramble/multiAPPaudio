@@ -722,7 +722,12 @@ class AppVolumes(
 
         // Rounded, not truncated: percentToDb(70) comes back as 69.99...
         fun dbToPercent(db: Float): Int =
-            if (db <= MIN_DB || db.isNaN()) 0 else (100 * 10.0.pow(db / 20.0)).roundToInt().coerceIn(0, MAX_PERCENT)
+            when {
+                // No number is no adjustment: 100%, the level nothing was done to.
+                db.isNaN() -> 100
+                db <= MIN_DB -> 0
+                else -> (100 * 10.0.pow(db / 20.0)).roundToInt().coerceIn(0, MAX_PERCENT)
+            }
 
         /**
          * The next - / + level from [current]: the neighbouring multiple of [step] (so 67% goes to

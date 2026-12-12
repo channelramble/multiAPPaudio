@@ -66,7 +66,6 @@ class MusicBalanceInvariantsFoundTest {
      * above where it was put, within half a minute. Set 2 s after the change it is 8 dB, after
      * 6 s 5.4 dB, after 15 s 2.2 dB.
      */
-    @Ignore("defect: a level set by hand creeps up while the primary's loudness is still being found")
     @Test
     fun setByHandJustAfterTheVideoGotLouderItStaysWhereItWasPut() {
         val balance = held()
@@ -82,7 +81,6 @@ class MusicBalanceInvariantsFoundTest {
      * guess comes down: from the 25% the user chose to 100% (its own level) in a little over
      * three minutes.
      */
-    @Ignore("defect: a level set by hand during a quiet track that was never heard creeps up to the app's own level")
     @Test
     fun setByHandDuringAQuietTrackItStaysWhereItWasPut() {
         val balance = MusicBalance()
@@ -101,7 +99,6 @@ class MusicBalanceInvariantsFoundTest {
      * hand moved it, and wins over the hand: from -30 dB up to -23.4 dB in under five seconds,
      * then back down at once.
      */
-    @Ignore("defect: a level set by hand in a video's first seconds drifts up towards where the app was held before")
     @Test
     fun setByHandInAVideosFirstSecondsItStaysWhereItWasPut() {
         val balance = MusicBalance(offsets = mapOf("music" to 8f))
@@ -122,7 +119,6 @@ class MusicBalanceInvariantsFoundTest {
      * (At the other end, MIN_OFFSET_DB brings a level set high back down at once: a song at
      * -8 dB under a video at -35 dB can't be put above 18%. That way is the safe one.)
      */
-    @Ignore("defect: a level set by hand below what MAX_OFFSET_DB allows comes back up")
     @Test
     fun setByHandToOnePercentItStaysThere() {
         val balance = MusicBalance()
@@ -143,7 +139,6 @@ class MusicBalanceInvariantsFoundTest {
      * sound of any length. (MusicBalanceTest.aShortSoundDoesNotKeepTheMusicDownForLong, with a
      * prime before it.)
      */
-    @Ignore("defect: after prime() and a way back up, the next short sound holds the music for HOLD_MS")
     @Test
     fun aSoundOfASecondDoesNotHoldTheMusicForLongAfterItWasPrimedForNothing() {
         val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f))
@@ -163,7 +158,6 @@ class MusicBalanceInvariantsFoundTest {
      * as long as the last one hasn't run out, so with bursts less than GRACE_MS apart it never
      * does. (MusicBalanceTest.anAppThatPlaysInBurstsIsLetGoAllTheSame has 10 s between them.)
      */
-    @Ignore("defect: with bursts of steps 2 to 3 s apart the moment of grace is given again every time, and the app is never let go")
     @Test
     fun anAppThatPlaysInBurstsAFewSecondsApartIsLetGoAllTheSame() {
         val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
@@ -179,7 +173,6 @@ class MusicBalanceInvariantsFoundTest {
      * counts the time between two steps of one run (MAX_STEP_MS), and the first step of a run
      * stands for none.
      */
-    @Ignore("defect: an app that plays for one step at a time is never let go")
     @Test
     fun anAppThatPlaysForAMomentAtATimeIsLetGoAllTheSame() {
         val balance = MusicBalance(offsets = mapOf("music" to 8f), last = mapOf("music" to -14f), held = setOf("music"))
@@ -198,7 +191,7 @@ class MusicBalanceInvariantsFoundTest {
      * comes down: 13 dB too quiet an hour later, where an app that names its tracks, or one
      * with no silences, is back after three to four minutes.
      */
-    @Ignore("defect: with a silence every half minute or less, an unnamed app's loudness never comes down again")
+    @Ignore("defect: with a silence every half minute or less, an unnamed app's loudness never comes down")
     @Test
     fun withSilencesInItAnAppThatDoesNotNameItsTracksComesBackUpToo() {
         val balance = held()
@@ -236,7 +229,6 @@ class MusicBalanceInvariantsFoundTest {
      * sound of anything, so this is the video that starts within those), and then "waits where
      * it is" through the video's first half second: 6.4 dB too loud for 0.6 s here.
      */
-    @Ignore("defect: prime() leaves an app that was paused on its way back up where it is")
     @Test
     fun pausedOnItsWayBackUpItStartsWhereItWasLastHeldUnderTheNextVideo() {
         val balance = held()
@@ -256,7 +248,6 @@ class MusicBalanceInvariantsFoundTest {
      * Readings from 0 dB up are counted in a step of their own, and a step is known by its
      * middle. TrackMemory brings it back to 0, so nothing comes of it.
      */
-    @Ignore("defect: trackSoFar and trackChanged can return a loudness of +0.5 dB")
     @Test
     fun whatIsLearnedOfATrackIsNoLouderThanFullScale() {
         val balance = MusicBalance()
@@ -270,7 +261,6 @@ class MusicBalanceInvariantsFoundTest {
      * first test builds' starting offset at the next start of the helper, and replaced. It
      * takes round numbers like these to hit it; no real sound will.
      */
-    @Ignore("defect: an offset of exactly 6 dB doesn't survive a restart")
     @Test
     fun anOffsetOfExactlySixIsKeptAcrossARestart() {
         val balance = MusicBalance()
@@ -294,7 +284,6 @@ class MusicBalanceInvariantsFoundTest {
      * values turned away where they come in (the constructor, a step's readings and own
      * levels, setByHand) every sequence is clean.
      */
-    @Ignore("defect: NaN and infinities among readings, own levels, gains set by hand and saved values are kept, and come back out")
     @Test
     fun afterHostileValuesSaneInputBreaksNoRule() {
         for (seed in 0L until 600) {
@@ -322,7 +311,6 @@ class MusicBalanceInvariantsFoundTest {
      * limits as the primary's is; the service can't pass one today: a meter's reading is a
      * whole number of millibels and a track's volume is kept under 40 dB.)
      */
-    @Ignore("defect: an infinite reading from a background app is never got over")
     @Test
     fun oneInfiniteReadingIsGotOver() {
         val balance = held()
@@ -335,7 +323,6 @@ class MusicBalanceInvariantsFoundTest {
      * what the step returns climbs without end: +885 dB after ten minutes. AppVolumes stops it
      * at the app's own level, so what is heard is the music not being turned down at all.
      */
-    @Ignore("defect: an infinite reading in the first step of a run makes the hold climb without end")
     @Test
     fun oneInfiniteReadingAtTheStartOfARunIsGotOver() {
         val balance = held()
@@ -347,7 +334,6 @@ class MusicBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: an own level of NaN in one step, and the app is held at NaN for good: never let go, busy for ever. */
-    @Ignore("defect: an own level of NaN leaves the app held at NaN, and the engine busy, for good")
     @Test
     fun anOwnLevelThatIsNoNumberIsGotOver() {
         val balance = held()
@@ -359,7 +345,6 @@ class MusicBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: setByHand(NaN) is kept as it is (coerceIn lets NaN through): held at NaN, saved as offset and as last. */
-    @Ignore("defect: setByHand(NaN) holds the app at NaN and saves NaN as its offset")
     @Test
     fun aLevelSetByHandThatIsNoNumberIsNotTaken() {
         val balance = held()
@@ -371,7 +356,6 @@ class MusicBalanceInvariantsFoundTest {
     }
 
     /** REPRODUCES: a saved offset or gain of NaN is taken as it is, where TrackMemory leaves such an entry out. */
-    @Ignore("defect: NaN among the saved offsets or gains is taken as it is")
     @Test
     fun whatWasSavedAsNoNumberIsLeftOut() {
         val balance = MusicBalance(offsets = mapOf("music" to Float.NaN), last = mapOf("music" to Float.NaN), held = setOf("music"))
@@ -388,7 +372,6 @@ class MusicBalanceInvariantsFoundTest {
      * a negative time, where holding() and heardWithin() don't. (elapsedRealtime doesn't go
      * back; a step with a time far ahead does the same, for good.)
      */
-    @Ignore("defect: with the clock set back, an app stays held until it has caught up")
     @Test
     fun afterTheClockWentBackAnAppIsStillLetGo() {
         val balance = held()

@@ -70,13 +70,16 @@ class MixerStatusTest {
             MixerStatus.balance(listOf("Spotify", "YouTube Music"), held = listOf("Spotify", "YouTube Music")),
         )
         assertEquals(null, MixerStatus.balance(emptyList()))
-        fun text(balance: String?, trouble: String? = null, blocked: String? = null) =
-            MixerStatus.text(null, true, null, "Playing on the phone's speaker", false, blocked, null, null, balance, trouble)
+        fun text(balance: String?, trouble: String? = null, blocked: String? = null, holding: Boolean = false) =
+            MixerStatus.text(null, true, null, "Playing on the phone's speaker", false, blocked, null, null, balance, trouble, holding)
         // In place of how the panel works: that needs saying least once the balance is in use.
         assertEquals("Playing on the phone's speaker\n$one", text(one))
         // A warning comes first, and its own trouble is one.
-        assertEquals("Playing on the phone's speaker\nCan't adjust it.", text(one, blocked = "Can't adjust it."))
-        assertEquals("Playing on the phone's speaker\nMusic balance can't measure it.", text(one, trouble = "Music balance can't measure it."))
+        val idle = MixerStatus.balance(listOf("YouTube Music"))
+        assertEquals("Playing on the phone's speaker\nCan't adjust it.", text(idle, blocked = "Can't adjust it."))
+        assertEquals("Playing on the phone's speaker\nMusic balance can't measure it.", text(idle, trouble = "Music balance can't measure it."))
+        // While it holds an app its line stays under the warning: it says what that app's slider does now.
+        assertEquals("Playing on the phone's speaker\nCan't adjust it.\n$one", text(one, blocked = "Can't adjust it.", holding = true))
     }
 
     @Test

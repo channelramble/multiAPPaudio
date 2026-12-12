@@ -48,7 +48,6 @@ class BalanceHoldsInvariantsTest {
      * small to hear"). The engine only gives NaN for hostile input (see
      * MusicBalanceInvariantsFoundTest), so this is the second fence, not a way to it.
      */
-    @Ignore("defect: AppVolumes.gainFor passes a hold of NaN on as the gain to play at")
     @Test
     fun aHoldThatIsNoNumberIsNotPlayed() {
         val volumes = AppVolumes({ emptyList() }, EventLog())
@@ -63,7 +62,6 @@ class BalanceHoldsInvariantsTest {
      * calls it on every hold, for the screens, right after it has put the holds on: with a
      * hold of NaN every step would end there.
      */
-    @Ignore("defect: AppVolumes.dbToPercent(NaN) throws")
     @Test
     fun aGainThatIsNoNumberHasAPercentAllTheSame() {
         assertEquals(100, AppVolumes.dbToPercent(Float.NaN))

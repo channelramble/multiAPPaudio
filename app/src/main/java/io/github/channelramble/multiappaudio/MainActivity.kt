@@ -202,6 +202,12 @@ class MainActivity : Activity() {
      * none: the switch alone was turned on); null while nothing has been asked.
      */
     private var balanceWaiting: String? = null
+
+    /** Whether the explanation that comes before Android's permission prompt is showing. */
+    private var balanceExplaining = false
+
+    /** When Android was last asked for the permission to measure sound (elapsedRealtime): an answer that comes at once was its own. */
+    private var measureAskedAt = 0L
     private lateinit var resetOnCloseBox: View
     private lateinit var resetOnCloseStatus: TextView
     private lateinit var stepValue: TextView
@@ -284,18 +290,41 @@ class MainActivity : Activity() {
      */
     private fun askToMeasure(pkg: String) {
         balanceWaiting = pkg
+        balanceExplaining = true
         show(
             AlertDialog.Builder(this)
                 .setTitle("Let Multi-App Audio measure sound?")
                 .setMessage(
                     "To balance music, the app has to measure how loud each app plays. Android only " +
                         "allows that with the \"Record audio\" permission, the one a recording app asks " +
-                        "for, so that is what the next prompt says.\n\nMulti-App Audio doesn't use the " +
-                        "microphone, and it keeps no sound: it only reads how loud apps play, on this phone."
+                        "for, so that is what the next prompt says. Choose \"While using the app\" there: " +
+                        "what is allowed \"Only this time\" is taken away again a while after you leave.\n\n" +
+                        "Multi-App Audio doesn't use the microphone, and it keeps no sound: it only reads " +
+                        "how loud apps play, on this phone."
                 )
-                .setPositiveButton("Continue") { _, _ -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MEASURE) }
-                .setNegativeButton("Not now") { _, _ -> balanceWaiting = null }
+                .setPositiveButton("Continue") { _, _ ->
+                    balanceExplaining = false
+                    measureAskedAt = SystemClock.elapsedRealtime()
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MEASURE)
+                }
+                .setNegativeButton("Not now") { _, _ -> measureRefused() }
+                .setOnCancelListener { measureRefused() }
         )
+    }
+
+    /**
+     * The permission to measure sound wasn't given. Music balance is off then, plainly: left
+     * switched on without it, the card would ask for the permission with no way to say no.
+     */
+    private fun measureRefused() {
+        balanceWaiting = null
+        balanceExplaining = false
+        if (config.musicBalance && !Config.canMeasure(this)) {
+            config.musicBalance = false
+            AudioControlService.refresh(this)
+            AudioControlService.volumesChanged(this)
+        }
+        render()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -304,14 +333,34 @@ class MainActivity : Activity() {
         val pkg = balanceWaiting
         balanceWaiting = null
         if (Config.canMeasure(this)) {
-            config.musicBalance = true
-            if (!pkg.isNullOrEmpty()) config.setBalanced(pkg, true)
+            // For one app (the panel's button sent the user here), it alone becomes a
+            // background app if the balance was off: not the ones chosen before it was.
+            if (!pkg.isNullOrEmpty()) config.setBalanced(pkg, true) else config.musicBalance = true
             AudioControlService.refresh(this)
             AudioControlService.volumesChanged(this)
+            render()
+            return
+        }
+        // Android answers at once, without showing anything, once it was told "Don't allow"
+        // twice: from then on only its settings can give the permission.
+        val unasked = SystemClock.elapsedRealtime() - measureAskedAt < UNASKED_MS
+        measureRefused()
+        if (unasked) {
+            show(
+                AlertDialog.Builder(this)
+                    .setTitle("Android no longer asks")
+                    .setMessage(
+                        "The permission was turned down before, so Android doesn't ask again. To use Music " +
+                            "balance, allow it in the app's settings: Permissions, Microphone, " +
+                            "\"Allow only while using the app\". Nothing is recorded: the app only reads " +
+                            "how loud apps play."
+                    )
+                    .setPositiveButton("Open settings") { _, _ -> openAppInfo() }
+                    .setNegativeButton("Not now", null)
+            )
         } else {
             Toast.makeText(this, "Music balance stays off without it.", Toast.LENGTH_LONG).show()
         }
-        render()
     }
 
     override fun onStart() {
@@ -349,6 +398,8 @@ class MainActivity : Activity() {
             outState.putStringArrayList(KEY_TICKS, ArrayList(ticks))
         }
         balanceWaiting?.let { outState.putString(KEY_BALANCE_WAITING, it) }
+        outState.putBoolean(KEY_BALANCE_EXPLAINING, balanceExplaining)
+        outState.putLong(KEY_MEASURE_ASKED_AT, measureAskedAt)
     }
 
     override fun onDestroy() {
@@ -362,6 +413,9 @@ class MainActivity : Activity() {
     /** Puts back what the last instance had open: the Read more sections, the scroll, a picker. */
     private fun restore(state: Bundle) {
         balanceWaiting = state.getString(KEY_BALANCE_WAITING)
+        measureAskedAt = state.getLong(KEY_MEASURE_ASKED_AT)
+        // The explanation was up when the screen was made anew (turned, folded): up again.
+        if (state.getBoolean(KEY_BALANCE_EXPLAINING) && !Config.canMeasure(this)) main.post { askToMeasure(balanceWaiting.orEmpty()) }
         state.getBooleanArray(KEY_FOLDS)?.forEachIndexed { i, open -> folds.getOrNull(i)?.open = open }
         val y = state.getInt(KEY_SCROLL)
         if (y > 0) {
@@ -968,6 +1022,8 @@ class MainActivity : Activity() {
 
             val changed = config.volumes.filterValues { it != 0f }
             val playing = service?.mixerApps.orEmpty()
+            // Where Music balance holds an app under something right now is its level for now.
+            val held = service?.balanceLevels.orEmpty().filter { (pkg, level) -> pkg in config.balancing && level < config.level(pkg) }
             // Apps showing "Can't adjust": their level isn't reaching their audio right now (see Blocked).
             val blocked = playing.filter { it.blocked }
             // Only live effects: one kept for an app's next player isn't applied to anything.
@@ -979,8 +1035,8 @@ class MainActivity : Activity() {
                     hasDump = hasDump,
                     canRead = service?.canReadPlayers,
                     blocked = blocked.map { label(it.pkg) }.sorted(),
-                    levels = changed.entries.sortedBy { label(it.key).lowercase() }.map {
-                        "${label(it.key)} ${MixerNotification.percentText(AppVolumes.dbToPercent(it.value))}"
+                    levels = (changed.keys + held.keys).sortedBy { label(it).lowercase() }.map {
+                        MainStatus.levelText(label(it), config.level(it), held[it])
                     },
                 ),
             )
@@ -993,6 +1049,7 @@ class MainActivity : Activity() {
                     changed = changed.isNotEmpty(),
                     running = service != null,
                     appliedNow = appliedNow.map(::label).sorted(),
+                    held = held.keys.map(::label).sorted(),
                 )
             )
             // Only what Multi-volume does can be read, not its switch (see MultiVolume).
@@ -1792,6 +1849,11 @@ class MainActivity : Activity() {
         private const val KEY_PICKER = "picker"
         private const val KEY_TICKS = "picker_ticks"
         private const val KEY_BALANCE_WAITING = "balance_waiting"
+        private const val KEY_BALANCE_EXPLAINING = "balance_explaining"
+        private const val KEY_MEASURE_ASKED_AT = "measure_asked_at"
+
+        /** A permission answer that comes back sooner than this was Android's own: no prompt was shown. */
+        private const val UNASKED_MS = 350L
         private const val REQUEST_MEASURE = 2
 
         /**

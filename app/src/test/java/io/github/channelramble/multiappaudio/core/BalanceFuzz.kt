@@ -103,7 +103,7 @@ internal object BalanceRule {
     const val LAST = "5b last stays within MIN_GAIN_DB..MAX_GAIN_DB"
     const val HOLDING = "5c holding implies held, under something heard within HOLD_MS"
     const val HOLDS = "5d holds() is exactly the apps that are held, and busy says whether there are any"
-    const val SLEW = "6b a step moves a hold no further than its rates allow for the time it stands for"
+    const val SLEW = "6b a step moves a hold no further than its rates allow for the time it stands for (after a gap: none, but for the way back up)"
     const val TRACK = "7 what trackChanged and trackSoFar return"
     const val RESTART = "9 a restart holds the same apps, each where it was last held under something and no higher than it was"
     const val RETURNED = "10 a step returns exactly where each app in it is held"
@@ -373,6 +373,10 @@ internal class BalanceRun(
         now += op.after
         val running = lastStepAt != NEVER && now - lastStepAt in 0..MusicBalance.MAX_STEP_MS
         val dt = if (running) now - lastStepAt else 0L
+        // A step after a gap stands for no time, but for the way back up: there it stands
+        // for as long as a step can, so that steps that only ever come one at a time (a phone
+        // half asleep) still let an app go that nothing is over any more.
+        val away = if (running || lastStepAt == NEVER) dt else (now - lastStepAt).coerceIn(0, MusicBalance.MAX_STEP_MS)
         lastStepAt = now
         val background = LinkedHashMap<String, MusicBalance.Sound>()
         for (p in op.apps) {
@@ -440,7 +444,7 @@ internal class BalanceRun(
                 val from = min(was ?: p.own, p.own)
                 val to = min(gain ?: p.own, p.own)
                 if (!(p.pkg in jumped || (!sounding && p.measured))) {
-                    val up = max(MusicBalance.UP_DB_PER_S, MusicBalance.RELEASE_DB_PER_S) * seconds + EPS
+                    val up = max(max(MusicBalance.UP_DB_PER_S, MusicBalance.RELEASE_DB_PER_S) * seconds, MusicBalance.RELEASE_DB_PER_S * away / 1000f) + EPS
                     need(to - from <= up, Rule.SLEW) { "$what went up to $gain: ${to - from} dB, more than $up" }
                     val down = MusicBalance.DOWN_DB_PER_S * seconds + EPS
                     need(from - to <= down, Rule.SLEW) { "$what went down to $gain: ${from - to} dB, more than $down" }
@@ -498,7 +502,9 @@ internal class BalanceRun(
         }
         settle()
         if (!strict) return
-        unchanged("trackChanged")
+        // A track that ends takes with it what its offset still owed to a level set by hand
+        // (see MusicBalance.keepHandLevel): that is part of the offset from then on.
+        unchanged("trackChanged", offsetsBut = if (same) emptyList() else listOf(op.pkg))
         if (same) {
             need(ended == null, Rule.TRACK) { "the same track named again returned ${ended?.show()}" }
             need(engine.summary(now) == text, Rule.TRACK) { "the same track named again changed\n$text\nto\n${engine.summary(now)}" }

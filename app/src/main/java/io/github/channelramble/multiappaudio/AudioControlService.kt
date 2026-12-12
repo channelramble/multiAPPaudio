@@ -1577,15 +1577,22 @@ class AudioControlService : Service() {
         volumes.applyHolds(holds)
         hands.keep(holds.keys)
         val now = SystemClock.elapsedRealtime()
-        val levels = holds.filterKeys { heldUnder(it, now) }.mapValues { heldPercent(it.value) }
+        // Not an app whose audio can't be adjusted right now ("Can't adjust"): its hold isn't
+        // on anything, and its controls must not say it is.
+        val blocked = if (holds.isEmpty()) emptySet() else volumes.blockedPackages()
+        val levels = holds.filterKeys { it !in blocked && heldUnder(it, now) }.mapValues { heldPercent(it.value) }
         if (levels == balanceLevels) return
         balanceLevels = levels
         // The notification follows at a distance: a level that drifts with every song isn't
-        // worth a new notification for each percent.
+        // worth a new notification for each percent. Once it has stood still for a moment
+        // the notification says exactly where.
         val moved = levels.keys != notifiedLevels.keys ||
             levels.any { (pkg, level) -> abs(level - (notifiedLevels[pkg] ?: level)) >= NOTIFY_PERCENT }
-        if (moved) showHeldLevels()
+        handler.removeCallbacks(settleHeldLevels)
+        if (moved) showHeldLevels() else handler.postDelayed(settleHeldLevels, NOTIFY_SETTLE_MS)
     }
+
+    private val settleHeldLevels = Runnable { live("balance") { if (balanceLevels != notifiedLevels) showHeldLevels() } }
 
     /** The notification shows the held levels as they are now, at its own pace. */
     private fun showHeldLevels() {
@@ -2491,8 +2498,9 @@ class AudioControlService : Service() {
         private const val TRACKS_FILE = "tracks"
         private const val TRACKS_KEY = "loudness"
 
-        /** How far a held level has to move before the notification shows it anew, in percent. */
+        /** How far a held level has to move before the notification shows it anew, in percent; and how long it has to stand still to be shown exactly. */
         private const val NOTIFY_PERCENT = 3
+        private const val NOTIFY_SETTLE_MS = 2_000L
 
         /** How long after its last sound another app that plays still counts as heard: a pause between sentences isn't silence (see [primarySounds]). */
         private const val PRIMARY_JUST_MS = 3_000L

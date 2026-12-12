@@ -146,7 +146,6 @@ class TrackMemoryInvariantsTest {
      * track that is learned brings it back to MAX. (saved() never writes more than MAX, so it
      * takes a damaged or foreign file.)
      */
-    @Ignore("defect: TrackMemory(saved) keeps more than MAX tracks until the next one is learned")
     @Test
     fun readBackItHoldsNoMoreThanMaxTracks() {
         val memory = TrackMemory((0 until TrackMemory.MAX * 10).joinToString(";") { "k$it=-12.0" })

@@ -77,7 +77,8 @@ class MainStatusTest {
         changed: Boolean = true,
         running: Boolean = true,
         appliedNow: List<String> = emptyList(),
-    ) = MainStatus.volumeDetail(true, unreadable, blocked, changed, running, appliedNow)
+        held: List<String> = emptyList(),
+    ) = MainStatus.volumeDetail(true, unreadable, blocked, changed, running, appliedNow, held)
 
     @Test
     fun aBlockedAppGetsThePanelsAdviceForItsCause() {
@@ -107,6 +108,20 @@ class MainStatusTest {
         assertEquals("Helper starting…", detail(running = false))
         assertEquals("Waiting for those apps to play.", detail())
         assertEquals("Applied now to Spotify, YouTube.", detail(appliedNow = listOf("Spotify", "YouTube")))
+    }
+
+    @Test
+    fun anAppMusicBalanceHoldsIsNotAtItsOwnLevel() {
+        // At 100% by the user's hand, and turned down all the same: the card says so.
+        val holding = "Music balance is holding YouTube Music under what else plays."
+        assertEquals(holding, detail(changed = false, held = listOf("YouTube Music")))
+        assertEquals("Applied now to YouTube. $holding", detail(appliedNow = listOf("YouTube"), held = listOf("YouTube Music")))
+        // Another app has a level and doesn't play: the held one is still worth saying.
+        assertEquals(holding, detail(held = listOf("YouTube Music")))
+        assertEquals("YouTube Music 30% (held)", MainStatus.levelText("YouTube Music", own = 100, held = 30))
+        assertEquals("its own level", "YouTube Music 80%", MainStatus.levelText("YouTube Music", own = 80, held = null))
+        assertEquals("quiet enough as it is: not held down", "YouTube Music 20%", MainStatus.levelText("YouTube Music", own = 20, held = 20))
+        assertEquals("muted is muted", "YouTube Music Muted", MainStatus.levelText("YouTube Music", own = 0, held = 30))
     }
 
     // ------------------------------------------------------------------ Android Auto deciding focus
